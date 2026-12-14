@@ -33,7 +33,7 @@ Gitnado aims to be a fast, privacy-first alternative to existing Git clients lik
 
 Gitnado is built for developers who value **privacy, performance, and control**:
 
-- **🔒 Privacy-First**: No telemetry, no analytics, no cloud dependencies. Your code and workflow stay on your machine. The only third-party lookup is the opt-in "Show Avatars" setting, which sends an MD5 hash of each commit author's email address to gravatar.com; it is off by default and is blocked by Offline Mode and by the remote allowlist.
+- **🔒 Privacy-First**: No telemetry, no analytics, no cloud dependencies. Your code and workflow stay on your machine. Apart from the services you connect yourself, Gitnado contacts only GitHub to check for updates and, if you turn on the opt-in "Show Avatars" setting, gravatar.com (with an MD5 hash of each commit author's email address). Offline Mode and the remote allowlist block both. See the [privacy policy](https://gitnado.dev/privacy/).
 - **⚡ Performance**: Built with Rust and native Git libraries for blazing-fast operations, even with large repositories (100k+ commits).
 - **🆓 Free & Open Source**: MIT licensed, no account required, no subscription fees, no feature paywalls.
 - **🌐 Cross-Platform**: Native apps for macOS, Windows, and Linux with consistent UX.

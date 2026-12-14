@@ -8,6 +8,7 @@ PackageLocale: en-US
 Publisher: hegsie
 PublisherUrl: https://gitnado.dev
 PublisherSupportUrl: https://github.com/hegsie/gitnado/issues
+PrivacyUrl: https://gitnado.dev/privacy/
 Author: Gitnado Contributors
 PackageName: Gitnado
 PackageUrl: https://gitnado.dev

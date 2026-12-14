@@ -190,6 +190,8 @@ test("renderManifests produces the three winget manifests with no placeholders l
   assert.equal(topLevel(locale, "ManifestType"), "defaultLocale");
   assert.equal(topLevel(locale, "PackageLocale"), "en-US");
   assert.equal(topLevel(locale, "Moniker"), "gitnado");
+  // Required by winget-pkgs policy 1.5.1 (winget-pkgs#460809).
+  assert.equal(topLevel(locale, "PrivacyUrl"), "https://gitnado.dev/privacy/");
   assert.equal(
     topLevel(locale, "ReleaseNotesUrl"),
     "https://github.com/hegsie/gitnado/releases/tag/v0.9.0",
