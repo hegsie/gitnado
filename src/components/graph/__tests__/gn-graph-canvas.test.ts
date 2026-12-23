@@ -960,7 +960,7 @@ describe('gn-graph-canvas', () => {
       }
     });
 
-    it('opens the Columns menu with author/date checkboxes', async () => {
+    it('opens the Columns menu with author, date, and changes checkboxes', async () => {
       const el = await renderCanvas();
 
       const columnsBtn = Array.from(
@@ -976,34 +976,49 @@ describe('gn-graph-canvas', () => {
       // The menu anchors to its own trigger button (measured at open time),
       // not the hardcoded offset shared with the export menu
       expect(menu.style.right).to.match(/px$/);
-      const checkboxes = menu!.querySelectorAll('input[type="checkbox"]');
-      expect(checkboxes.length).to.equal(2);
-      // Off by default
-      for (const cb of checkboxes) {
-        expect((cb as HTMLInputElement).checked).to.be.false;
-      }
+      const checkboxes = Array.from(
+        menu!.querySelectorAll('input[type="checkbox"]')
+      ) as HTMLInputElement[];
+      expect(checkboxes.length).to.equal(3);
+      // Author and Date off by default; Changes (stats) on by default
+      expect(checkboxes[0].checked).to.be.false;
+      expect(checkboxes[1].checked).to.be.false;
+      expect(checkboxes[2].checked).to.be.true;
     });
 
-    it('toggling a column updates the renderer config and persists', async () => {
+    it('toggling a column updates the renderer config, resize handle, and persists', async () => {
       const el = await renderCanvas();
 
       el.toggleOptionalColumn('author');
+      el.toggleOptionalColumn('stats');
       await el.updateComplete;
 
       const renderer = (el as unknown as {
         renderer: { getColumnWidths(): unknown } & { config?: unknown };
       }).renderer;
       const config = (renderer as unknown as {
-        config: { showAuthorColumn: boolean; showDateColumn: boolean };
+        config: {
+          showAuthorColumn: boolean;
+          showDateColumn: boolean;
+          showStatsColumn: boolean;
+        };
       }).config;
       expect(config.showAuthorColumn).to.be.true;
       expect(config.showDateColumn).to.be.false;
+      expect(config.showStatsColumn).to.be.false;
+
+      // Stats resize handle is hidden when Changes column is off
+      const statsHandle = el.shadowRoot!.querySelector(
+        '.resize-handle[title="Resize stats column"]'
+      );
+      expect(statsHandle).to.be.null;
 
       const saved = JSON.parse(localStorage.getItem('gitnado-graph-optional-columns')!);
-      expect(saved).to.deep.equal({ author: true, date: false });
+      expect(saved).to.deep.equal({ author: true, date: false, stats: false });
     });
 
-    it('restores persisted column visibility on connect', async () => {
+    it('restores persisted column visibility on connect and defaults legacy stats to true', async () => {
+      // Legacy persisted payload without the `stats` key
       localStorage.setItem(
         'gitnado-graph-optional-columns',
         JSON.stringify({ author: true, date: true })
@@ -1013,9 +1028,22 @@ describe('gn-graph-canvas', () => {
       const internals = el as unknown as {
         showAuthorColumn: boolean;
         showDateColumn: boolean;
+        showStatsColumn: boolean;
       };
       expect(internals.showAuthorColumn).to.be.true;
       expect(internals.showDateColumn).to.be.true;
+      expect(internals.showStatsColumn).to.be.true;
+    });
+
+    it('restores persisted stats=false on connect', async () => {
+      localStorage.setItem(
+        'gitnado-graph-optional-columns',
+        JSON.stringify({ author: false, date: false, stats: false })
+      );
+      const el = await renderCanvas();
+
+      const internals = el as unknown as { showStatsColumn: boolean };
+      expect(internals.showStatsColumn).to.be.false;
     });
   });
 
@@ -1207,6 +1235,52 @@ describe('gn-graph-canvas', () => {
       localStorage.setItem('gitnado-graph-zoom', '1.3');
       const el = await renderCanvas();
       expect(el.getZoom()).to.equal(1.3);
+    });
+  });
+
+  describe('density', () => {
+    beforeEach(() => {
+      try {
+        localStorage.removeItem('gitnado-graph-zoom');
+      } catch {
+        // Ignore
+      }
+      settingsStore.getState().setDensity('comfortable');
+    });
+
+    afterEach(() => {
+      settingsStore.getState().setDensity('comfortable');
+    });
+
+    it('derives row height from settingsStore density and updates live', async () => {
+      const el = await renderCanvas();
+      const internals = el as unknown as {
+        ROW_HEIGHT: number;
+        renderer: { config: { rowHeight: number } };
+      };
+
+      expect(internals.ROW_HEIGHT).to.equal(36);
+      expect(internals.renderer.config.rowHeight).to.equal(36);
+
+      settingsStore.getState().setDensity('compact');
+      expect(internals.ROW_HEIGHT).to.equal(28);
+      expect(internals.renderer.config.rowHeight).to.equal(28);
+
+      settingsStore.getState().setDensity('spacious');
+      expect(internals.ROW_HEIGHT).to.equal(44);
+      expect(internals.renderer.config.rowHeight).to.equal(44);
+    });
+
+    it('composes density row height with zoom level', async () => {
+      const el = await renderCanvas();
+      const internals = el as unknown as { ROW_HEIGHT: number };
+
+      settingsStore.getState().setDensity('spacious');
+      el.setZoom(1.5);
+      expect(internals.ROW_HEIGHT).to.equal(Math.round(44 * 1.5));
+
+      settingsStore.getState().setDensity('compact');
+      expect(internals.ROW_HEIGHT).to.equal(Math.round(28 * 1.5));
     });
   });
 
@@ -1619,10 +1693,10 @@ describe('gn-graph-canvas', () => {
   });
 
   describe('minimap', () => {
-    it('shows the minimap by default and toggles it via the toolbar', async () => {
+    it('hides the minimap by default and toggles it via the toolbar', async () => {
       const el = await renderCanvas();
 
-      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.not.be.null;
+      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.be.null;
 
       const mapBtn = Array.from(
         el.shadowRoot!.querySelectorAll('.toolbar-btn')
@@ -1632,24 +1706,25 @@ describe('gn-graph-canvas', () => {
       mapBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 20));
-      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.be.null;
-      expect(localStorage.getItem('gitnado-graph-minimap')).to.equal('false');
+      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.not.be.null;
+      expect(localStorage.getItem('gitnado-graph-minimap')).to.equal('true');
 
       mapBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 20));
-      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.not.be.null;
-      expect(localStorage.getItem('gitnado-graph-minimap')).to.equal('true');
+      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.be.null;
+      expect(localStorage.getItem('gitnado-graph-minimap')).to.equal('false');
     });
 
     it('restores the persisted minimap preference on connect', async () => {
-      localStorage.setItem('gitnado-graph-minimap', 'false');
+      localStorage.setItem('gitnado-graph-minimap', 'true');
       const el = await renderCanvas();
 
-      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.be.null;
+      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.not.be.null;
     });
 
     it('maps minimap clicks to proportional scroll positions', async () => {
+      localStorage.setItem('gitnado-graph-minimap', 'true');
       setupDefaultMocks({ total: 500 });
       const el = await renderCanvas();
 
@@ -1659,6 +1734,7 @@ describe('gn-graph-canvas', () => {
       (el as unknown as { resizeMinimap(): void }).resizeMinimap();
 
       const internals = el as unknown as {
+        ROW_HEIGHT: number;
         minimapYToScrollTop(y: number): number;
         getMinimapCssSize(): { width: number; height: number };
         virtualScroll: { getContentSize(): { height: number } };
@@ -1668,7 +1744,7 @@ describe('gn-graph-canvas', () => {
       expect(cssHeight).to.be.greaterThan(0);
 
       const contentHeight = internals.virtualScroll.getContentSize().height;
-      expect(contentHeight).to.equal(500 * 22 + 40);
+      expect(contentHeight).to.equal(500 * internals.ROW_HEIGHT + 40);
       const viewportHeight = internals.containerEl.clientHeight;
 
       // Clicking the middle centers the viewport around the midpoint
@@ -1681,6 +1757,7 @@ describe('gn-graph-canvas', () => {
     });
 
     it('scales the minimap backing store by devicePixelRatio', async () => {
+      localStorage.setItem('gitnado-graph-minimap', 'true');
       setupDefaultMocks();
       const el = await renderCanvas();
 
@@ -1705,8 +1782,9 @@ describe('gn-graph-canvas', () => {
       const el = await renderCanvas();
 
       const content = el.shadowRoot!.querySelector('.scroll-content') as HTMLDivElement;
-      // 500 virtual rows at 22px + 2x20px padding
-      expect(content.style.height).to.equal(`${500 * 22 + 40}px`);
+      const { ROW_HEIGHT } = el as unknown as { ROW_HEIGHT: number };
+      // 500 virtual rows at ROW_HEIGHT + 2x20px padding
+      expect(content.style.height).to.equal(`${500 * ROW_HEIGHT + 40}px`);
     });
 
     it('keeps the loaded height once everything is loaded', async () => {
@@ -1714,7 +1792,8 @@ describe('gn-graph-canvas', () => {
       const el = await renderCanvas();
 
       const content = el.shadowRoot!.querySelector('.scroll-content') as HTMLDivElement;
-      expect(content.style.height).to.equal(`${3 * 22 + 40}px`);
+      const { ROW_HEIGHT } = el as unknown as { ROW_HEIGHT: number };
+      expect(content.style.height).to.equal(`${3 * ROW_HEIGHT + 40}px`);
     });
 
     it('uses the filtered row count while a branch filter is active', async () => {
@@ -1726,9 +1805,9 @@ describe('gn-graph-canvas', () => {
       await el.updateComplete;
 
       const content = el.shadowRoot!.querySelector('.scroll-content') as HTMLDivElement;
-      const internals = el as unknown as { sortedNodesByRow: unknown[] };
+      const internals = el as unknown as { sortedNodesByRow: unknown[]; ROW_HEIGHT: number };
       expect(content.style.height).to.equal(
-        `${internals.sortedNodesByRow.length * 22 + 40}px`
+        `${internals.sortedNodesByRow.length * internals.ROW_HEIGHT + 40}px`
       );
     });
 
@@ -1801,9 +1880,10 @@ describe('gn-graph-canvas', () => {
 
       // Scroll deep into the unloaded region — the catch-up loader kicks in
       const internals = el as unknown as {
+        ROW_HEIGHT: number;
         scrollState: { setScroll(top: number, left: number): void };
       };
-      internals.scrollState.setScroll(400 * 22, 0);
+      internals.scrollState.setScroll(400 * internals.ROW_HEIGHT, 0);
       await new Promise((r) => setTimeout(r, 100));
 
       const catchUpLoads = findCommands('get_commit_history').filter(

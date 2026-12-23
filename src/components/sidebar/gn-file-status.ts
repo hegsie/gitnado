@@ -94,16 +94,19 @@ export class GnFileStatus extends LitElement {
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 4px 8px;
+        height: calc(var(--density-row-height, 36px) - 4px);
+        padding: 0 12px;
         cursor: pointer;
         -webkit-user-select: none;
         user-select: none;
         font-size: var(--font-size-xs);
-        color: var(--color-text-secondary);
+        color: var(--color-text-tertiary);
+        transition: color var(--transition-fast), background var(--transition-fast);
       }
 
       .section-header:hover {
         background: var(--color-bg-hover);
+        color: var(--color-text-primary);
       }
 
       .chevron {
@@ -118,15 +121,16 @@ export class GnFileStatus extends LitElement {
 
       .section-title {
         flex: 1;
-        font-weight: var(--font-weight-medium);
+        font-weight: var(--font-weight-semibold);
       }
 
       .section-count {
-        font-size: var(--font-size-xs);
-        color: var(--color-text-muted);
+        font-size: 10px;
+        color: var(--color-text-secondary);
         background: var(--color-bg-tertiary);
         padding: 1px 6px;
         border-radius: var(--radius-full);
+        font-weight: var(--font-weight-medium);
       }
 
       .section-actions {
@@ -135,8 +139,8 @@ export class GnFileStatus extends LitElement {
       }
 
       .section-action {
-        width: 20px;
-        height: 20px;
+        width: 22px;
+        height: 22px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -152,7 +156,7 @@ export class GnFileStatus extends LitElement {
       .file-list {
         list-style: none;
         margin: 0;
-        padding: 0;
+        padding: 2px 0 6px;
         -webkit-user-select: none;
         user-select: none;
       }
@@ -160,16 +164,18 @@ export class GnFileStatus extends LitElement {
       .file-item {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 3px 8px;
-        padding-left: 22px;
+        gap: var(--density-spacing, 8px);
+        padding: 0 8px 0 14px;
+        margin: 1px 6px;
+        border-radius: var(--radius-sm);
         cursor: default;
         font-size: var(--font-size-xs);
-        min-height: 22px;
+        min-height: calc(var(--density-row-height, 36px) - 6px);
         -webkit-user-select: none;
         user-select: none;
         -webkit-backface-visibility: hidden;
         backface-visibility: hidden;
+        transition: background var(--transition-fast);
       }
 
       .file-item:hover {
@@ -186,14 +192,14 @@ export class GnFileStatus extends LitElement {
       }
 
       .file-status {
-        width: 14px;
-        height: 14px;
+        width: 16px;
+        height: 16px;
         display: flex;
         align-items: center;
         justify-content: center;
-        font-size: 10px;
+        font-size: var(--font-size-xs);
         font-weight: var(--font-weight-bold);
-        border-radius: 2px;
+        border-radius: var(--radius-sm);
         flex-shrink: 0;
       }
 
@@ -242,10 +248,10 @@ export class GnFileStatus extends LitElement {
       }
 
       .partial-badge {
-        font-size: 9px;
+        font-size: var(--font-size-xs);
         color: var(--color-warning);
         background: var(--color-warning-bg);
-        padding: 0 4px;
+        padding: 0 5px;
         border-radius: var(--radius-sm);
         margin-left: 4px;
         flex-shrink: 0;
@@ -266,7 +272,10 @@ export class GnFileStatus extends LitElement {
         font-family: var(--font-family-mono);
         font-size: 12px;
         white-space: nowrap;
-        flex-shrink: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex: 0 1 auto;
+        min-width: 0;
         -webkit-user-select: none;
         user-select: none;
       }
@@ -285,17 +294,27 @@ export class GnFileStatus extends LitElement {
       }
 
       .file-actions {
-        display: none;
+        display: flex;
+        align-items: center;
         gap: 2px;
+        flex-shrink: 0;
+        max-width: 0;
+        overflow: hidden;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity var(--transition-fast), max-width var(--transition-fast);
       }
 
-      .file-item:hover .file-actions {
-        display: flex;
+      .file-item:hover .file-actions,
+      .file-item:focus-within .file-actions {
+        max-width: 84px;
+        opacity: 1;
+        pointer-events: auto;
       }
 
       .file-action {
-        width: 18px;
-        height: 18px;
+        width: 24px;
+        height: 24px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -1147,7 +1166,9 @@ export class GnFileStatus extends LitElement {
     const origin = e.composedPath()[0];
     if (
       origin instanceof HTMLInputElement ||
-      origin instanceof HTMLTextAreaElement
+      origin instanceof HTMLTextAreaElement ||
+      (origin instanceof HTMLElement &&
+        origin.closest('button, [role="button"], [role="menuitem"]'))
     ) {
       return;
     }

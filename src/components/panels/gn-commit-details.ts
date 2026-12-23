@@ -67,7 +67,7 @@ export class GnCommitDetails extends LitElement {
       .content {
         flex: 1;
         overflow-y: auto;
-        padding: 6px 0 6px 10px;
+        padding: var(--density-padding, 8px 12px);
       }
 
       .empty-state {
@@ -80,8 +80,8 @@ export class GnCommitDetails extends LitElement {
       }
 
       .section {
-        margin-bottom: 8px;
-        padding-right: 10px;
+        margin-bottom: calc(var(--density-spacing, 8px) * 1.5);
+        padding-right: 4px;
       }
 
       .section:last-child {
@@ -91,18 +91,16 @@ export class GnCommitDetails extends LitElement {
       .section-title {
         font-size: var(--font-size-xs);
         font-weight: var(--font-weight-medium);
-        color: var(--color-text-muted);
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        margin-bottom: 4px;
+        color: var(--color-text-tertiary);
+        margin-bottom: 6px;
       }
 
       .commit-message {
         font-size: var(--font-size-md);
         font-weight: var(--font-weight-semibold);
         color: var(--color-text-primary);
-        margin-bottom: 4px;
-        line-height: 1.3;
+        margin-bottom: 6px;
+        line-height: 1.45;
       }
 
       .commit-header-row {
@@ -124,12 +122,12 @@ export class GnCommitDetails extends LitElement {
         font-size: var(--font-size-xs);
         cursor: pointer;
         flex-shrink: 0;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
       }
 
       .explain-ai-btn:hover {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-inverse);
         border-color: var(--color-primary);
       }
 
@@ -142,7 +140,43 @@ export class GnCommitDetails extends LitElement {
         font-size: var(--font-size-sm);
         color: var(--color-text-secondary);
         white-space: pre-wrap;
+        word-break: break-word;
         line-height: 1.5;
+      }
+
+      .commit-body.clamped {
+        max-height: 7.5em;
+        overflow: hidden;
+        position: relative;
+      }
+
+      .commit-body.clamped::after {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 2.5em;
+        background: linear-gradient(transparent, var(--color-bg-primary));
+        pointer-events: none;
+      }
+
+      .body-toggle-btn {
+        margin-top: var(--spacing-xs);
+        padding: 2px var(--spacing-sm);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--color-text-secondary);
+        font-size: var(--font-size-xs);
+        cursor: pointer;
+        transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+      }
+
+      .body-toggle-btn:hover {
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
+        border-color: var(--color-border-strong);
       }
 
       .commit-oid {
@@ -173,7 +207,7 @@ export class GnCommitDetails extends LitElement {
         background: var(--color-bg-tertiary);
         color: var(--color-text-secondary);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .copy-sha-btn:hover {
@@ -412,7 +446,8 @@ export class GnCommitDetails extends LitElement {
         transition: opacity 0.15s ease;
       }
 
-      .file-item:hover .file-actions {
+      .file-item:hover .file-actions,
+      .file-item:focus-within .file-actions {
         opacity: 1;
       }
 
@@ -427,7 +462,7 @@ export class GnCommitDetails extends LitElement {
         background: var(--color-bg-tertiary);
         border: 1px solid var(--color-border);
         cursor: pointer;
-        transition: all 0.15s ease;
+        transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .file-action:hover {
@@ -458,7 +493,7 @@ export class GnCommitDetails extends LitElement {
         font-size: var(--font-size-xs);
         font-weight: var(--font-weight-medium);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: opacity var(--transition-fast);
         text-decoration: none;
       }
 
@@ -567,8 +602,7 @@ export class GnCommitDetails extends LitElement {
         font-size: var(--font-size-xs);
       }
 
-      .note-editor:focus {
-        outline: none;
+      .note-editor:focus-visible {
         border-color: var(--color-primary);
       }
 
@@ -586,7 +620,7 @@ export class GnCommitDetails extends LitElement {
         color: var(--color-text-primary);
         font-size: var(--font-size-xs);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .note-btn:hover:not(:disabled) {
@@ -726,6 +760,7 @@ export class GnCommitDetails extends LitElement {
   /** Agent session that wrote this commit, from the hooks bridge (#608). */
   @state() private agentAttribution: AgentAttribution | null = null;
   @state() private showAiExplain = false;
+  @state() private bodyExpanded = false;
 
   // --- Git notes ---
   @state() private notesRefs: string[] = [DEFAULT_NOTES_REF];
@@ -788,6 +823,18 @@ export class GnCommitDetails extends LitElement {
     document.removeEventListener('click', this.handleDocumentClick);
     this.settingsUnsubscribe?.();
     this.settingsUnsubscribe = null;
+  }
+
+  protected override willUpdate(changedProperties: Map<string, unknown>): void {
+    super.willUpdate(changedProperties);
+    const repoChanged =
+      changedProperties.has('repositoryPath') && this.repositoryPath !== '';
+    const prevCommit = changedProperties.get('commit') as Commit | null | undefined;
+    const commitChanged =
+      changedProperties.has('commit') && prevCommit?.oid !== this.commit?.oid;
+    if (repoChanged || commitChanged) {
+      this.bodyExpanded = false;
+    }
   }
 
   updated(changedProperties: Map<string, unknown>): void {
@@ -1533,19 +1580,20 @@ export class GnCommitDetails extends LitElement {
           ${this.issueReferences.map(ref => {
             const closes = isClosingKeyword(ref.keyword);
             return html`
-              <span
+              <button
+                type="button"
                 class="issue-badge ${closes ? 'closes' : 'references'}"
                 @click=${() => this.handleIssueClick(ref.number)}
                 title="${closes ? `Closes issue #${ref.number}` : `References issue #${ref.number}`}"
               >
-                <svg class="issue-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <svg class="issue-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <circle cx="12" cy="12" r="10"></circle>
                   <line x1="12" y1="8" x2="12" y2="12"></line>
                   <line x1="12" y1="16" x2="12.01" y2="16"></line>
                 </svg>
                 #${ref.number}
-                ${closes ? html`<span style="font-size: 10px; opacity: 0.8;">(closes)</span>` : ''}
-              </span>
+                ${closes ? html`<span style="font-size: var(--font-size-xs); opacity: 0.8;">(closes)</span>` : ''}
+              </button>
             `;
           })}
         </div>
@@ -1595,7 +1643,14 @@ export class GnCommitDetails extends LitElement {
     return html`
       <li
         class="file-item ${this.selectedFilePath === file.path ? 'selected' : ''}"
+        tabindex="0"
         @click=${() => this.handleFileClick(file)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            this.handleFileClick(file);
+          }
+        }}
         @contextmenu=${(e: MouseEvent) => this.handleFileContextMenu(e, file)}
         title="${renamedFrom ? `${renamedFrom} → ${file.path}` : file.path}"
       >
@@ -1862,7 +1917,30 @@ export class GnCommitDetails extends LitElement {
             </button>
           </div>
           ${this.commit.body
-            ? html`<div class="commit-body">${this.commit.body}</div>`
+            ? (() => {
+                const lines = this.commit.body.split('\n');
+                const isLong = lines.length > 5 || this.commit.body.length > 320;
+                const clamped = isLong && !this.bodyExpanded;
+                return html`
+                  <div class="commit-body ${clamped ? 'clamped' : ''}">${this.commit.body}</div>
+                  ${isLong
+                    ? html`
+                        <button
+                          type="button"
+                          class="body-toggle-btn"
+                          aria-expanded=${this.bodyExpanded ? 'true' : 'false'}
+                          @click=${() => {
+                            this.bodyExpanded = !this.bodyExpanded;
+                          }}
+                        >
+                          ${this.bodyExpanded
+                            ? 'Show less'
+                            : `Show full message (${lines.length} lines)`}
+                        </button>
+                      `
+                    : nothing}
+                `;
+              })()
             : ''}
           <gn-ai-explain-drawer
             .repositoryPath=${this.repositoryPath}

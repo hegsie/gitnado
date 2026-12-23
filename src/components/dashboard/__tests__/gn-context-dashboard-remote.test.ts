@@ -553,4 +553,15 @@ describe('dashboard remote operations', () => {
       });
     }
   });
+
+  it('omits Fetch/Pull/Push buttons when hideRemoteActions is true', async () => {
+    const el = await dashboard();
+    expect(el.shadowRoot!.querySelector('.remote-buttons')).to.not.be.null;
+
+    el.hideRemoteActions = true;
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.remote-buttons')).to.be.null;
+    expect(el.shadowRoot!.querySelectorAll('.remote-btn')).to.have.lengthOf(0);
+  });
 });

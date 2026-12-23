@@ -65,10 +65,10 @@ export class GnPullRequestList extends LitElement {
       .pr-list {
         list-style: none;
         margin: 0;
-        padding: 0;
+        padding: 2px 0;
       }
 
-      /* Full-bleed row inside a scrolling list: draw the shared keyboard focus
+      /* Pill row inside a scrolling list: draw the shared keyboard focus
          ring inside the row so the scroll container cannot clip it.
 
          The row is an <a href> so assistive tech announces a link that opens
@@ -79,13 +79,17 @@ export class GnPullRequestList extends LitElement {
         display: flex;
         align-items: flex-start;
         gap: 6px;
-        padding: 3px 12px;
+        min-height: calc(var(--density-row-height, 36px) - 6px);
+        margin: 1px 6px;
+        padding: calc(var(--density-spacing, 8px) / 2) var(--spacing-sm);
+        border-radius: var(--radius-sm);
         cursor: pointer;
         font-size: var(--font-size-sm);
         color: inherit;
         text-decoration: none;
         box-sizing: border-box;
-        width: 100%;
+        width: calc(100% - 12px);
+        transition: background-color var(--transition-fast);
       }
 
       .pr-item:hover {

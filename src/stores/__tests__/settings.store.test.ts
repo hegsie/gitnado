@@ -2,6 +2,7 @@ import { expect } from '@open-wc/testing';
 import {
   applyPersistedLocale,
   settingsStore,
+  getDensityGraphRowHeight,
   getGraphColorSchemes,
   getDiffWhitespaceModes,
   DIFF_WHITESPACE_MODES,
@@ -34,6 +35,29 @@ describe('settings.store', () => {
     it('falls back to git’s default for a non-numeric value', () => {
       expect(clampDiffContextLines(Number.NaN)).to.equal(3);
       expect(clampDiffContextLines(Number.POSITIVE_INFINITY)).to.equal(3);
+    });
+  });
+
+  describe('getDensityGraphRowHeight and applyDensity', () => {
+    it('returns the canonical graph row height for each density preset', () => {
+      expect(getDensityGraphRowHeight('compact')).to.equal(28);
+      expect(getDensityGraphRowHeight('comfortable')).to.equal(36);
+      expect(getDensityGraphRowHeight('spacious')).to.equal(44);
+    });
+
+    it('writes matching CSS density tokens when setDensity is called', () => {
+      const root = document.documentElement;
+      settingsStore.getState().setDensity('compact');
+      expect(root.getAttribute('data-density')).to.equal('compact');
+      expect(root.style.getPropertyValue('--density-row-height')).to.equal('28px');
+      expect(root.style.getPropertyValue('--density-graph-row-height')).to.equal('28');
+
+      settingsStore.getState().setDensity('spacious');
+      expect(root.getAttribute('data-density')).to.equal('spacious');
+      expect(root.style.getPropertyValue('--density-row-height')).to.equal('44px');
+      expect(root.style.getPropertyValue('--density-spacing')).to.equal('12px');
+      expect(root.style.getPropertyValue('--density-padding')).to.equal('12px 16px');
+      expect(root.style.getPropertyValue('--density-graph-row-height')).to.equal('44');
     });
   });
 

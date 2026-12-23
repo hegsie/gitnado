@@ -60,7 +60,7 @@ export class GnToolbar extends LitElement {
       :host {
         display: flex;
         align-items: center;
-        height: 48px;
+        height: var(--toolbar-height, 44px);
         background: var(--color-bg-secondary);
         border-bottom: 1px solid var(--color-border);
         -webkit-app-region: drag;
@@ -90,7 +90,7 @@ export class GnToolbar extends LitElement {
         background: transparent;
         color: var(--color-text-secondary);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast);
       }
 
       .menu-btn:hover {
@@ -140,7 +140,7 @@ export class GnToolbar extends LitElement {
         color: var(--color-text-secondary);
         cursor: pointer;
         flex-shrink: 0;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
         opacity: 0;
         pointer-events: none;
       }
@@ -164,15 +164,15 @@ export class GnToolbar extends LitElement {
         display: flex;
         align-items: center;
         gap: var(--spacing-xs);
-        padding: 0 var(--spacing-sm);
-        height: 32px;
-        border: none;
-        border-radius: var(--radius-sm);
+        padding: 0 10px;
+        height: 30px;
+        border: 1px solid transparent;
+        border-radius: var(--radius-md);
         background: transparent;
         color: var(--color-text-secondary);
         font-size: var(--font-size-sm);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
         white-space: nowrap;
         /* Tabs shrink (with ellipsis) before the strip overflows */
         flex: 0 1 auto;
@@ -187,9 +187,9 @@ export class GnToolbar extends LitElement {
 
       .tab.active {
         background: var(--color-bg-tertiary);
+        border-color: var(--color-border);
         color: var(--color-text-primary);
-        font-weight: 600;
-        box-shadow: inset 0 -2px 0 var(--color-accent, var(--color-primary));
+        font-weight: var(--font-weight-medium);
       }
 
       .tab-name {
@@ -214,7 +214,7 @@ export class GnToolbar extends LitElement {
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        background: var(--color-warning, #e5a50a);
+        background: var(--color-warning);
         flex-shrink: 0;
       }
 
@@ -222,6 +222,7 @@ export class GnToolbar extends LitElement {
         color: var(--color-text-muted);
         font-size: var(--font-size-xs);
         font-weight: normal;
+        font-variant-numeric: tabular-nums;
         flex-shrink: 0;
       }
 
@@ -229,21 +230,22 @@ export class GnToolbar extends LitElement {
         width: 14px;
         height: 14px;
         flex-shrink: 0;
-      }
-
-      .provider-icon.github {
         color: var(--color-text-secondary);
+        transition: color var(--transition-fast);
       }
 
-      .provider-icon.ado {
+      .tab:hover .provider-icon.ado,
+      .tab.active .provider-icon.ado {
         color: #0078d4;
       }
 
-      .provider-icon.gitlab {
+      .tab:hover .provider-icon.gitlab,
+      .tab.active .provider-icon.gitlab {
         color: #fc6d26;
       }
 
-      .provider-icon.bitbucket {
+      .tab:hover .provider-icon.bitbucket,
+      .tab.active .provider-icon.bitbucket {
         color: #0052cc;
       }
 
@@ -302,7 +304,8 @@ export class GnToolbar extends LitElement {
         background: var(--color-bg-secondary);
         border: 1px solid var(--color-border);
         border-radius: var(--radius-md);
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+        box-shadow: var(--shadow-md);
+        overscroll-behavior: contain;
         -webkit-app-region: no-drag;
       }
 
@@ -385,12 +388,20 @@ export class GnToolbar extends LitElement {
         background: var(--color-border);
       }
 
-      /* Fetch / Pull / Push — the same 32px menu-btn density as every other
-         toolbar button, plus room for the ahead/behind count badge. */
+      /* Fetch / Pull / Push — cohesive segmented sync group with ahead/behind count badges. */
       .remote-actions {
-        gap: var(--spacing-xs);
-        padding: 0 var(--spacing-sm);
-        border-left: 1px solid var(--color-border);
+        gap: 2px;
+        padding: 2px;
+        margin: 0 var(--spacing-sm);
+        background: var(--color-bg-primary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+      }
+
+      .remote-actions .menu-btn {
+        width: 28px;
+        height: 26px;
+        border-radius: var(--radius-sm);
       }
 
       .remote-btn {
@@ -424,14 +435,15 @@ export class GnToolbar extends LitElement {
         position: absolute;
         top: -1px;
         right: -1px;
-        min-width: 14px;
-        height: 14px;
-        padding: 0 3px;
-        border-radius: var(--radius-full, 7px);
-        color: white;
-        font-size: 9px;
-        font-weight: 600;
-        line-height: 14px;
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
+        border-radius: var(--radius-full);
+        color: var(--color-text-inverse);
+        font-size: var(--font-size-xs);
+        font-weight: var(--font-weight-medium);
+        font-variant-numeric: tabular-nums;
+        line-height: 16px;
         text-align: center;
       }
 
@@ -1345,7 +1357,7 @@ export class GnToolbar extends LitElement {
                   <button
                     class="tab ${index === this.activeIndex ? 'active' : ''}"
                     role="tab"
-                    aria-selected=${index === this.activeIndex}
+                    aria-selected=${index === this.activeIndex ? 'true' : 'false'}
                     aria-label="${repo.repository.name}"
                     title="${repo.repository.path}"
                     @click=${() => this.handleTabClick(index)}
@@ -1422,7 +1434,7 @@ export class GnToolbar extends LitElement {
         ` : ''}
         <button
           class="menu-btn"
-          title="Command Palette (Cmd+P)"
+          title=${`Command Palette (${this.isMacPlatform ? '⌘P' : 'Ctrl+P'})`}
           aria-label="Command Palette"
           @click=${this.handleOpenCommandPalette}
         >

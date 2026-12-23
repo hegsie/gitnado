@@ -37,19 +37,23 @@ export class GnStashList extends LitElement {
       .stash-list {
         list-style: none;
         margin: 0;
-        padding: 0;
+        padding: 2px 0;
       }
 
-      /* Full-bleed row inside a scrolling list: draw the shared keyboard
+      /* Pill row inside a scrolling list: draw the shared keyboard
          focus ring inside the row so the scroll container cannot clip it. */
       .stash-item {
         --gn-focus-ring-offset: -2px;
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 2px 12px;
+        min-height: calc(var(--density-row-height, 36px) - 6px);
+        margin: 1px 6px;
+        padding: calc(var(--density-spacing, 8px) / 2) var(--spacing-sm);
+        border-radius: var(--radius-sm);
         cursor: pointer;
         font-size: var(--font-size-sm);
+        transition: background-color var(--transition-fast);
       }
 
       .stash-item:hover {
@@ -407,8 +411,12 @@ export class GnStashList extends LitElement {
     }
     if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
       e.preventDefault();
+      const rect = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();
       this.handleContextMenu(
-        new MouseEvent('contextmenu', { clientX: 0, clientY: 0 }),
+        new MouseEvent('contextmenu', {
+          clientX: rect ? rect.left + Math.min(24, rect.width / 2) : 8,
+          clientY: rect ? rect.bottom : 8,
+        }),
         stash,
       );
     }
@@ -605,12 +613,24 @@ export class GnStashList extends LitElement {
     e.preventDefault();
     e.stopPropagation();
 
+    const menuWidth = 180;
+    const menuHeight = 160;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
+
     this.contextMenu = {
       visible: true,
-      x: e.clientX,
-      y: e.clientY,
+      x,
+      y,
       stash,
     };
+
+    void this.updateComplete.then(() => {
+      const firstItem = this.renderRoot.querySelector(
+        '.context-menu-item:not([disabled])'
+      ) as HTMLElement | null;
+      firstItem?.focus();
+    });
   }
 
   /**

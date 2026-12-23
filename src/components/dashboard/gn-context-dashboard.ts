@@ -7,7 +7,7 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { sharedStyles, animationStyles } from '../../styles/shared-styles.ts';
 import { unifiedProfileStore, type AccountConnectionStatus, type ConnectionStatus } from '../../stores/unified-profile.store.ts';
 import { repositoryStore, type OpenRepository } from '../../stores/repository.store.ts';
@@ -609,6 +609,9 @@ export class GnContextDashboard extends LitElement {
     `,
   ];
 
+  /** Hide Fetch/Pull/Push when the host toolbar already surfaces them */
+  @property({ type: Boolean }) hideRemoteActions = false;
+
   @state() private isExpanded = false;
   @state() private activeProfile: UnifiedProfile | null = null;
   @state() private profiles: UnifiedProfile[] = [];
@@ -1179,7 +1182,9 @@ export class GnContextDashboard extends LitElement {
           return nothing;
         })()}
 
-        <div class="remote-buttons">
+        ${this.hideRemoteActions
+          ? nothing
+          : html`<div class="remote-buttons">
           <button
             class="remote-btn ${this.remoteOperation === 'fetch' ? 'loading' : ''}"
             title=${this.remoteButtonTitle('Fetch', 'Fetch from remote')}
@@ -1232,7 +1237,7 @@ export class GnContextDashboard extends LitElement {
             </button>
             ${this.ahead > 0 ? html`<span class="badge push">${this.ahead}</span>` : nothing}
           </div>
-        </div>
+        </div>`}
 
         <button
           class="expand-btn ${this.isExpanded ? 'expanded' : ''}"

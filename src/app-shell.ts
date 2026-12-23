@@ -238,10 +238,11 @@ export class AppShell extends LitElement {
     sharedStyles,
     css`
       :host {
+        position: relative;
         display: flex;
         flex-direction: column;
-        height: 100vh;
-        width: 100vw;
+        height: 100%;
+        width: 100%;
         overflow: hidden;
         background: var(--color-bg-primary);
         color: var(--color-text-primary);
@@ -253,8 +254,8 @@ export class AppShell extends LitElement {
         left: 16px;
         z-index: 10000;
         padding: 8px 16px;
-        background: var(--color-accent);
-        color: white;
+        background: var(--color-primary);
+        color: var(--color-text-inverse);
         text-decoration: none;
         border-radius: 0 0 6px 6px;
         font-size: 14px;
@@ -355,6 +356,8 @@ export class AppShell extends LitElement {
       .main-content {
         display: flex;
         flex: 1;
+        min-height: 0;
+        min-width: 0;
         overflow: hidden;
       }
 
@@ -428,36 +431,36 @@ export class AppShell extends LitElement {
         align-items: center;
         gap: var(--spacing-sm);
         padding: var(--spacing-xs) var(--spacing-md);
-        background: var(--color-warning-bg, #3d3000);
-        border-bottom: 1px solid var(--color-warning-border, #665200);
-        color: var(--color-warning-text, #ffd700);
+        background: var(--color-warning-bg);
+        border-bottom: 1px solid var(--color-warning);
+        color: var(--color-text-primary);
         font-size: var(--font-size-sm);
       }
 
       .operation-banner.cherrypick {
-        background: var(--color-info-bg, #002d4d);
-        border-color: var(--color-info-border, #004d80);
-        color: var(--color-info-text, #66b3ff);
+        background: var(--color-info-bg);
+        border-color: var(--color-info);
+        color: var(--color-text-primary);
       }
 
       .operation-banner.merge {
-        background: var(--color-success-bg, #0d3d0d);
-        border-color: var(--color-success-border, #1a661a);
-        color: var(--color-success-text, #66ff66);
+        background: var(--color-success-bg);
+        border-color: var(--color-success);
+        color: var(--color-text-primary);
       }
 
       .operation-banner.rebase,
       .operation-banner.rebase-interactive,
       .operation-banner.rebase-merge {
-        background: var(--color-warning-bg, #3d3000);
-        border-color: var(--color-warning-border, #665200);
-        color: var(--color-warning-text, #ffd700);
+        background: var(--color-warning-bg);
+        border-color: var(--color-warning);
+        color: var(--color-text-primary);
       }
 
       .operation-banner.revert {
-        background: var(--color-error-bg, #3d0d0d);
-        border-color: var(--color-error-border, #661a1a);
-        color: var(--color-error-text, #ff6666);
+        background: var(--color-error-bg);
+        border-color: var(--color-error);
+        color: var(--color-text-primary);
       }
 
       .operation-icon {
@@ -471,42 +474,42 @@ export class AppShell extends LitElement {
       }
 
       .operation-btn {
-        padding: var(--spacing-xxs) var(--spacing-sm);
-        border: 1px solid currentColor;
+        padding: var(--spacing-xs) var(--spacing-sm);
+        border: 1px solid var(--color-border-strong);
         border-radius: var(--radius-sm);
         background: transparent;
         color: inherit;
         font-size: var(--font-size-xs);
         cursor: pointer;
-        transition: background-color 0.15s;
+        transition: background-color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .operation-btn:hover {
-        background: rgba(255, 255, 255, 0.1);
+        background: var(--color-bg-hover);
       }
 
       .operation-btn-primary {
-        background: rgba(255, 255, 255, 0.15);
-        border-color: rgba(255, 255, 255, 0.3);
+        background: var(--color-bg-tertiary);
+        border-color: var(--color-border-strong);
       }
 
       .operation-btn-primary:hover {
-        background: rgba(255, 255, 255, 0.25);
+        background: var(--color-bg-hover);
       }
 
       .operation-abort-btn {
-        padding: var(--spacing-xxs) var(--spacing-sm);
-        border: 1px solid currentColor;
+        padding: var(--spacing-xs) var(--spacing-sm);
+        border: 1px solid var(--color-border-strong);
         border-radius: var(--radius-sm);
         background: transparent;
         color: inherit;
         font-size: var(--font-size-xs);
         cursor: pointer;
-        transition: background-color 0.15s;
+        transition: background-color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .operation-abort-btn:hover {
-        background: rgba(255, 255, 255, 0.1);
+        background: var(--color-bg-hover);
       }
 
       .operation-banner-actions {
@@ -570,7 +573,7 @@ export class AppShell extends LitElement {
         background: transparent;
         color: var(--color-text-secondary);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast);
         flex-shrink: 0;
       }
 
@@ -616,12 +619,14 @@ export class AppShell extends LitElement {
         align-items: center;
         justify-content: space-between;
         gap: var(--spacing-md);
-        height: 28px;
+        height: 26px;
+        min-width: 0;
+        overflow: hidden;
         padding: 0 var(--spacing-sm);
-        background: var(--color-bg-tertiary);
+        background: var(--color-bg-secondary);
         border-top: 1px solid var(--color-border);
         font-size: var(--font-size-xs);
-        color: var(--color-text-secondary);
+        color: var(--color-text-tertiary);
         flex-shrink: 0;
       }
 
@@ -4910,10 +4915,10 @@ export class AppShell extends LitElement {
     // Optional chaining: a shell that has never rendered has no renderRoot,
     // and the dispatch below must still happen.
     const panel = this.renderRoot?.querySelector('gn-right-panel') as
-      | (LitElement & { showChanges?: () => void })
+      | (LitElement & { showChanges?: (expandComposer?: boolean) => void })
       | null;
     await panel?.updateComplete;
-    panel?.showChanges?.();
+    panel?.showChanges?.(true);
     await panel?.updateComplete;
     window.dispatchEvent(new CustomEvent('trigger-amend', { detail: { commit } }));
   }
@@ -6490,6 +6495,7 @@ export class AppShell extends LitElement {
                 ${this.renderRemoteBadges()}
               </div>
               <gn-context-dashboard
+                ?hideRemoteActions=${true}
                 @open-profile-manager=${() => { dialogs.open('profileManager'); }}
                 @open-github=${() => this.openIntegrationStandalone('github')}
                 @open-gitlab=${() => this.openIntegrationStandalone('gitlab')}

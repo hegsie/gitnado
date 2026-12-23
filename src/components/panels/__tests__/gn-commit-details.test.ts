@@ -499,4 +499,52 @@ describe('gn-commit-details', () => {
       expect(files.map((f) => f.path)).to.deep.equal(['src/second.ts']);
     });
   });
+
+  describe('collapsible long commit body', () => {
+    it('renders short commit bodies without clamping or a toggle button', async () => {
+      const shortCommit: Commit = { ...mockCommit, body: 'Line 1\nLine 2' };
+      const el = await fixture<GnCommitDetails>(
+        html`<gn-commit-details .repositoryPath=${'/test/repo'} .commit=${shortCommit}></gn-commit-details>`,
+      );
+      await el.updateComplete;
+
+      const body = el.shadowRoot!.querySelector('.commit-body');
+      expect(body).to.not.be.null;
+      expect(body!.classList.contains('clamped')).to.equal(false);
+      expect(el.shadowRoot!.querySelector('.body-toggle-btn')).to.be.null;
+    });
+
+    it('clamps long bodies, toggles expansion, and resets on commit or repo change', async () => {
+      const longBody = Array.from({ length: 8 }, (_, i) => `Detail line ${i + 1}`).join('\n');
+      const longCommit: Commit = { ...mockCommit, oid: 'long111', body: longBody };
+      const el = await fixture<GnCommitDetails>(
+        html`<gn-commit-details .repositoryPath=${'/test/repo'} .commit=${longCommit}></gn-commit-details>`,
+      );
+      await el.updateComplete;
+
+      const body = el.shadowRoot!.querySelector('.commit-body')!;
+      const toggle = el.shadowRoot!.querySelector<HTMLButtonElement>('.body-toggle-btn')!;
+      expect(body.classList.contains('clamped')).to.equal(true);
+      expect(toggle.textContent?.trim()).to.equal('Show full message (8 lines)');
+
+      toggle.click();
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.commit-body')!.classList.contains('clamped')).to.equal(false);
+      expect(el.shadowRoot!.querySelector('.body-toggle-btn')!.textContent?.trim()).to.equal('Show less');
+
+      // Switching commit resets expansion
+      el.commit = { ...longCommit, oid: 'long222' };
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.commit-body')!.classList.contains('clamped')).to.equal(true);
+
+      // Re-expand and switch repositoryPath — should also reset
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.body-toggle-btn')!.click();
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.commit-body')!.classList.contains('clamped')).to.equal(false);
+
+      el.repositoryPath = '/test/other-repo';
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.commit-body')!.classList.contains('clamped')).to.equal(true);
+    });
+  });
 });

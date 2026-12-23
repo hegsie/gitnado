@@ -643,9 +643,9 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
       }
 
       .edit-btn.active {
-        background: var(--color-accent-bg);
-        border-color: var(--color-accent);
-        color: var(--color-accent);
+        background: var(--color-primary-bg);
+        border-color: var(--color-primary);
+        color: var(--color-primary);
       }
 
       .edit-btn svg {
@@ -675,7 +675,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         border-radius: var(--radius-sm);
         font-size: var(--font-size-sm);
         cursor: pointer;
-        transition: all 0.15s ease;
+        transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .editor-toolbar .cancel-btn {
@@ -689,9 +689,9 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
       }
 
       .editor-toolbar .save-btn {
-        background: var(--color-accent);
-        border: 1px solid var(--color-accent);
-        color: white;
+        background: var(--color-primary);
+        border: 1px solid var(--color-primary);
+        color: var(--color-text-inverse);
       }
 
       .editor-toolbar .save-btn:hover {
@@ -832,7 +832,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         align-items: center;
         gap: var(--spacing-sm);
         padding: var(--spacing-xs) var(--spacing-sm);
-        background: var(--color-primary-alpha);
+        background: var(--color-primary-bg);
         border-bottom: 1px solid var(--color-primary);
         font-size: var(--font-size-xs);
       }

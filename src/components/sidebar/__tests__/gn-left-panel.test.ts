@@ -89,6 +89,20 @@ describe('gn-left-panel', () => {
       expect(el.tagName.toLowerCase()).to.equal('gn-left-panel');
     });
 
+    it('toggles sections via keyboard Enter and Space on section headers', async () => {
+      const el = await renderPanel();
+      const branchesHeader = el.shadowRoot!.querySelector('.branches-section .section-header') as HTMLElement;
+      expect(branchesHeader.getAttribute('aria-expanded')).to.equal('true');
+
+      branchesHeader.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await el.updateComplete;
+      expect(branchesHeader.getAttribute('aria-expanded')).to.equal('false');
+
+      branchesHeader.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      await el.updateComplete;
+      expect(branchesHeader.getAttribute('aria-expanded')).to.equal('true');
+    });
+
     it('shows placeholder when no repository is open', async () => {
       repositoryStore.getState().reset();
       const el = await renderPanel();

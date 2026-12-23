@@ -8,45 +8,47 @@
  */
 
 :root {
+  color-scheme: light;
+
   /* Colors - Light Theme (default) */
   --color-bg-primary: #ffffff;
-  --color-bg-secondary: #f8f9fa;
-  --color-bg-tertiary: #e9ecef;
-  --color-bg-hover: #f1f3f4;
-  --color-bg-selected: #e3f2fd;
+  --color-bg-secondary: #f3f5f8;
+  --color-bg-tertiary: #e9edf2;
+  --color-bg-hover: #dfe5ed;
+  --color-bg-selected: #e6f0ff;
 
-  --color-text-primary: #1a1a1a;
-  --color-text-secondary: #5f6368;
-  --color-text-tertiary: #80868b;
-  --color-text-muted: #9aa0a6;
+  --color-text-primary: #14171c;
+  --color-text-secondary: #4e5766;
+  --color-text-tertiary: #5c6573;
+  --color-text-muted: #5c6573;
   --color-text-inverse: #ffffff;
 
-  --color-border: #dadce0;
-  --color-border-strong: #bdc1c6;
+  --color-border: #e2e6ec;
+  --color-border-strong: #c8cfd9;
 
-  --color-primary: #1a73e8;
-  --color-primary-hover: #1557b0;
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
   --color-primary-light: #e8f0fe;
 
-  --color-success: #34a853;
-  --color-success-bg: rgba(52, 168, 83, 0.15);
-  --color-warning: #fbbc04;
-  --color-warning-bg: rgba(251, 188, 4, 0.15);
-  --color-error: #ea4335;
-  --color-error-bg: rgba(234, 67, 53, 0.15);
-  --color-info: #4285f4;
-  --color-info-bg: rgba(66, 133, 244, 0.15);
+  --color-success: #2f9e66;
+  --color-success-bg: rgba(47, 158, 102, 0.14);
+  --color-warning: #c88a1e;
+  --color-warning-bg: rgba(200, 138, 30, 0.14);
+  --color-error: #d64545;
+  --color-error-bg: rgba(214, 69, 69, 0.14);
+  --color-info: #2563eb;
+  --color-info-bg: rgba(37, 99, 235, 0.14);
 
   /* Diff Colors */
-  --color-diff-add-bg: rgba(52, 168, 83, 0.15);
-  --color-diff-add-line-bg: rgba(52, 168, 83, 0.25);
-  --color-diff-del-bg: rgba(234, 67, 53, 0.15);
-  --color-diff-del-line-bg: rgba(234, 67, 53, 0.25);
-  --color-diff-ws-bg: rgba(234, 179, 8, 0.1);
-  --color-diff-ws-highlight: rgba(234, 179, 8, 0.35);
+  --color-diff-add-bg: rgba(47, 158, 102, 0.12);
+  --color-diff-add-line-bg: rgba(47, 158, 102, 0.22);
+  --color-diff-del-bg: rgba(214, 69, 69, 0.12);
+  --color-diff-del-line-bg: rgba(214, 69, 69, 0.22);
+  --color-diff-ws-bg: rgba(200, 138, 30, 0.1);
+  --color-diff-ws-highlight: rgba(200, 138, 30, 0.3);
 
   /* Primary background for selected items */
-  --color-primary-bg: rgba(26, 115, 232, 0.1);
+  --color-primary-bg: rgba(37, 99, 235, 0.1);
 
   /* Input/Button colors */
   --input-background: var(--color-bg-primary);
@@ -123,13 +125,13 @@
   --ref-head-text: #bf360c;
 
   /* Typography */
-  --font-family-base: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-  --font-family-mono: 'SF Mono', 'Fira Code', 'Consolas', 'Monaco', monospace;
+  --font-family-base: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  --font-family-mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', 'Fira Code', 'Consolas', 'Monaco', monospace;
 
   --font-size-xs: 11px;
-  --font-size-sm: 12px;
-  --font-size-md: 14px;
-  --font-size-lg: 16px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
   --font-size-xl: 18px;
   --font-size-2xl: 24px;
 
@@ -138,7 +140,7 @@
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
 
-  --line-height-tight: 1.25;
+  --line-height-tight: 1.3;
   --line-height-normal: 1.5;
   --line-height-relaxed: 1.75;
 
@@ -151,16 +153,20 @@
   --spacing-2xl: 48px;
 
   /* Borders */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
   --radius-full: 9999px;
 
   /* Shadows */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.1);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 0 0 1px var(--color-border), 0 8px 24px -6px rgba(15, 23, 42, 0.14);
+  --shadow-lg: 0 0 0 1px var(--color-border), 0 16px 36px -8px rgba(15, 23, 42, 0.2);
+
+  /* Layout Chrome */
+  --toolbar-height: 44px;
+  --pane-header-height: 34px;
 
   /* Transitions */
   --transition-fast: 100ms ease;
@@ -195,41 +201,47 @@
 /* Dark Theme - System preference */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --color-bg-primary: #1e1e1e;
-    --color-bg-secondary: #252526;
-    --color-bg-tertiary: #2d2d30;
-    --color-bg-hover: #3c3c3c;
-    --color-bg-selected: #094771;
+    color-scheme: dark;
 
-    --color-text-primary: #e4e4e4;
-    --color-text-secondary: #a0a0a0;
-    --color-text-tertiary: #808080;
-    --color-text-muted: #6e6e6e;
-    --color-text-inverse: #1e1e1e;
+    --color-bg-primary: #121417;
+    --color-bg-secondary: #0d0f12;
+    --color-bg-tertiary: #191c21;
+    --color-bg-hover: #21252c;
+    --color-bg-selected: rgba(76, 141, 255, 0.16);
 
-    --color-border: #3c3c3c;
-    --color-border-strong: #505050;
+    --color-text-primary: #e6e9ef;
+    --color-text-secondary: #a6b0bf;
+    --color-text-tertiary: #8b949e;
+    --color-text-muted: #8b949e;
+    --color-text-inverse: #121417;
 
-    --color-primary: #4fc3f7;
-    --color-primary-hover: #81d4fa;
-    --color-primary-light: #0d3a58;
+    --color-border: rgba(255, 255, 255, 0.08);
+    --color-border-strong: rgba(255, 255, 255, 0.16);
 
-    --color-success-bg: rgba(52, 168, 83, 0.2);
-    --color-warning-bg: rgba(251, 188, 4, 0.2);
-    --color-error-bg: rgba(234, 67, 53, 0.2);
-    --color-info-bg: rgba(66, 133, 244, 0.2);
+    --color-primary: #4c8dff;
+    --color-primary-hover: #70a5ff;
+    --color-primary-light: rgba(76, 141, 255, 0.14);
 
-    --color-diff-add-bg: rgba(52, 168, 83, 0.2);
-    --color-diff-add-line-bg: rgba(52, 168, 83, 0.3);
-    --color-diff-del-bg: rgba(234, 67, 53, 0.2);
-    --color-diff-del-line-bg: rgba(234, 67, 53, 0.3);
-    --color-diff-ws-bg: rgba(234, 179, 8, 0.15);
-    --color-diff-ws-highlight: rgba(234, 179, 8, 0.4);
+    --color-success: #3fb97a;
+    --color-success-bg: rgba(63, 185, 122, 0.16);
+    --color-warning: #d99b38;
+    --color-warning-bg: rgba(217, 155, 56, 0.16);
+    --color-error: #e06c75;
+    --color-error-bg: rgba(224, 108, 117, 0.16);
+    --color-info: #4c8dff;
+    --color-info-bg: rgba(76, 141, 255, 0.16);
 
-    --color-primary-bg: rgba(79, 195, 247, 0.15);
+    --color-diff-add-bg: rgba(63, 185, 122, 0.14);
+    --color-diff-add-line-bg: rgba(63, 185, 122, 0.24);
+    --color-diff-del-bg: rgba(224, 108, 117, 0.14);
+    --color-diff-del-line-bg: rgba(224, 108, 117, 0.24);
+    --color-diff-ws-bg: rgba(217, 155, 56, 0.12);
+    --color-diff-ws-highlight: rgba(217, 155, 56, 0.32);
 
-    /* Toggle switch - dark mode uses dark knob on light track */
-    --toggle-knob-color: #e4e4e4;
+    --color-primary-bg: rgba(76, 141, 255, 0.14);
+
+    /* Toggle switch */
+    --toggle-knob-color: #e6e9ef;
 
     /* Graph Colors - muted, harmonious palette */
     --color-branch-1: #6e9ecf;  /* Muted blue */
@@ -250,19 +262,19 @@
     --color-branch-16: #9d86c9; /* Muted violet */
 
     /* Graph node/text colors */
-    --graph-text-color: #c8c8c8;
-    --graph-text-secondary: #909090;
+    --graph-text-color: #d8dde6;
+    --graph-text-secondary: #8590a2;
     --graph-selected-color: #ffffff;
-    --graph-hover-color: #e0e0e0;
-    --graph-node-text: #1a1520;
+    --graph-hover-color: #edf0f5;
+    --graph-node-text: #121417;
 
-    /* Graph row highlight washes - light-on-dark for the dark theme */
-    --graph-row-selected-bg: rgba(255, 255, 255, 0.15);
-    --graph-row-hovered-bg: rgba(255, 255, 255, 0.05);
+    /* Graph row highlight washes - subtle tonal washes */
+    --graph-row-selected-bg: rgba(76, 141, 255, 0.14);
+    --graph-row-hovered-bg: rgba(255, 255, 255, 0.035);
 
     /* Graph stats column (+/-) colors */
-    --graph-stat-additions: #3fb950;
-    --graph-stat-deletions: #f85149;
+    --graph-stat-additions: #3fb97a;
+    --graph-stat-deletions: #e06c75;
 
     /* Signature badge colors */
     --badge-verified-bg: #238636;
@@ -282,46 +294,57 @@
     --ref-tag-text: #d4b46a;
     --ref-head-bg: rgba(207, 113, 113, 0.18);    /* Subtle coral */
     --ref-head-text: #cf9191;
+
+    /* Dark elevation shadows with subtle top-edge highlight */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 28px -6px rgba(0, 0, 0, 0.55);
+    --shadow-lg: 0 0 0 1px rgba(255, 255, 255, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 20px 44px -8px rgba(0, 0, 0, 0.68);
   }
 }
 
 /* Dark Theme - Manual override via data-theme attribute */
 :root[data-theme="dark"] {
-  --color-bg-primary: #1e1e1e;
-  --color-bg-secondary: #252526;
-  --color-bg-tertiary: #2d2d30;
-  --color-bg-hover: #3c3c3c;
-  --color-bg-selected: #094771;
+  color-scheme: dark;
 
-  --color-text-primary: #e4e4e4;
-  --color-text-secondary: #a0a0a0;
-  --color-text-tertiary: #808080;
-  --color-text-muted: #6e6e6e;
-  --color-text-inverse: #1e1e1e;
+  --color-bg-primary: #121417;
+  --color-bg-secondary: #0d0f12;
+  --color-bg-tertiary: #191c21;
+  --color-bg-hover: #21252c;
+  --color-bg-selected: rgba(76, 141, 255, 0.16);
 
-  --color-border: #3c3c3c;
-  --color-border-strong: #505050;
+  --color-text-primary: #e6e9ef;
+  --color-text-secondary: #a6b0bf;
+  --color-text-tertiary: #8b949e;
+  --color-text-muted: #8b949e;
+  --color-text-inverse: #121417;
 
-  --color-primary: #4fc3f7;
-  --color-primary-hover: #81d4fa;
-  --color-primary-light: #0d3a58;
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-border-strong: rgba(255, 255, 255, 0.16);
 
-  --color-success-bg: rgba(52, 168, 83, 0.2);
-  --color-warning-bg: rgba(251, 188, 4, 0.2);
-  --color-error-bg: rgba(234, 67, 53, 0.2);
-  --color-info-bg: rgba(66, 133, 244, 0.2);
+  --color-primary: #4c8dff;
+  --color-primary-hover: #70a5ff;
+  --color-primary-light: rgba(76, 141, 255, 0.14);
 
-  --color-diff-add-bg: rgba(52, 168, 83, 0.2);
-  --color-diff-add-line-bg: rgba(52, 168, 83, 0.3);
-  --color-diff-del-bg: rgba(234, 67, 53, 0.2);
-  --color-diff-del-line-bg: rgba(234, 67, 53, 0.3);
-  --color-diff-ws-bg: rgba(234, 179, 8, 0.15);
-  --color-diff-ws-highlight: rgba(234, 179, 8, 0.4);
+  --color-success: #3fb97a;
+  --color-success-bg: rgba(63, 185, 122, 0.16);
+  --color-warning: #d99b38;
+  --color-warning-bg: rgba(217, 155, 56, 0.16);
+  --color-error: #e06c75;
+  --color-error-bg: rgba(224, 108, 117, 0.16);
+  --color-info: #4c8dff;
+  --color-info-bg: rgba(76, 141, 255, 0.16);
 
-  --color-primary-bg: rgba(79, 195, 247, 0.15);
+  --color-diff-add-bg: rgba(63, 185, 122, 0.14);
+  --color-diff-add-line-bg: rgba(63, 185, 122, 0.24);
+  --color-diff-del-bg: rgba(224, 108, 117, 0.14);
+  --color-diff-del-line-bg: rgba(224, 108, 117, 0.24);
+  --color-diff-ws-bg: rgba(217, 155, 56, 0.12);
+  --color-diff-ws-highlight: rgba(217, 155, 56, 0.32);
+
+  --color-primary-bg: rgba(76, 141, 255, 0.14);
 
   /* Toggle switch */
-  --toggle-knob-color: #e4e4e4;
+  --toggle-knob-color: #e6e9ef;
 
   /* Graph Colors - muted, harmonious palette */
   --color-branch-1: #6e9ecf;  /* Muted blue */
@@ -342,19 +365,19 @@
   --color-branch-16: #9d86c9; /* Muted violet */
 
   /* Graph node/text colors */
-  --graph-text-color: #c8c8c8;
-  --graph-text-secondary: #909090;
+  --graph-text-color: #d8dde6;
+  --graph-text-secondary: #8590a2;
   --graph-selected-color: #ffffff;
-  --graph-hover-color: #e0e0e0;
-  --graph-node-text: #1a1520;
+  --graph-hover-color: #edf0f5;
+  --graph-node-text: #121417;
 
-  /* Graph row highlight washes - light-on-dark for the dark theme */
-  --graph-row-selected-bg: rgba(255, 255, 255, 0.15);
-  --graph-row-hovered-bg: rgba(255, 255, 255, 0.05);
+  /* Graph row highlight washes - subtle tonal washes */
+  --graph-row-selected-bg: rgba(76, 141, 255, 0.14);
+  --graph-row-hovered-bg: rgba(255, 255, 255, 0.035);
 
   /* Graph stats column (+/-) colors */
-  --graph-stat-additions: #3fb950;
-  --graph-stat-deletions: #f85149;
+  --graph-stat-additions: #3fb97a;
+  --graph-stat-deletions: #e06c75;
 
   /* Signature badge colors */
   --badge-verified-bg: #238636;
@@ -374,6 +397,11 @@
   --ref-tag-text: #d4b46a;
   --ref-head-bg: rgba(207, 113, 113, 0.18);    /* Subtle coral */
   --ref-head-text: #cf9191;
+
+  /* Dark elevation shadows with subtle top-edge highlight */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 28px -6px rgba(0, 0, 0, 0.55);
+  --shadow-lg: 0 0 0 1px rgba(255, 255, 255, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 20px 44px -8px rgba(0, 0, 0, 0.68);
 }
 
 /* Base Reset */
@@ -387,6 +415,10 @@ html,
 body {
   margin: 0;
   padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
   font-family: var(--font-family-base);
   font-size: var(--font-size-md);
   line-height: var(--line-height-normal);

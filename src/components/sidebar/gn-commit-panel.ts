@@ -42,8 +42,8 @@ export class GnCommitPanel extends LitElement {
       :host {
         display: flex;
         flex-direction: column;
-        padding: var(--spacing-xs) var(--spacing-sm);
-        gap: var(--spacing-xs);
+        padding: var(--spacing-sm) var(--spacing-md);
+        gap: var(--spacing-sm);
         background: var(--color-bg-secondary);
       }
 
@@ -80,8 +80,9 @@ export class GnCommitPanel extends LitElement {
         cursor: pointer;
       }
 
-      .template-select:focus {
-        outline: none;
+      .template-select:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: -1px;
         border-color: var(--color-primary);
       }
 
@@ -97,7 +98,7 @@ export class GnCommitPanel extends LitElement {
         border-radius: var(--radius-sm);
         color: var(--color-text-secondary);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
       }
 
       .icon-btn:hover {
@@ -159,7 +160,7 @@ export class GnCommitPanel extends LitElement {
 
       .summary-input {
         width: 100%;
-        padding: var(--spacing-xs) var(--spacing-sm);
+        padding: 7px 10px;
         background: var(--color-bg-primary);
         border: 1px solid var(--color-border);
         border-radius: var(--radius-md);
@@ -167,12 +168,13 @@ export class GnCommitPanel extends LitElement {
         font-size: var(--font-size-sm);
         font-family: inherit;
         resize: none;
-        transition: border-color var(--transition-fast);
+        transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
       }
 
       .summary-input:focus {
         outline: none;
         border-color: var(--color-primary);
+        box-shadow: 0 0 0 2px var(--color-primary-bg);
       }
 
       .summary-input::placeholder {
@@ -185,8 +187,8 @@ export class GnCommitPanel extends LitElement {
 
       .description-input {
         width: 100%;
-        min-height: 48px;
-        padding: var(--spacing-xs) var(--spacing-sm);
+        min-height: 56px;
+        padding: 7px 10px;
         background: var(--color-bg-primary);
         border: 1px solid var(--color-border);
         border-radius: var(--radius-md);
@@ -194,12 +196,13 @@ export class GnCommitPanel extends LitElement {
         font-size: var(--font-size-sm);
         font-family: inherit;
         resize: vertical;
-        transition: border-color var(--transition-fast);
+        transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
       }
 
       .description-input:focus {
         outline: none;
         border-color: var(--color-primary);
+        box-shadow: 0 0 0 2px var(--color-primary-bg);
       }
 
       .description-input::placeholder {
@@ -239,12 +242,13 @@ export class GnCommitPanel extends LitElement {
         align-items: center;
         justify-content: center;
         gap: var(--spacing-xs);
-        padding: var(--spacing-sm);
+        height: 34px;
+        padding: 0 var(--spacing-md);
         background: var(--color-primary);
         color: var(--color-text-inverse);
         border-radius: var(--radius-md);
         font-size: var(--font-size-sm);
-        font-weight: var(--font-weight-medium);
+        font-weight: var(--font-weight-semibold);
         transition: background var(--transition-fast);
       }
 
@@ -367,10 +371,9 @@ export class GnCommitPanel extends LitElement {
 
       .risk-badge {
         padding: 1px 6px;
-        border-radius: 8px;
-        font-size: 10px;
-        font-weight: 600;
-        text-transform: uppercase;
+        border-radius: var(--radius-full);
+        font-size: var(--font-size-xs);
+        font-weight: var(--font-weight-semibold);
       }
 
       .risk-badge.low { background: var(--color-success-bg); color: var(--color-success); }
@@ -387,31 +390,30 @@ export class GnCommitPanel extends LitElement {
         gap: 6px;
         align-items: baseline;
         padding: 2px 4px;
-        font-size: 11px;
+        font-size: var(--font-size-xs);
       }
 
       .finding.error { color: var(--color-error); }
       .finding.warning { color: var(--color-warning); }
 
       .finding-category {
-        font-weight: 600;
-        text-transform: uppercase;
-        font-size: 9px;
-        opacity: 0.7;
+        font-weight: var(--font-weight-semibold);
+        font-size: var(--font-size-xs);
+        opacity: 0.78;
         flex-shrink: 0;
       }
 
       .finding-file {
         color: var(--color-text-muted);
-        font-size: 10px;
+        font-size: var(--font-size-xs);
         margin-left: auto;
         flex-shrink: 0;
       }
 
       .split-result {
-        border: 1px solid var(--color-accent);
+        border: 1px solid var(--color-primary);
         border-radius: var(--radius-sm);
-        font-size: 11px;
+        font-size: var(--font-size-xs);
         overflow: hidden;
       }
 
@@ -421,7 +423,7 @@ export class GnCommitPanel extends LitElement {
         gap: 6px;
         padding: 4px 8px;
         cursor: pointer;
-        color: var(--color-accent);
+        color: var(--color-primary);
       }
 
       .split-header:hover { background: var(--color-bg-hover); }
@@ -433,7 +435,7 @@ export class GnCommitPanel extends LitElement {
         border-radius: var(--radius-sm);
         background: transparent;
         color: var(--color-text-secondary);
-        font-size: 10px;
+        font-size: var(--font-size-xs);
         cursor: pointer;
       }
 
@@ -463,29 +465,29 @@ export class GnCommitPanel extends LitElement {
 
       .stage-group-btn {
         padding: 2px 8px;
-        border: 1px solid var(--color-accent);
+        border: 1px solid var(--color-primary);
         border-radius: var(--radius-sm);
         background: transparent;
-        color: var(--color-accent);
-        font-size: 10px;
+        color: var(--color-primary);
+        font-size: var(--font-size-xs);
         cursor: pointer;
       }
 
       .stage-group-btn:hover {
-        background: var(--color-accent);
-        color: white;
+        background: var(--color-primary);
+        color: var(--color-text-inverse);
       }
 
       .group-message {
         color: var(--color-text-secondary);
-        font-family: var(--font-mono);
-        font-size: 10px;
+        font-family: var(--font-family-mono);
+        font-size: var(--font-size-xs);
         margin-top: 2px;
       }
 
       .group-files {
         color: var(--color-text-muted);
-        font-size: 10px;
+        font-size: var(--font-size-xs);
         margin-top: 2px;
       }
 
@@ -515,7 +517,7 @@ export class GnCommitPanel extends LitElement {
         border-radius: var(--radius-sm);
         color: var(--color-text-secondary);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
       }
 
       .generate-btn:hover:not(:disabled) {
@@ -534,13 +536,13 @@ export class GnCommitPanel extends LitElement {
       }
 
       .generate-btn.ai-ready {
-        color: var(--color-accent, #4fc3f7);
-        border-color: var(--color-accent, #4fc3f7);
+        color: var(--color-primary);
+        border-color: var(--color-primary);
       }
 
       .generate-btn.ai-ready:hover:not(:disabled) {
-        background: var(--color-accent, #4fc3f7);
-        color: var(--color-bg-primary, #1e1e1e);
+        background: var(--color-primary);
+        color: var(--color-text-inverse);
       }
 
       .generate-btn .spinner {
@@ -569,7 +571,7 @@ export class GnCommitPanel extends LitElement {
         border-radius: var(--radius-sm);
         color: var(--color-text-secondary);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
       }
 
       .history-btn:hover {
@@ -595,10 +597,11 @@ export class GnCommitPanel extends LitElement {
         width: 300px;
         max-height: 240px;
         overflow-y: auto;
+        overscroll-behavior: contain;
         background: var(--color-bg-primary);
         border: 1px solid var(--color-border);
         border-radius: var(--radius-md);
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        box-shadow: var(--shadow-md);
       }
 
       .history-dropdown-header {
@@ -619,7 +622,7 @@ export class GnCommitPanel extends LitElement {
         color: var(--color-text-muted);
         font-size: var(--font-size-xs);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: border-color var(--transition-fast), color var(--transition-fast);
       }
 
       .history-clear-btn:hover {
@@ -691,7 +694,7 @@ export class GnCommitPanel extends LitElement {
         color: var(--color-text-secondary);
         font-size: var(--font-size-xs);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
       }
 
       .coauthor-btn:hover {
@@ -813,7 +816,7 @@ export class GnCommitPanel extends LitElement {
         display: flex;
         align-items: center;
         gap: var(--spacing-xs);
-        font-family: var(--font-mono);
+        font-family: var(--font-family-mono);
         color: var(--color-text-secondary);
         word-break: break-all;
       }
@@ -2091,7 +2094,7 @@ export class GnCommitPanel extends LitElement {
           ? html`<div class="coauthor-error" role="alert">${this.coAuthorError}</div>`
           : nothing}
         ${this.loadingSuggestions
-          ? html`<div class="coauthor-empty">Loading recent authors...</div>`
+          ? html`<div class="coauthor-empty">Loading recent authors…</div>`
           : this.suggestionsError
             ? html`<div class="coauthor-error" role="alert">${this.suggestionsError}</div>`
             : this.visibleSuggestions.length > 0

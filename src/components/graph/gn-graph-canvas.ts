@@ -41,7 +41,11 @@ import type { Commit, RefsByCommit, RefInfo } from '../../types/git.types.ts';
 import type { GraphPullRequest } from '../../graph/virtual-scroll.ts';
 import { searchIndexService } from '../../services/search-index.service.ts';
 import { embeddingIndexService } from '../../services/embedding-index.service.ts';
-import { settingsStore } from '../../stores/settings.store.ts';
+import {
+  settingsStore,
+  getDensityGraphRowHeight,
+  type Density,
+} from '../../stores/settings.store.ts';
 import { commitsStore } from '../../stores/commits.store.ts';
 import { shouldFetchAvatars } from '../../utils/avatar-policy.ts';
 
@@ -131,6 +135,7 @@ export class GnGraphCanvas extends LitElement {
         display: flex;
         flex-direction: column;
         height: 100%;
+        position: relative;
         background: var(--color-bg-primary);
       }
 
@@ -150,7 +155,7 @@ export class GnGraphCanvas extends LitElement {
         z-index: 2; /* Above scroll container but scrollbar is outside canvas bounds */
       }
 
-      canvas:focus {
+      canvas:focus-visible {
         outline: 2px solid var(--color-primary);
         outline-offset: -2px;
       }
@@ -167,6 +172,7 @@ export class GnGraphCanvas extends LitElement {
         width: 12px;
         overflow-y: scroll;
         overflow-x: hidden;
+        overscroll-behavior: contain;
         z-index: 3; /* Above canvas for scrollbar interaction */
       }
 
@@ -429,13 +435,15 @@ export class GnGraphCanvas extends LitElement {
       }
 
       .graph-toolbar {
-        position: absolute;
-        top: 0;
-        right: calc(var(--spacing-md) + 12px);
-        height: 28px;
+        height: var(--pane-header-height, 34px);
+        padding: 0 var(--spacing-md);
         display: flex;
         align-items: center;
-        gap: 2px;
+        justify-content: flex-end;
+        gap: 4px;
+        flex-shrink: 0;
+        background: var(--color-bg-secondary);
+        border-bottom: 1px solid var(--color-border);
         z-index: 10;
       }
 
@@ -444,15 +452,16 @@ export class GnGraphCanvas extends LitElement {
         align-items: center;
         justify-content: center;
         height: 22px;
-        padding: 0 var(--spacing-xs);
+        padding: 0 6px;
         gap: 4px;
-        border: 1px solid var(--color-border);
+        border: 1px solid transparent;
         border-radius: var(--radius-sm);
-        background: var(--color-bg-secondary);
-        color: var(--color-text-secondary);
+        background: transparent;
+        color: var(--color-text-tertiary);
         cursor: pointer;
-        font-size: 10px;
-        transition: background 0.15s ease, color 0.15s ease;
+        font-size: var(--font-size-xs);
+        font-weight: var(--font-weight-medium);
+        transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .toolbar-btn svg {
@@ -462,12 +471,14 @@ export class GnGraphCanvas extends LitElement {
 
       .toolbar-btn:hover {
         background: var(--color-bg-hover);
+        border-color: var(--color-border);
         color: var(--color-text-primary);
       }
 
       .toolbar-btn.active {
-        background: var(--color-primary);
-        color: white;
+        background: var(--color-primary-bg);
+        border-color: var(--color-primary);
+        color: var(--color-primary);
       }
 
       .branch-panel {
@@ -560,7 +571,7 @@ export class GnGraphCanvas extends LitElement {
 
       .export-menu {
         position: absolute;
-        top: 36px;
+        top: 38px;
         right: calc(var(--spacing-md) + 12px + 32px);
         background: var(--color-bg-secondary);
         border: 1px solid var(--color-border);
@@ -732,14 +743,15 @@ export class GnGraphCanvas extends LitElement {
     return Math.max(0, containerRect.right - buttonRect.right);
   }
 
-  // Optional columns (author name, absolute date)
+  // Optional columns (author name, absolute date, changes stats)
   @state() private showColumnsMenu = false;
   @state() private showAuthorColumn = false;
   @state() private showDateColumn = false;
+  @state() private showStatsColumn = true;
   private readonly OPTIONAL_COLUMNS_KEY = 'gitnado-graph-optional-columns';
 
-  // Minimap
-  @state() private showMinimap = true;
+  // Minimap (off by default to preserve commit-message width; user preference in localStorage overrides)
+  @state() private showMinimap = false;
   private readonly MINIMAP_KEY = 'gitnado-graph-minimap';
   private readonly MINIMAP_WIDTH = 56;
   /** Offscreen layer with one dot per commit, rebuilt on layout changes */
@@ -838,14 +850,15 @@ export class GnGraphCanvas extends LitElement {
   private statsFetchedOids: Set<string> = new Set();
   private signaturesFetchedOids: Set<string> = new Set();
 
-  // Config - base metrics at zoom 1.0 (compact size)
-  private static readonly BASE_ROW_HEIGHT = 22;
+  // Config - base metrics at zoom 1.0 (row height driven by UI density)
   private static readonly BASE_LANE_WIDTH = 16;
   private static readonly BASE_NODE_RADIUS = 6;
   private static readonly MIN_ZOOM = 0.6;
   private static readonly MAX_ZOOM = 2;
   private readonly ZOOM_STORAGE_KEY = 'gitnado-graph-zoom';
-  /** Density factor applied to row height / lane width / node radius */
+  /** UI density from settingsStore (determines base row height at zoom 1.0) */
+  private density: Density = settingsStore.getState().density;
+  /** Zoom factor applied on top of density row height / lane width / node radius */
   private zoomLevel = 1;
   // Wheel-zoom ticks accumulate here and apply once per animation frame
   private pendingZoomTarget: number | null = null;
@@ -856,7 +869,7 @@ export class GnGraphCanvas extends LitElement {
   private readonly DATA_FETCH_OVERSCAN_ROWS = 100;
 
   private get ROW_HEIGHT(): number {
-    return Math.round(GnGraphCanvas.BASE_ROW_HEIGHT * this.zoomLevel);
+    return Math.round(getDensityGraphRowHeight(this.density) * this.zoomLevel);
   }
   private get LANE_WIDTH(): number {
     return Math.round(GnGraphCanvas.BASE_LANE_WIDTH * this.zoomLevel);
@@ -905,9 +918,10 @@ export class GnGraphCanvas extends LitElement {
     try {
       const saved = localStorage.getItem(this.OPTIONAL_COLUMNS_KEY);
       if (saved) {
-        const { author, date } = JSON.parse(saved);
+        const { author, date, stats } = JSON.parse(saved);
         this.showAuthorColumn = author === true;
         this.showDateColumn = date === true;
+        this.showStatsColumn = stats !== false;
       }
     } catch {
       // Ignore parse errors, keep defaults
@@ -918,27 +932,35 @@ export class GnGraphCanvas extends LitElement {
     try {
       localStorage.setItem(
         this.OPTIONAL_COLUMNS_KEY,
-        JSON.stringify({ author: this.showAuthorColumn, date: this.showDateColumn })
+        JSON.stringify({
+          author: this.showAuthorColumn,
+          date: this.showDateColumn,
+          stats: this.showStatsColumn,
+        })
       );
     } catch {
       // Ignore storage errors
     }
   }
 
-  /** Toggle the optional author/date columns */
-  public toggleOptionalColumn(column: 'author' | 'date'): void {
+  /** Toggle the optional author/date/stats columns */
+  public toggleOptionalColumn(column: 'author' | 'date' | 'stats'): void {
     if (column === 'author') {
       this.showAuthorColumn = !this.showAuthorColumn;
-    } else {
+    } else if (column === 'date') {
       this.showDateColumn = !this.showDateColumn;
+    } else {
+      this.showStatsColumn = !this.showStatsColumn;
     }
     this.saveOptionalColumns();
     this.renderer?.setConfig({
       showAuthorColumn: this.showAuthorColumn,
       showDateColumn: this.showDateColumn,
+      showStatsColumn: this.showStatsColumn,
     });
     this.renderer?.markDirty();
     this.scheduleRender();
+    this.requestUpdate();
   }
 
   private loadZoomLevel(): void {
@@ -972,7 +994,7 @@ export class GnGraphCanvas extends LitElement {
   }
 
   /**
-   * Set the zoom/density factor (clamped). Scales row height, lane width
+   * Set the zoom factor (clamped). Scales row height, lane width
    * and node radius, keeps the viewport anchored, and persists the value.
    */
   public setZoom(zoom: number): void {
@@ -982,14 +1004,21 @@ export class GnGraphCanvas extends LitElement {
     );
     if (Math.abs(clamped - this.zoomLevel) < 0.001) return;
 
-    const previousScroll = this.scrollState?.getScroll();
     const previousRowHeight = this.ROW_HEIGHT;
     const previousLaneWidth = this.LANE_WIDTH;
 
     this.zoomLevel = clamped;
     this.saveZoomLevel();
+    this.applyRowMetrics(previousRowHeight, previousLaneWidth);
+  }
 
-    // Reconfigure every subsystem that bakes the metrics in
+  /**
+   * Propagate updated row height / lane width / node radius into all
+   * subsystems and keep the viewport anchored on the same rows (and lanes).
+   */
+  private applyRowMetrics(previousRowHeight: number, previousLaneWidth: number): void {
+    const previousScroll = this.scrollState?.getScroll();
+
     this.virtualScroll?.setConfig({
       rowHeight: this.ROW_HEIGHT,
       laneWidth: this.LANE_WIDTH,
@@ -1004,8 +1033,6 @@ export class GnGraphCanvas extends LitElement {
     this.buildSpatialIndex();
     this.updateScrollContentSize();
 
-    // Keep the viewport anchored on the same rows AND lanes across the
-    // zoom change (both axes scale with the zoom factor)
     if (previousScroll && this.scrollState && this.virtualScroll) {
       const ratioY = this.ROW_HEIGHT / previousRowHeight;
       const ratioX = this.LANE_WIDTH / previousLaneWidth;
@@ -1016,14 +1043,13 @@ export class GnGraphCanvas extends LitElement {
         Math.min(previousScroll.scrollTop * ratioY, maxScrollY),
         previousScroll.scrollLeft
       );
-      this.reconcileHorizontalScroll(ratioX);
+      if (ratioX !== 1) {
+        this.reconcileHorizontalScroll(ratioX);
+      }
     }
 
     this.renderer?.markDirty();
     this.scheduleRender();
-    // zoomLevel is not a reactive property, but the DOM resize handles are
-    // positioned from renderer config inside render() — re-render so their
-    // hit targets track the new column boundaries
     this.requestUpdate();
   }
 
@@ -1172,6 +1198,7 @@ export class GnGraphCanvas extends LitElement {
         showFps: false, // We show our own FPS
         refsColumnWidth: this.refsColumnWidth,
         statsColumnWidth: this.statsColumnWidth,
+        showStatsColumn: this.showStatsColumn,
         graphColumnWidth: this.graphColumnWidth,
         showAuthorColumn: this.showAuthorColumn,
         showDateColumn: this.showDateColumn,
@@ -1188,16 +1215,24 @@ export class GnGraphCanvas extends LitElement {
       getThemeFromCSS()
     );
 
-    // Keep avatar fetching and node scaling in sync with the settings toggles.
-    // Offline Mode and the remote allowlist feed the same effective flag, so
-    // switching Offline Mode on stops further avatar loads immediately.
+    // Keep avatar fetching, node scaling, and UI density row height in sync
+    // with the settings store. Offline Mode and the remote allowlist feed the
+    // same effective flag, so switching Offline Mode on stops further avatar
+    // loads immediately.
     this.settingsUnsubscribe = settingsStore.subscribe((state) => {
       this.renderer?.setConfig({
         fetchAvatars: shouldFetchAvatars(state),
         scaleNodesByCommitSize: state.showCommitSize,
       });
-      this.renderer?.markDirty();
-      this.scheduleRender();
+      if (state.density !== this.density) {
+        const previousRowHeight = this.ROW_HEIGHT;
+        const previousLaneWidth = this.LANE_WIDTH;
+        this.density = state.density;
+        this.applyRowMetrics(previousRowHeight, previousLaneWidth);
+      } else {
+        this.renderer?.markDirty();
+        this.scheduleRender();
+      }
     });
 
     // Listen for theme changes via data-theme attribute, and for graph colour
@@ -3591,6 +3626,7 @@ export class GnGraphCanvas extends LitElement {
         fetchAvatars: false,
         refsColumnWidth: this.refsColumnWidth,
         statsColumnWidth: this.statsColumnWidth,
+        showStatsColumn: this.showStatsColumn,
         showAuthorColumn: this.showAuthorColumn,
         showDateColumn: this.showDateColumn,
         scaleNodesByCommitSize: settingsStore.getState().showCommitSize,
@@ -3798,7 +3834,7 @@ export class GnGraphCanvas extends LitElement {
   private getResizeHandlePositions(): {
     graphEnd: number;
     refsEnd: number;
-    statsStart: number;
+    statsStart: number | null;
   } | null {
     if (!this.renderer || !this.layout) return null;
     return this.renderer.getColumnBoundaries(this.layout.maxLane, this.PADDING);
@@ -3933,6 +3969,14 @@ export class GnGraphCanvas extends LitElement {
           />
           <span class="branch-name">Date</span>
         </label>
+        <label class="branch-item">
+          <input
+            type="checkbox"
+            .checked=${this.showStatsColumn}
+            @change=${() => this.toggleOptionalColumn('stats')}
+          />
+          <span class="branch-name">Changes</span>
+        </label>
       </div>
     `;
   }
@@ -3983,6 +4027,88 @@ export class GnGraphCanvas extends LitElement {
 
     return html`
       <div class="container">
+        <div class="graph-toolbar">
+          <button
+            class="toolbar-btn"
+            title="Jump to HEAD"
+            @click=${this.handleJumpToHeadClick}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"></circle>
+              <circle cx="12" cy="12" r="9"></circle>
+              <line x1="12" y1="1" x2="12" y2="5"></line>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+              <line x1="1" y1="12" x2="5" y2="12"></line>
+              <line x1="19" y1="12" x2="23" y2="12"></line>
+            </svg>
+            HEAD
+          </button>
+          <button
+            class="toolbar-btn ${this.showMinimap ? 'active' : ''}"
+            title="Toggle minimap"
+            @click=${() => this.toggleMinimap()}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <line x1="16" y1="3" x2="16" y2="21"></line>
+              <line x1="19" y1="7" x2="19" y2="9"></line>
+              <line x1="19" y1="13" x2="19" y2="16"></line>
+            </svg>
+            Map
+          </button>
+          <button
+            class="toolbar-btn ${this.showColumnsMenu ? 'active' : ''}"
+            title="Toggle optional columns"
+            @click=${(e: MouseEvent) => {
+              this.columnsMenuRight = this.menuRightOffset(e);
+              this.showColumnsMenu = !this.showColumnsMenu;
+              this.showBranchPanel = false;
+              this.showExportMenu = false;
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <line x1="9" y1="3" x2="9" y2="21"></line>
+              <line x1="15" y1="3" x2="15" y2="21"></line>
+            </svg>
+            Columns
+          </button>
+          <button
+            class="toolbar-btn ${this.showBranchPanel ? 'active' : ''}"
+            title="Toggle branch visibility"
+            @click=${() => { this.showBranchPanel = !this.showBranchPanel; this.showExportMenu = false; this.showColumnsMenu = false; }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="6" y1="3" x2="6" y2="15"></line>
+              <circle cx="18" cy="6" r="3"></circle>
+              <circle cx="6" cy="18" r="3"></circle>
+              <path d="M18 9a9 9 0 01-9 9"></path>
+            </svg>
+            Branches
+          </button>
+          <button
+            class="toolbar-btn ${this.showExportMenu ? 'active' : ''}"
+            title="Export graph"
+            @click=${(e: MouseEvent) => {
+              this.exportMenuRight = this.menuRightOffset(e);
+              this.showExportMenu = !this.showExportMenu;
+              this.showBranchPanel = false;
+              this.showColumnsMenu = false;
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Export
+          </button>
+        </div>
+
+        ${this.showBranchPanel ? this.renderBranchPanel() : ''}
+        ${this.showExportMenu ? this.renderExportMenu() : ''}
+        ${this.showColumnsMenu ? this.renderColumnsMenu() : ''}
+
         <div class="canvas-container">
           <div class="scroll-container">
             <div class="scroll-content"></div>
@@ -4031,11 +4157,16 @@ export class GnGraphCanvas extends LitElement {
                   style="left: ${handlePositions.refsEnd}px"
                   @mousedown=${(e: MouseEvent) => this.handleResizeStart(e, 'refs')}
                 ></div>
-                <div
-                  class="resize-handle ${this.resizing === 'stats' ? 'dragging' : ''}"
-                  style="left: ${handlePositions.statsStart}px"
-                  @mousedown=${(e: MouseEvent) => this.handleResizeStart(e, 'stats')}
-                ></div>
+                ${handlePositions.statsStart !== null
+                  ? html`
+                      <div
+                        class="resize-handle ${this.resizing === 'stats' ? 'dragging' : ''}"
+                        title="Resize stats column"
+                        style="left: ${handlePositions.statsStart}px"
+                        @mousedown=${(e: MouseEvent) => this.handleResizeStart(e, 'stats')}
+                      ></div>
+                    `
+                  : ''}
               `
             : ''}
 
@@ -4113,88 +4244,6 @@ export class GnGraphCanvas extends LitElement {
                 </div>
               `
             : ''}
-
-          <div class="graph-toolbar">
-            <button
-              class="toolbar-btn"
-              title="Jump to HEAD"
-              @click=${this.handleJumpToHeadClick}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="3"></circle>
-                <circle cx="12" cy="12" r="9"></circle>
-                <line x1="12" y1="1" x2="12" y2="5"></line>
-                <line x1="12" y1="19" x2="12" y2="23"></line>
-                <line x1="1" y1="12" x2="5" y2="12"></line>
-                <line x1="19" y1="12" x2="23" y2="12"></line>
-              </svg>
-              HEAD
-            </button>
-            <button
-              class="toolbar-btn ${this.showMinimap ? 'active' : ''}"
-              title="Toggle minimap"
-              @click=${() => this.toggleMinimap()}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-                <line x1="16" y1="3" x2="16" y2="21"></line>
-                <line x1="19" y1="7" x2="19" y2="9"></line>
-                <line x1="19" y1="13" x2="19" y2="16"></line>
-              </svg>
-              Map
-            </button>
-            <button
-              class="toolbar-btn ${this.showColumnsMenu ? 'active' : ''}"
-              title="Toggle optional columns"
-              @click=${(e: MouseEvent) => {
-                this.columnsMenuRight = this.menuRightOffset(e);
-                this.showColumnsMenu = !this.showColumnsMenu;
-                this.showBranchPanel = false;
-                this.showExportMenu = false;
-              }}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-                <line x1="9" y1="3" x2="9" y2="21"></line>
-                <line x1="15" y1="3" x2="15" y2="21"></line>
-              </svg>
-              Columns
-            </button>
-            <button
-              class="toolbar-btn ${this.showBranchPanel ? 'active' : ''}"
-              title="Toggle branch visibility"
-              @click=${() => { this.showBranchPanel = !this.showBranchPanel; this.showExportMenu = false; this.showColumnsMenu = false; }}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <line x1="6" y1="3" x2="6" y2="15"></line>
-                <circle cx="18" cy="6" r="3"></circle>
-                <circle cx="6" cy="18" r="3"></circle>
-                <path d="M18 9a9 9 0 01-9 9"></path>
-              </svg>
-              Branches
-            </button>
-            <button
-              class="toolbar-btn ${this.showExportMenu ? 'active' : ''}"
-              title="Export graph"
-              @click=${(e: MouseEvent) => {
-                this.exportMenuRight = this.menuRightOffset(e);
-                this.showExportMenu = !this.showExportMenu;
-                this.showBranchPanel = false;
-                this.showColumnsMenu = false;
-              }}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"></path>
-                <polyline points="7 10 12 15 17 10"></polyline>
-                <line x1="12" y1="15" x2="12" y2="3"></line>
-              </svg>
-              Export
-            </button>
-          </div>
-
-          ${this.showBranchPanel ? this.renderBranchPanel() : ''}
-          ${this.showExportMenu ? this.renderExportMenu() : ''}
-          ${this.showColumnsMenu ? this.renderColumnsMenu() : ''}
 
           <div class="sr-only" role="listbox" aria-label="Commits" aria-multiselectable="true">
             ${this.mirrorNodes.map((node) => {

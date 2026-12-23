@@ -187,4 +187,32 @@ describe('App Shell - requiresRepository', () => {
       expect(repoAfterAdd!.repository.path).to.equal('/test/repo');
     });
   });
+
+  describe('viewport overflow containment', () => {
+    it('locks :host, .main-content, and .status-bar to prevent root scrollbars', async () => {
+      const { AppShell } = await import('../app-shell.ts');
+      const ownStyles = AppShell.styles[1];
+      const cssText = typeof ownStyles === 'string' ? ownStyles : ownStyles.cssText;
+
+      const hostMatch = cssText.match(/:host\s*\{[^}]*\}/);
+      expect(hostMatch).to.not.be.null;
+      expect(hostMatch![0]).to.include('position: relative');
+      expect(hostMatch![0]).to.include('height: 100%');
+      expect(hostMatch![0]).to.include('width: 100%');
+      expect(hostMatch![0]).to.include('overflow: hidden');
+      expect(hostMatch![0]).to.not.include('100vw');
+      expect(hostMatch![0]).to.not.include('100vh');
+
+      const mainMatch = cssText.match(/\.main-content\s*\{[^}]*\}/);
+      expect(mainMatch).to.not.be.null;
+      expect(mainMatch![0]).to.include('min-height: 0');
+      expect(mainMatch![0]).to.include('min-width: 0');
+      expect(mainMatch![0]).to.include('overflow: hidden');
+
+      const statusMatch = cssText.match(/\.status-bar\s*\{[^}]*\}/);
+      expect(statusMatch).to.not.be.null;
+      expect(statusMatch![0]).to.include('overflow: hidden');
+      expect(statusMatch![0]).to.include('min-width: 0');
+    });
+  });
 });

@@ -61,6 +61,8 @@ export interface RenderConfig {
   refsColumnWidth: number;
   /** Width of the stats column in pixels (default 80) */
   statsColumnWidth: number;
+  /** Show the changes (+/-) stats column */
+  showStatsColumn: boolean;
   /** Show the author-name column */
   showAuthorColumn: boolean;
   /** Show the absolute-date column */
@@ -78,6 +80,8 @@ export interface RenderConfig {
 export interface RenderTheme {
   /** Background color */
   background: string;
+  /** Column header bar background color */
+  headerBackground: string;
   /** Node colors by lane */
   laneColors: string[];
   /** Text color */
@@ -136,12 +140,12 @@ export interface RenderTheme {
 
 const DEFAULT_CONFIG: RenderConfig = {
   rowHeight: 36,
-  laneWidth: 14,
+  laneWidth: 16,
   nodeRadius: 6,
   minNodeRadius: 5,
   maxNodeRadius: 10,
   scaleNodesByCommitSize: true,
-  lineWidth: 2,
+  lineWidth: 2.2,
   showLabels: false,
   showFps: false,
   showAvatars: false,
@@ -151,8 +155,9 @@ const DEFAULT_CONFIG: RenderConfig = {
   // literal `false` because it paints once, synchronously.
   fetchAvatars: false,
   showRefIcons: true,
-  refsColumnWidth: 200,
+  refsColumnWidth: 160,
   statsColumnWidth: 80,
+  showStatsColumn: true,
   graphColumnWidth: null,
   showAuthorColumn: false,
   showDateColumn: false,
@@ -172,29 +177,30 @@ function getCSSVar(name: string, fallback: string): string {
  */
 export function getThemeFromCSS(): RenderTheme {
   return {
-    background: getCSSVar('--color-bg-primary', '#1e1e1e'),
+    background: getCSSVar('--color-bg-primary', '#121417'),
+    headerBackground: getCSSVar('--color-bg-secondary', '#0d0f12'),
     laneColors: [
-      getCSSVar('--color-branch-1', '#4fc3f7'),
-      getCSSVar('--color-branch-2', '#81c784'),
-      getCSSVar('--color-branch-3', '#ef5350'),
-      getCSSVar('--color-branch-4', '#ffb74d'),
-      getCSSVar('--color-branch-5', '#ce93d8'),
-      getCSSVar('--color-branch-6', '#4dd0e1'),
-      getCSSVar('--color-branch-7', '#ff8a65'),
-      getCSSVar('--color-branch-8', '#aed581'),
-      getCSSVar('--color-branch-9', '#f48fb1'),
-      getCSSVar('--color-branch-10', '#80cbc4'),
-      getCSSVar('--color-branch-11', '#9fa8da'),
-      getCSSVar('--color-branch-12', '#bcaaa4'),
-      getCSSVar('--color-branch-13', '#dce775'),
-      getCSSVar('--color-branch-14', '#90a4ae'),
-      getCSSVar('--color-branch-15', '#ffd54f'),
-      getCSSVar('--color-branch-16', '#b39ddb'),
+      getCSSVar('--color-branch-1', '#6e9ecf'),
+      getCSSVar('--color-branch-2', '#73b875'),
+      getCSSVar('--color-branch-3', '#cf7171'),
+      getCSSVar('--color-branch-4', '#d4a55a'),
+      getCSSVar('--color-branch-5', '#a88cc4'),
+      getCSSVar('--color-branch-6', '#5bb5b5'),
+      getCSSVar('--color-branch-7', '#cc8866'),
+      getCSSVar('--color-branch-8', '#8eb86e'),
+      getCSSVar('--color-branch-9', '#c980ac'),
+      getCSSVar('--color-branch-10', '#6bb2a4'),
+      getCSSVar('--color-branch-11', '#8a92cf'),
+      getCSSVar('--color-branch-12', '#b3927f'),
+      getCSSVar('--color-branch-13', '#b0b16a'),
+      getCSSVar('--color-branch-14', '#8fa3ae'),
+      getCSSVar('--color-branch-15', '#d4c05a'),
+      getCSSVar('--color-branch-16', '#9d86c9'),
     ],
-    textColor: getCSSVar('--graph-text-color', '#c8c8c8'),
+    textColor: getCSSVar('--graph-text-color', '#d8dde6'),
     selectedColor: getCSSVar('--graph-selected-color', '#ffffff'),
-    hoveredColor: getCSSVar('--graph-hover-color', '#e0e0e0'),
-    fpsColor: getCSSVar('--color-warning', '#fbbc04'),
+    hoveredColor: getCSSVar('--graph-hover-color', '#edf0f5'),
+    fpsColor: getCSSVar('--color-warning', '#d99b38'),
     refColors: {
       localBranch: getCSSVar('--ref-local-bg', '#2e5730'),
       localBranchText: getCSSVar('--ref-local-text', '#a5d6a7'),
@@ -240,6 +246,7 @@ export function getThemeFromCSS(): RenderTheme {
 // Fallback theme for SSR or when CSS vars aren't available
 const DEFAULT_THEME: RenderTheme = {
   background: '#1e1e1e',
+  headerBackground: '#16181d',
   laneColors: [
     '#4fc3f7', '#81c784', '#ef5350', '#ffb74d',
     '#ce93d8', '#4dd0e1', '#ff8a65', '#aed581',
@@ -737,6 +744,8 @@ export class CanvasRenderer {
 
   /** Minimum usable commit-message width before optional columns yield */
   private static readonly MIN_MESSAGE_WIDTH = 160;
+  /** Minimum commit-message width required before keeping the Changes stats column */
+  private static readonly STATS_MIN_MESSAGE_WIDTH = 260;
 
   /**
    * X positions of the right-aligned columns (time, stats, and the optional
@@ -750,7 +759,7 @@ export class CanvasRenderer {
   private getRightColumnLayout(messageColumnX?: number): {
     timeColumnX: number;
     timeColumnWidth: number;
-    statsColumnX: number;
+    statsColumnX: number | null;
     dateColumnX: number | null;
     authorColumnX: number | null;
     messageRightEdge: number;
@@ -761,13 +770,20 @@ export class CanvasRenderer {
     const statsColumnWidth = this.config.statsColumnWidth;
 
     const timeColumnX = canvasWidth - rightPadding - timeColumnWidth;
-    const statsColumnX = timeColumnX - statsColumnWidth - 8;
 
-    const fitsMessage = (edge: number): boolean =>
+    const fitsMessage = (edge: number, minWidth = CanvasRenderer.MIN_MESSAGE_WIDTH): boolean =>
       messageColumnX === undefined ||
-      edge - 8 - messageColumnX >= CanvasRenderer.MIN_MESSAGE_WIDTH;
+      edge - 8 - messageColumnX >= minWidth;
 
-    let cursor = statsColumnX;
+    let cursor = timeColumnX;
+    let statsColumnX: number | null = null;
+    if (this.config.showStatsColumn) {
+      const candidate = cursor - statsColumnWidth - 8;
+      if (fitsMessage(candidate, CanvasRenderer.STATS_MIN_MESSAGE_WIDTH)) {
+        statsColumnX = candidate;
+        cursor = candidate;
+      }
+    }
     let dateColumnX: number | null = null;
     if (this.config.showDateColumn) {
       const candidate = cursor - CanvasRenderer.DATE_COLUMN_WIDTH - 8;
@@ -808,7 +824,8 @@ export class CanvasRenderer {
    * (avatar, refs, a minimum-width message, stats, time) stop fitting.
    */
   private getMaxGraphColumnWidth(left: number): number {
-    const { statsColumnX } = this.getRightColumnLayout();
+    const { statsColumnX, timeColumnX } = this.getRightColumnLayout();
+    const rightAnchor = statsColumnX ?? timeColumnX;
     const textColumnsWidth =
       CanvasRenderer.GRAPH_TO_AVATAR_GAP +
       CanvasRenderer.AVATAR_SIZE +
@@ -817,7 +834,7 @@ export class CanvasRenderer {
       CanvasRenderer.REFS_TO_MESSAGE_GAP +
       CanvasRenderer.MIN_MESSAGE_WIDTH +
       8;
-    return statsColumnX - textColumnsWidth - left;
+    return rightAnchor - textColumnsWidth - left;
   }
 
   /**
@@ -1108,25 +1125,25 @@ export class CanvasRenderer {
       this.getRightColumnLayout(rowMessageColumnX);
     const statsColumnWidth = config.statsColumnWidth;
 
-    // Draw header background
-    ctx.fillStyle = theme.background;
+    // Draw tinted header bar so column headers read as a structured table header
+    ctx.fillStyle = theme.headerBackground;
     ctx.fillRect(0, 0, canvasWidth, this.HEADER_HEIGHT);
 
-    ctx.font = 'bold 10px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.font = '500 11px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
     ctx.fillStyle = theme.textColor;
-    ctx.globalAlpha = 0.5;
+    ctx.globalAlpha = 0.65;
     ctx.textBaseline = 'middle';
 
     // Graph header - centered over the graph column
     const graphCenterX = column.left + column.width / 2;
     ctx.textAlign = 'center';
-    ctx.fillText('GRAPH', graphCenterX, headerY);
+    ctx.fillText('Graph', graphCenterX, headerY);
 
     // "N more" hints for lanes scrolled out of the column. Only when the
-    // column is wide enough that they do not collide with the GRAPH label.
-    const graphLabelWidth = ctx.measureText('GRAPH').width;
+    // column is wide enough that they do not collide with the Graph label.
+    const graphLabelWidth = ctx.measureText('Graph').width;
     if (column.width >= graphLabelWidth + 2 * 56) {
-      ctx.font = '9px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = '10px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
       if (hidden.left > 0) {
         ctx.textAlign = 'left';
         ctx.fillText(`◂ ${hidden.left} more`, column.left + 2, headerY);
@@ -1135,27 +1152,29 @@ export class CanvasRenderer {
         ctx.textAlign = 'right';
         ctx.fillText(`${hidden.right} more ▸`, column.right - 2, headerY);
       }
-      ctx.font = 'bold 10px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = '500 11px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
     }
 
     // Commit message header
     ctx.textAlign = 'left';
-    ctx.fillText('COMMIT', messageColumnX, headerY);
+    ctx.fillText('Commit', messageColumnX, headerY);
 
     // Optional author/date headers
     if (authorColumnX !== null) {
-      ctx.fillText('AUTHOR', authorColumnX, headerY);
+      ctx.fillText('Author', authorColumnX, headerY);
     }
     if (dateColumnX !== null) {
-      ctx.fillText('DATE', dateColumnX, headerY);
+      ctx.fillText('Date', dateColumnX, headerY);
     }
 
     // Stats header - center aligned in its column
     ctx.textAlign = 'center';
-    ctx.fillText('CHANGES', statsColumnX + statsColumnWidth / 2, headerY);
+    if (statsColumnX !== null) {
+      ctx.fillText('Changes', statsColumnX + statsColumnWidth / 2, headerY);
+    }
 
     // Time header - center aligned in its column
-    ctx.fillText('TIME', timeColumnX + timeColumnWidth / 2, headerY);
+    ctx.fillText('Time', timeColumnX + timeColumnWidth / 2, headerY);
 
     ctx.globalAlpha = 1.0;
 
@@ -1317,37 +1336,60 @@ export class CanvasRenderer {
       // Check if this is a merge commit (has multiple parents)
       const isMergeCommit = node.commit.parentIds.length > 1;
 
+      // Subtle background halo cutout so nodes sit crisply above intersecting edges
+      ctx.beginPath();
+      ctx.arc(x, y, radius + 1.8, 0, Math.PI * 2);
+      ctx.fillStyle = theme.background;
+      ctx.fill();
+
+      // Subtle translucent glow ring for the selected commit node
+      if (isSelected) {
+        ctx.save();
+        ctx.globalAlpha = 0.24;
+        ctx.beginPath();
+        ctx.arc(x, y, radius + 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.restore();
+      }
+
       // Draw node circle (border or full if no avatar)
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, Math.PI * 2);
 
       if (isSelected) {
-        // Selected: white fill with thick colored border
+        // Selected: crisp center with thick colored border
         if (!avatarDrawn) {
           ctx.fillStyle = theme.selectedColor;
           ctx.fill();
         }
         ctx.strokeStyle = color;
-        ctx.lineWidth = 4;
+        ctx.lineWidth = 3;
         ctx.stroke();
       } else if (isHovered) {
-        // Hovered: colored fill with white border
+        // Hovered: colored fill with bright ring
         if (!avatarDrawn) {
           ctx.fillStyle = color;
           ctx.fill();
         }
         ctx.strokeStyle = theme.hoveredColor;
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 2.5;
         ctx.stroke();
       } else if (isMergeCommit) {
-        // Merge commit: hollow circle with thick border (GitKraken style)
+        // Merge commit: hollow ring with subtle inner dot
         if (!avatarDrawn) {
           ctx.fillStyle = theme.background;
           ctx.fill();
         }
         ctx.strokeStyle = color;
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2.2;
         ctx.stroke();
+        if (!avatarDrawn) {
+          ctx.beginPath();
+          ctx.arc(x, y, Math.max(1.8, radius * 0.35), 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+        }
       } else {
         // Normal: colored fill or border around avatar
         if (avatarDrawn) {
@@ -1501,16 +1543,28 @@ export class CanvasRenderer {
         ctx.globalAlpha = 0.25;
       }
 
+      const rowTop = y - config.rowHeight / 2;
+      const rowBottom = rowTop + config.rowHeight;
+
+      // Subtle hairline row divider so spacious rows keep crisp horizontal rhythm
+      ctx.strokeStyle = theme.textColor;
+      ctx.globalAlpha = 0.045;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(avatarColumnX - 8, rowBottom - 0.5);
+      ctx.lineTo(canvasWidth, rowBottom - 0.5);
+      ctx.stroke();
+      ctx.globalAlpha = 1.0;
+
       // Draw subtle row highlighting for selected/hovered rows
       if (isSelected || isHovered) {
-        const rowTop = y - config.rowHeight / 2;
         ctx.fillStyle = isSelected ? theme.rowColors.selectedBg : theme.rowColors.hoveredBg;
         ctx.fillRect(0, rowTop, canvasWidth, config.rowHeight);
 
-        // Draw left border stripe matching lane color
+        // Draw crisp left accent stripe matching lane color
         ctx.fillStyle = laneColor;
-        ctx.globalAlpha = isSelected ? 0.8 : 0.5;
-        ctx.fillRect(0, rowTop, 4, config.rowHeight);
+        ctx.globalAlpha = isSelected ? 0.9 : 0.5;
+        ctx.fillRect(0, rowTop, 3, config.rowHeight);
         ctx.globalAlpha = 1.0;
       }
 
@@ -1556,11 +1610,15 @@ export class CanvasRenderer {
       }
 
       const prs = data.pullRequestsByCommit?.[node.oid] ?? [];
+      const isHeadCommit = refs.some((r) => r.isHead);
 
-      // Render commit message (full width now, refs are in separate column)
+      // Render commit message in crisp primary text (graph rail + ref chips carry branch color)
       const message = node.commit.message;
-      ctx.font = '13px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillStyle = laneColor;
+      ctx.font =
+        isSelected || isHeadCommit
+          ? '500 13px Inter, -apple-system, BlinkMacSystemFont, sans-serif'
+          : '400 13px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillStyle = isSelected || isHeadCommit ? theme.selectedColor : theme.textColor;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
 
@@ -1573,10 +1631,11 @@ export class CanvasRenderer {
       // HEAD > local branches > remote-only branches > remote duplicates > tags
       const sortedRefs = this.sortRefsForDisplay(refs);
       const allRefs = [...sortedRefs, ...prs.map(pr => ({ ...pr, isPR: true }))];
-      const smallLabelHeight = 16;
-      const smallLabelPadding = 6;
+      const smallLabelHeight = Math.min(20, Math.max(16, config.rowHeight - 12));
+      const smallLabelRadius = 5;
+      const smallLabelPadding = 7;
       const smallIconSize = 10;
-      const labelGapSize = 4;
+      const labelGapSize = 5;
       const hiddenLabels: string[] = [];
 
       if (allRefs.length > 0) {
@@ -1637,9 +1696,15 @@ export class CanvasRenderer {
               maxPillWidth
             );
 
-            // Draw pill
+            // Draw pill with delicate border
             ctx.fillStyle = bgColor;
-            this.drawRoundedRect(currentX, labelY - smallLabelHeight / 2, prPillWidth, smallLabelHeight, 4);
+            this.drawRoundedRect(currentX, labelY - smallLabelHeight / 2, prPillWidth, smallLabelHeight, smallLabelRadius);
+            ctx.save();
+            ctx.strokeStyle = prTextColor;
+            ctx.globalAlpha = 0.3;
+            ctx.lineWidth = 1;
+            this.strokeRoundedRect(currentX + 0.5, labelY - smallLabelHeight / 2 + 0.5, prPillWidth - 1, smallLabelHeight - 1, smallLabelRadius);
+            ctx.restore();
 
             // Draw PR icon
             ctx.strokeStyle = prTextColor;
@@ -1648,7 +1713,7 @@ export class CanvasRenderer {
 
             // Draw PR number
             ctx.fillStyle = prTextColor;
-            ctx.font = '500 11px -apple-system, BlinkMacSystemFont, sans-serif';
+            ctx.font = '500 11px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText(prLabel, currentX + smallLabelPadding + prIconWidth, labelY);
@@ -1679,14 +1744,27 @@ export class CanvasRenderer {
 
             // Draw pill
             ctx.fillStyle = bgColor;
-            this.drawRoundedRect(currentX, labelY - smallLabelHeight / 2, actualPillWidth, smallLabelHeight, 4);
+            this.drawRoundedRect(currentX, labelY - smallLabelHeight / 2, actualPillWidth, smallLabelHeight, smallLabelRadius);
 
-            // Draw HEAD indicator
+            // Draw crisp chip border (stronger on HEAD)
+            ctx.save();
             if (ref.isHead) {
               ctx.strokeStyle = theme.refColors.headText;
+              ctx.globalAlpha = 0.85;
               ctx.lineWidth = 1.5;
-              this.strokeRoundedRect(currentX, labelY - smallLabelHeight / 2, actualPillWidth, smallLabelHeight, 4);
+            } else {
+              ctx.strokeStyle = textColor;
+              ctx.globalAlpha = 0.28;
+              ctx.lineWidth = 1;
             }
+            this.strokeRoundedRect(
+              currentX + 0.5,
+              labelY - smallLabelHeight / 2 + 0.5,
+              actualPillWidth - 1,
+              smallLabelHeight - 1,
+              smallLabelRadius
+            );
+            ctx.restore();
 
             // Draw icon
             let textStartX = currentX + smallLabelPadding;
@@ -1699,7 +1777,7 @@ export class CanvasRenderer {
 
             // Draw label text
             ctx.fillStyle = textColor;
-            ctx.font = '500 11px -apple-system, BlinkMacSystemFont, sans-serif';
+            ctx.font = '500 11px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText(displayLabel, textStartX, labelY);
@@ -1795,10 +1873,10 @@ export class CanvasRenderer {
         ctx.globalAlpha = 1.0;
       }
 
-      // Render stats column (right-aligned)
-      const statsText = this.formatStats(node.oid);
-      if (statsText) {
-        ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
+      // Render stats column (right-aligned, tabular monospace)
+      const statsText = statsColumnX !== null ? this.formatStats(node.oid) : null;
+      if (statsColumnX !== null && statsText) {
+        ctx.font = '500 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'right';
         ctx.textBaseline = 'middle';
 
@@ -1829,9 +1907,9 @@ export class CanvasRenderer {
 
       // Render timestamp column (right-aligned)
       const relativeTime = this.formatRelativeTime(node.commit.timestamp);
-      ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = '11px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.fillStyle = theme.textColor;
-      ctx.globalAlpha = 0.6;
+      ctx.globalAlpha = 0.55;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       ctx.fillText(relativeTime, timeColumnX + timeColumnWidth, y);
@@ -2395,7 +2473,7 @@ export class CanvasRenderer {
   getColumnBoundaries(maxLane: number, offsetX: number): {
     graphEnd: number;
     refsEnd: number;
-    statsStart: number;
+    statsStart: number | null;
   } {
     const { config } = this;
 

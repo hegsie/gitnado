@@ -29,52 +29,50 @@ export class GnRightPanel extends LitElement {
 
       .tab-bar {
         display: flex;
-        gap: 2px;
+        gap: 4px;
         border-bottom: 1px solid var(--color-border);
         background: var(--color-bg-secondary);
         flex-shrink: 0;
-        padding: 0 4px;
+        padding: 0 8px;
       }
 
       .tab {
         flex: 1;
-        padding: 6px 12px;
+        height: var(--pane-header-height, 34px);
+        padding: 0 10px;
         font-size: var(--font-size-xs);
         font-weight: var(--font-weight-medium);
-        color: var(--color-text-secondary);
+        color: var(--color-text-tertiary);
         background: transparent;
-        border: 1px solid transparent;
-        border-bottom: none;
-        border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+        border: none;
+        border-bottom: 2px solid transparent;
         margin-bottom: -1px;
         cursor: pointer;
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 6px;
-        transition: all var(--transition-fast);
+        transition: color var(--transition-fast), border-color var(--transition-fast);
         user-select: none;
       }
 
       .tab:hover {
         color: var(--color-text-primary);
-        background: var(--color-bg-hover);
       }
 
       .tab.active {
-        color: var(--color-primary);
+        color: var(--color-text-primary);
         font-weight: var(--font-weight-semibold);
-        background: var(--color-bg-primary);
-        border-color: var(--color-border);
-        border-bottom-color: var(--color-bg-primary);
+        border-bottom-color: var(--color-primary);
       }
 
       .tab .badge {
-        font-size: 10px;
-        padding: 1px 5px;
+        font-size: var(--font-size-xs);
+        font-variant-numeric: tabular-nums;
+        padding: 0 6px;
         border-radius: var(--radius-full);
         background: var(--color-bg-tertiary);
-        color: var(--color-text-muted);
+        color: var(--color-text-secondary);
       }
 
       .tab.active .badge {
@@ -120,6 +118,7 @@ export class GnRightPanel extends LitElement {
       .file-status-container {
         flex: 1;
         overflow: auto;
+        overscroll-behavior: contain;
         min-height: 100px;
       }
 
@@ -128,16 +127,48 @@ export class GnRightPanel extends LitElement {
         border-top: 1px solid var(--color-border);
       }
 
+      .commit-panel-container.collapsed gn-commit-panel {
+        display: none;
+      }
+
+      .composer-collapsed-bar {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: var(--spacing-sm) var(--spacing-md);
+        background: var(--color-bg-secondary);
+      }
+
+      .composer-expand-btn {
+        width: 100%;
+        padding: var(--spacing-xs) var(--spacing-sm);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--color-text-secondary);
+        font-size: var(--font-size-xs);
+        cursor: pointer;
+        transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+      }
+
+      .composer-expand-btn:hover {
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
+        border-color: var(--color-border-strong);
+      }
+
       /* Details panel layout */
       .details-panel {
         flex: 1;
         overflow: auto;
+        overscroll-behavior: contain;
       }
 
       /* Analytics panel layout */
       .analytics-panel {
         flex: 1;
         overflow: auto;
+        overscroll-behavior: contain;
       }
 
       .placeholder {
@@ -162,11 +193,11 @@ export class GnRightPanel extends LitElement {
 
       kbd {
         font-family: var(--font-family-mono);
-        font-size: 10px;
-        padding: 1px 4px;
+        font-size: var(--font-size-xs);
+        padding: 1px var(--spacing-xs);
         background: var(--color-bg-secondary);
         border: 1px solid var(--color-border);
-        border-radius: 3px;
+        border-radius: var(--radius-sm);
       }
     `,
   ];
@@ -176,6 +207,7 @@ export class GnRightPanel extends LitElement {
 
   @state() private repositoryPath: string | null = null;
   @state() private stagedCount: number = 0;
+  @state() private composerExpanded: boolean = false;
   @state() private changesCount: number = 0;
   @state() private activeTab: TabType = 'changes';
   @state() private githubOwner: string = '';
@@ -200,6 +232,7 @@ export class GnRightPanel extends LitElement {
         this.repositoryPath = newPath;
         this.stagedCount = activeRepo?.stagedFiles?.length ?? 0;
         this.changesCount = activeRepo?.status?.length ?? 0;
+        this.composerExpanded = false;
         this.hasUnseenChanges = false;
         if (newPath) {
           this.detectGitHubRepo();
@@ -291,8 +324,30 @@ export class GnRightPanel extends LitElement {
    * on inside a `.tab-panel` with `display: none` and the gesture looked like
    * it did nothing.
    */
-  public showChanges(): void {
+  public showChanges(expandComposer = false): void {
+    if (expandComposer) {
+      this.composerExpanded = true;
+    }
     this.switchTab('changes');
+  }
+
+  private handleTabKeydown(e: KeyboardEvent): void {
+    const order: TabType[] = ['changes', 'details', 'analytics'];
+    const idx = order.indexOf(this.activeTab);
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = order.length - 1;
+    if (nextIdx === -1) return;
+
+    e.preventDefault();
+    const nextTab = order[nextIdx];
+    this.switchTab(nextTab);
+    void this.updateComplete.then(() => {
+      const btn = this.shadowRoot?.querySelector(`#tab-${nextTab}`) as HTMLElement | null;
+      btn?.focus();
+    });
   }
 
   /** Public method to switch to details tab from outside */
@@ -310,19 +365,32 @@ export class GnRightPanel extends LitElement {
       return html`<div class="placeholder">No repository open</div>`;
     }
 
+    const isCleanCollapsed =
+      this.changesCount === 0 && this.stagedCount === 0 && !this.composerExpanded;
+
     return html`
-      <div class="tab-bar">
+      <div class="tab-bar" role="tablist" aria-label="Workspace inspector" @keydown=${this.handleTabKeydown}>
         <button
+          id="tab-changes"
           class="tab ${this.activeTab === 'changes' ? 'active' : ''}"
+          role="tab"
+          tabindex=${this.activeTab === 'changes' ? '0' : '-1'}
+          aria-selected=${this.activeTab === 'changes' ? 'true' : 'false'}
+          aria-controls="panel-changes"
           @click=${() => this.switchTab('changes')}
           title="Working Changes (Ctrl+Shift+1)"
         >
           <span>Changes</span>
           ${this.changesCount > 0 ? html`<span class="badge">${this.changesCount}</span>` : nothing}
-          ${this.hasUnseenChanges && this.activeTab !== 'changes' ? html`<span class="indicator"></span>` : nothing}
+          ${this.hasUnseenChanges && this.activeTab !== 'changes' ? html`<span class="indicator" aria-hidden="true"></span>` : nothing}
         </button>
         <button
+          id="tab-details"
           class="tab ${this.activeTab === 'details' ? 'active' : ''}"
+          role="tab"
+          tabindex=${this.activeTab === 'details' ? '0' : '-1'}
+          aria-selected=${this.activeTab === 'details' ? 'true' : 'false'}
+          aria-controls="panel-details"
           @click=${() => this.switchTab('details')}
           title="Commit Details (Ctrl+Shift+2)"
         >
@@ -330,7 +398,12 @@ export class GnRightPanel extends LitElement {
           ${this.commit ? html`<span class="badge">${this.commit.oid.slice(0, 7)}</span>` : nothing}
         </button>
         <button
+          id="tab-analytics"
           class="tab ${this.activeTab === 'analytics' ? 'active' : ''}"
+          role="tab"
+          tabindex=${this.activeTab === 'analytics' ? '0' : '-1'}
+          aria-selected=${this.activeTab === 'analytics' ? 'true' : 'false'}
+          aria-controls="panel-analytics"
           @click=${() => this.switchTab('analytics')}
           title="Repository Analytics (Ctrl+Shift+3)"
         >
@@ -340,7 +413,12 @@ export class GnRightPanel extends LitElement {
 
       <div class="tab-content">
         <!-- Changes Panel -->
-        <div class="tab-panel ${this.activeTab === 'changes' ? 'active' : ''}">
+        <div
+          id="panel-changes"
+          role="tabpanel"
+          aria-labelledby="tab-changes"
+          class="tab-panel ${this.activeTab === 'changes' ? 'active' : ''}"
+        >
           <div class="changes-panel">
             <div class="file-status-container">
               <gn-file-status
@@ -348,7 +426,22 @@ export class GnRightPanel extends LitElement {
                 @status-changed=${this.handleStatusChanged}
               ></gn-file-status>
             </div>
-            <div class="commit-panel-container">
+            <div class="commit-panel-container ${isCleanCollapsed ? 'collapsed' : ''}">
+              ${isCleanCollapsed
+                ? html`
+                    <div class="composer-collapsed-bar">
+                      <button
+                        type="button"
+                        class="composer-expand-btn"
+                        @click=${() => {
+                          this.composerExpanded = true;
+                        }}
+                      >
+                        Amend last commit…
+                      </button>
+                    </div>
+                  `
+                : nothing}
               <gn-commit-panel
                 .repositoryPath=${this.repositoryPath}
                 .stagedCount=${this.stagedCount}
@@ -359,7 +452,12 @@ export class GnRightPanel extends LitElement {
         </div>
 
         <!-- Details Panel -->
-        <div class="tab-panel ${this.activeTab === 'details' ? 'active' : ''}">
+        <div
+          id="panel-details"
+          role="tabpanel"
+          aria-labelledby="tab-details"
+          class="tab-panel ${this.activeTab === 'details' ? 'active' : ''}"
+        >
           <div class="details-panel">
             <gn-commit-details
               .repositoryPath=${this.repositoryPath}
@@ -400,6 +498,7 @@ export class GnRightPanel extends LitElement {
    * panel) so the host pins the refresh to it, not whichever tab is active if
    * the user switched mid-commit. */
   private handleCommitCreated(e?: Event): void {
+    this.composerExpanded = false;
     const repoPath = (e as CustomEvent<{ repositoryPath?: string }> | undefined)?.detail
       ?.repositoryPath;
     this.dispatchEvent(

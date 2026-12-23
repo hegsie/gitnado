@@ -51,19 +51,23 @@ export class GnTagList extends LitElement {
       .tag-list {
         list-style: none;
         margin: 0;
-        padding: 0;
+        padding: 2px 0;
       }
 
-      /* Full-bleed row inside a scrolling list: draw the shared keyboard
+      /* Pill row inside a scrolling list: draw the shared keyboard
          focus ring inside the row so the scroll container cannot clip it. */
       .tag-item {
         --gn-focus-ring-offset: -2px;
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 2px 12px;
+        min-height: calc(var(--density-row-height, 36px) - 6px);
+        margin: 1px 6px;
+        padding: calc(var(--density-spacing, 8px) / 2) var(--spacing-sm);
+        border-radius: var(--radius-sm);
         cursor: pointer;
         font-size: var(--font-size-sm);
+        transition: background-color var(--transition-fast);
       }
 
       .tag-item:hover {
@@ -252,10 +256,8 @@ export class GnTagList extends LitElement {
       }
 
       .sort-menu {
-        position: absolute;
+        position: fixed;
         z-index: var(--z-dropdown, 100);
-        right: 4px;
-        top: 28px;
         min-width: 140px;
         background: var(--color-bg-secondary);
         border: 1px solid var(--color-border);
@@ -349,6 +351,7 @@ export class GnTagList extends LitElement {
   @state() private sortMode: TagSortMode = 'name';
   @state() private showFilter = false;
   @state() private showSortMenu = false;
+  @state() private sortMenuPos = { top: 0, left: 0 };
   @state() private collapsedGroups = new Set<string>();
   /**
    * The bound repo's remotes, loaded when the context menu opens.
@@ -469,6 +472,9 @@ export class GnTagList extends LitElement {
     if (e.key === 'Escape' && this.contextMenu.visible) {
       this.contextMenu = { ...this.contextMenu, visible: false };
     }
+    if (e.key === 'Escape' && this.showSortMenu) {
+      this.showSortMenu = false;
+    }
   };
 
   private handleContextMenuKeydown(e: KeyboardEvent): void {
@@ -512,6 +518,7 @@ export class GnTagList extends LitElement {
       // produces neither a document click nor Escape, so the menu would survive
       // the rebind and delete repo A's `v1.0.0` inside repo B.
       this.contextMenu = { ...this.contextMenu, visible: false };
+      this.showSortMenu = false;
       // Drop the previous repo's remotes before the reload: they must never
       // label the new repo's menu.
       this.remotes = null;
@@ -989,6 +996,20 @@ export class GnTagList extends LitElement {
 
   private toggleSortMenu(e: Event): void {
     e.stopPropagation();
+    if (!this.showSortMenu) {
+      const btn = e.currentTarget as HTMLElement | null;
+      const rect = btn?.getBoundingClientRect();
+      if (rect) {
+        const menuWidth = 152;
+        const menuHeight = 144;
+        const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+        const fitsBelow = rect.bottom + 4 + menuHeight <= window.innerHeight - 8;
+        const top = fitsBelow
+          ? rect.bottom + 4
+          : Math.max(8, rect.top - menuHeight - 4);
+        this.sortMenuPos = { top, left };
+      }
+    }
     this.showSortMenu = !this.showSortMenu;
   }
 
@@ -1145,7 +1166,13 @@ export class GnTagList extends LitElement {
           </svg>
         </button>
         ${this.showSortMenu ? html`
-          <div class="sort-menu" role="menu" aria-label="Sort options" @click=${(e: Event) => e.stopPropagation()}>
+          <div
+            class="sort-menu"
+            role="menu"
+            aria-label="Sort options"
+            style="top: ${this.sortMenuPos.top}px; left: ${this.sortMenuPos.left}px;"
+            @click=${(e: Event) => e.stopPropagation()}
+          >
             <button class="sort-option ${this.sortMode === 'name' ? 'active' : ''}" role="menuitem" @click=${() => this.setSortMode('name')}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M4 6h7M4 12h5M4 18h3M17 6v12M14 18l3 3 3-3"></path>
