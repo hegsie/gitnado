@@ -224,10 +224,10 @@ export class RightPanelPage {
     this.page = page;
     this.panel = page.locator('gn-right-panel');
 
-    // Tabs - use getByRole for buttons with tab-like behavior
-    this.changesTab = page.getByRole('button', { name: /^Changes/ });
-    this.detailsTab = page.getByRole('button', { name: 'Details' });
-    this.analyticsTab = page.getByRole('button', { name: 'Analytics' });
+    // Tabs - ARIA tablist buttons inside gn-right-panel
+    this.changesTab = page.getByRole('tab', { name: /^Changes/ });
+    this.detailsTab = page.getByRole('tab', { name: 'Details' });
+    this.analyticsTab = page.getByRole('tab', { name: 'Analytics' });
 
     // Analytics panel
     this.analyticsPanel = page.locator('gn-analytics-panel');

@@ -321,7 +321,11 @@ test.describe('Commit Panel - Empty State', () => {
     await expect(cleanState.locator('.title')).toHaveText('Working tree clean');
   });
 
-  test('Commit button should be disabled with no staged files', async () => {
+  test('Commit button should be disabled with no staged files', async ({ page }) => {
+    // On a clean working tree, the commit composer is collapsed behind "Amend last commit..."
+    const amendBtn = page.locator('gn-right-panel .composer-expand-btn');
+    await expect(amendBtn).toBeVisible();
+    await amendBtn.click();
     await expect(rightPanel.commitButton).toBeDisabled();
   });
 });
