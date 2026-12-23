@@ -32,14 +32,15 @@ async function rightClickOnCommitRow(page: import('@playwright/test').Page, rowI
     graphHandle
   );
 
-  const box = await graphCanvas.boundingBox();
+  const box = await innerCanvas.boundingBox();
   if (!box) throw new Error('Canvas not found');
 
-  const rowHeight = 32;
-  const headerHeight = 32;
+  const headerHeight = 28;
+  const padding = 20;
+  const rowHeight = 36;
   await page.mouse.click(
-    box.x + 400,
-    box.y + headerHeight + rowIndex * rowHeight + rowHeight / 2,
+    box.x + Math.min(400, box.width / 2),
+    box.y + headerHeight + padding + rowIndex * rowHeight,
     { button: 'right' }
   );
 }

@@ -211,8 +211,8 @@ describe('App Shell - requiresRepository', () => {
 
       const statusMatch = cssText.match(/\.status-bar\s*\{[^}]*\}/);
       expect(statusMatch).to.not.be.null;
-      expect(statusMatch![0]).to.include('overflow: hidden');
       expect(statusMatch![0]).to.include('min-width: 0');
+      expect(statusMatch![0]).to.not.include('overflow: hidden');
     });
   });
 });

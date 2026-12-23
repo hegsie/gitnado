@@ -621,7 +621,7 @@ export class AppShell extends LitElement {
         gap: var(--spacing-md);
         height: 26px;
         min-width: 0;
-        overflow: hidden;
+        /* Keep overflow visible so gn-context-dashboard's upward .profile-dropdown isn't clipped; :host clips viewport overflow. */
         padding: 0 var(--spacing-sm);
         background: var(--color-bg-secondary);
         border-top: 1px solid var(--color-border);
