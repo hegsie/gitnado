@@ -19,6 +19,7 @@ export interface Station {
   line: string;
   interchange: boolean;
   members?: string[];
+  boundaries?: string[];
 }
 
 export interface Connection {
@@ -125,6 +126,7 @@ function paths(scene: HistoryScene, input: SceneInput): void {
       cursor.lane === node.lane &&
       cursor.childLanes.length === 1 &&
       cursor.commit.parentIds.length === 1 &&
+      nodes.has(cursor.commit.parentIds[0]) &&
       !input.anchors.has(cursor.oid) &&
       !expanded.has(cursor.oid) &&
       members.length < limit
@@ -145,7 +147,14 @@ const binSize = 512;
 /** Metro stations occupy a 112 x 100 grid. Use the gaps between columns
  * for vertical travel and a parallel track between rows for long crossings. */
 export function metroTrack(a: Station, b: Station): [number, number][] {
-  if (a.y === b.y) return [[b.x, b.y]];
+  if (a.y === b.y) {
+    if (b.x - a.x <= 112) return [[b.x, b.y]];
+    return [
+      [a.x + 40, a.y - 40],
+      [b.x - 40, b.y - 40],
+      [b.x, b.y],
+    ];
+  }
   const direction = Math.sign(b.y - a.y);
   const track = a.y + direction * 40;
   return [
@@ -192,9 +201,14 @@ export function buildScene(input: SceneInput): HistoryScene {
   }
   for (const commit of input.commits) {
     const to = scene.byOid.get(commit.oid)!;
+    if (commit.shallowParentIds?.length) to.boundaries = commit.shallowParentIds;
     for (const [index, parent] of commit.parentIds.entries()) {
       const from = scene.byOid.get(parent);
-      if (!from || from === to) continue;
+      if (!from) {
+        (to.boundaries ??= []).push(parent);
+        continue;
+      }
+      if (from === to) continue;
       const code = -scene.edges.push({ parent, child: commit.oid, number: index + 1 });
       const x1 = Math.floor(Math.min(from.x, to.x) / binSize);
       const x2 = Math.floor(Math.max(from.x, to.x) / binSize);

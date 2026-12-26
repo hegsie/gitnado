@@ -35,6 +35,7 @@ export function traceToTarget(
       continue;
     }
     next.set(id, child);
+    if (commit.shallowParentIds?.length) incomplete = true;
     for (let i = commit.parentIds.length - 1; i >= 0; i--) {
       pending.push({ id: commit.parentIds[i], child: id });
     }
@@ -42,14 +43,17 @@ export function traceToTarget(
   if (!visible.has(source) || !visible.has(target)) route.status = 'excluded';
   else if (!next.has(source)) route.status = incomplete ? 'incomplete' : 'no-path';
   else {
-    // The first-parent-first walk found the earliest integration. A different
-    // route can visit a later merge, but cannot change this historical fact.
+    // A gap before the candidate merge could conceal an earlier integration.
     let integration = source;
     while (!mainline.has(integration)) integration = next.get(integration)!;
-    route.integration = integration;
+    const provisional =
+      incomplete &&
+      integration !== source &&
+      history.ancestry([history.byOid.get(integration)!.parentIds[0]]).missing.size > 0;
+    if (!provisional) route.integration = integration;
     route.alternatives = history.childrenOf(source).filter((id) => next.has(id));
     if (via && route.alternatives.includes(via)) next.set(source, via);
-    route.status = mainline.has(source) ? 'on-target' : 'integrated';
+    route.status = provisional ? 'incomplete' : mainline.has(source) ? 'on-target' : 'integrated';
     for (let id = source; id; id = next.get(id)!) {
       if (!visible.has(id)) route.status = 'excluded';
       route.stops.push(id);

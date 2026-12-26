@@ -108,6 +108,7 @@ function commitToGraphCommit(commit: Commit): GraphCommit {
   return {
     oid: commit.oid,
     parentIds: commit.parentIds,
+    shallowParentIds: commit.shallowParentIds,
     timestamp: commit.timestamp,
     message: commit.summary,
     author: commit.author.name,

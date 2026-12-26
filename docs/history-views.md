@@ -47,7 +47,11 @@ Metro walks back from the target in Git parent order, exploring the
 first-parent side first. **Via** changes the displayed route, not the earliest
 known integration. **All stops** includes ordinary commits between merge hops.
 **Same patch** requests stable patch IDs only for loaded, visible single-parent
-commits. Binary, unavailable or oversized comparisons (over 32 files or 1 MiB
+commits. An ellipsis beside a stop marks a parent outside the map. **Commit
+and links** distinguishes filtered, missing and shallow parents. A route can
+be proven even when earlier history is missing; in that case the trace shows
+**History incomplete** instead of claiming a first integration.
+Binary, unavailable or oversized comparisons (over 32 files or 1 MiB
 of combined blob data) may not have a patch ID. A matching ID is evidence of
 similar content, never an ancestry edge.
 

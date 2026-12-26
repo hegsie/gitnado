@@ -1,5 +1,7 @@
 import { expect } from '@open-wc/testing';
 import { HistoryIndex } from '../history-index.ts';
+import { getThemeFromCSS } from '../canvas-renderer.ts';
+import { paintScene } from '../history-paint.ts';
 import {
   buildScene,
   metroTrack,
@@ -25,6 +27,49 @@ function input(): SceneInput {
 }
 
 describe('History geometry', () => {
+  it('breaks Atlas ancestry strokes beside unrelated stations but connects real endpoints', () => {
+    const commits = [commit(3, 1), commit(2), commit(1)];
+    const history = new HistoryIndex();
+    history.replace(commits, {});
+    const scene = buildScene({
+      ...input(),
+      mode: 'atlas',
+      commits: commits.map((c) => ({ ...c, author: 'A' })),
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = 400;
+    canvas.height = 300;
+    const ctx = canvas.getContext('2d')!;
+    paintScene(ctx, 400, 300, {
+      mode: 'atlas',
+      scene,
+      camera: { x: 200, y: 134, zoom: 1 },
+      history,
+      theme: { ...getThemeFromCSS(), background: '#ffffff', laneColors: ['#000000'] },
+      selected: new Set(),
+      highlights: new Set(),
+      route: new Map(),
+      overlay: true,
+      unclassified: '',
+      font: 12,
+    });
+    const red = (x: number) => ctx.getImageData(x, 150, 1, 1).data[0];
+    expect(red(107)).to.equal(0);
+    expect(red(170)).to.be.lessThan(100);
+    expect(red(190)).to.equal(255);
+    expect(red(210)).to.equal(255);
+    expect(red(293)).to.equal(0);
+  });
+
+  it('detours around a reused lane between non-adjacent Metro stops', () => {
+    const station = { oid: 'a', x: 0, y: 0, line: 'a', interchange: false };
+    expect(metroTrack(station, { ...station, x: 224 })).to.deep.equal([
+      [40, -40],
+      [184, -40],
+      [224, 0],
+    ]);
+  });
+
   it('keeps Metro tracks away from unrelated stations at forks and multi-lane crossings', () => {
     for (const commits of [
       [commit(4, 3, 2), commit(3, 1), commit(2, 1), commit(1)],
@@ -95,6 +140,7 @@ describe('History geometry', () => {
     for (const id of [20, 17, 16]) expect(scene.byOid.get(oid(id))!.y).to.equal(0);
     expect(scene.byOid.has(oid(1))).to.equal(false);
     expect(scene.edges.some((e) => e.parent === oid(1))).to.equal(false);
+    expect(scene.byOid.get(oid(16))!.boundaries).to.deep.equal([oid(1)]);
     expect(buildScene({ ...data, commits: [] }).points).to.be.empty;
   });
 
@@ -208,6 +254,20 @@ describe('Metro route truth', () => {
     const alternate = trace(2, 7, oid(5));
     expect(alternate.stops).to.deep.equal([2, 5, 7].map(oid));
     expect(alternate.integration).to.equal(oid(6));
+  });
+
+  it('keeps a proven route without asserting first integration across an earlier gap', () => {
+    const boundary = { ...commit(3), shallowParentIds: [oid(2)] };
+    history.replace([commit(5, 3, 4), commit(4, 2), boundary, commit(2)], {});
+    expect(trace(2, 5).status).to.equal('incomplete');
+    expect(trace(2, 5).integration).to.be.undefined;
+    expect(trace(2, 5).stops).to.deep.equal([2, 4, 5].map(oid));
+    expect(trace(3, 5).status).to.equal('on-target');
+    expect(trace(2, 3).status).to.equal('incomplete');
+    history.append([commit(3, 2)]);
+    expect(trace(2, 5).status).to.equal('on-target');
+    history.replace([commit(5, 3, 4), commit(4, 2), commit(3), commit(2, 1)], {});
+    expect(trace(2, 5).integration).to.equal(oid(5));
   });
 });
 

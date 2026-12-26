@@ -305,7 +305,20 @@ mod tests {
     async fn shallow_boundary_is_not_an_empty_tree() {
         let fixture = TestRepo::with_initial_commit();
         let tip = fixture.create_commit("boundary", &[("tip.txt", "tip")]);
+        let repo = fixture.repo();
+        let commit = repo.find_commit(tip).unwrap();
+        let parent = commit.parent(0).unwrap();
+        assert!(crate::models::Commit::from_git2(&parent)
+            .shallow_parent_ids
+            .is_empty());
+        assert!(crate::models::Commit::from_git2(&commit)
+            .shallow_parent_ids
+            .is_empty());
         std::fs::write(fixture.repo().path().join("shallow"), format!("{tip}\n")).unwrap();
+        let shallow = git2::Repository::open(fixture.path_str()).unwrap();
+        let boundary = crate::models::Commit::from_git2(&shallow.find_commit(tip).unwrap());
+        assert!(boundary.parent_ids.is_empty());
+        assert_eq!(boundary.shallow_parent_ids, vec![parent.id().to_string()]);
         let err = get_commit_files(fixture.path_str(), tip.to_string(), None)
             .await
             .unwrap_err();

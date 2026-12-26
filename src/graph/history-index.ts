@@ -75,6 +75,7 @@ export class HistoryIndex {
         continue;
       }
       loaded.add(oid);
+      for (const parent of commit.shallowParentIds ?? []) missing.add(parent);
       for (const parent of commit.parentIds) stack.push(parent);
     }
     return { loaded, missing };

@@ -870,6 +870,12 @@ export class GnHistoryMap extends LitElement {
         ${commit.oid} · ${commit.summary}
         <div class="row">
           ${msg('Parents')} ${commit.parentIds.map((id, i) => this.commitButton(id, `P${i + 1} `))}
+          ${commit.shallowParentIds?.map(
+            (id, i) =>
+              html`<span title=${id}
+                >P${i + 1} ${id.slice(0, 7)} · ${msg('Shallow history')}</span
+              >`,
+          )}
           ${msg('Children')} ${children.map((id) => this.commitButton(id))}
         </div>
         <div class="row">

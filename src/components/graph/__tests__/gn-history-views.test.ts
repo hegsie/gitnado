@@ -596,7 +596,8 @@ describe('Shared history host', () => {
     via.value = oid(5);
     via.dispatchEvent(new Event('change'));
     await nextFrame();
-    expect(root.querySelector<HTMLButtonElement>('[role=status] button')!.title).to.contain(oid(6));
+    expect(root.querySelector('[role=status]')!.textContent).to.include('History incomplete');
+    expect(root.querySelector('[role=status]')!.textContent).not.to.include('First integration');
     await command(el, 'back');
     expect(root.querySelector<HTMLSelectElement>('.info select')!.value).to.equal(oid(4));
     await command(el, 'forward');
@@ -610,6 +611,18 @@ describe('Shared history host', () => {
     el.shallow = true;
     await nextFrame();
     expect(root.textContent).to.include('History incomplete');
+  });
+
+  it('marks shallow stops without connecting through a hidden parent', async () => {
+    commits = [{ ...commit(22), shallowParentIds: [oid(1)] }, commit(1)];
+    const el = await graph();
+    el.selectCommit(oid(22));
+    for (const mode of ['metro', 'river']) {
+      await command(el, mode);
+      expect(scene(el).edges).to.be.empty;
+      expect(scene(el).byOid.get(oid(22))!.boundaries).to.deep.equal([oid(1)]);
+      expect(map(el).shadowRoot!.textContent).to.include('Shallow history');
+    }
   });
 
   it('allows direct ribbon expansion and reports missing target refs without guessing a branch', async () => {

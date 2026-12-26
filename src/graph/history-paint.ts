@@ -86,12 +86,20 @@ export function paintScene(
   );
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
+  const endpoints = new Map<Station, [number, number][]>();
+  function endpoint(point: Station, dx: number, dy: number): void {
+    const length = Math.hypot(dx, dy);
+    const stubs = endpoints.get(point) ?? [];
+    stubs.push([(dx * 13) / length, (dy * 13) / length]);
+    endpoints.set(point, stubs);
+  }
   if (mode !== 'atlas' || drawing.overlay) {
     for (const code of window) {
       if (code >= 0) continue;
       const edge = scene.edges[-code - 1];
       const a = scene.byOid.get(edge.parent)!;
       const b = scene.byOid.get(edge.child)!;
+      if (mode === 'atlas' && (!details.has(a.line) || !details.has(b.line))) continue;
       const ax = x + a.x * zoom;
       const ay = y + a.y * zoom;
       const bx = x + b.x * zoom;
@@ -113,7 +121,11 @@ export function paintScene(
         ctx.bezierCurveTo(middle, ay, middle, by, bx, by);
       } else if (mode === 'metro') {
         for (const [tx, ty] of metroTrack(a, b)) ctx.lineTo(x + tx * zoom, y + ty * zoom);
-      } else ctx.lineTo(bx, by);
+      } else {
+        ctx.lineTo(bx, by);
+        endpoint(a, bx - ax, by - ay);
+        endpoint(b, ax - bx, ay - by);
+      }
       ctx.strokeStyle = theme.background;
       ctx.lineWidth = size + 4;
       ctx.stroke();
@@ -149,6 +161,25 @@ export function paintScene(
     const onRoute = route.has(p.oid);
     const radius = active ? 9 : merge || p.interchange ? 7 : 5;
     const label = p.members ? `${p.members.length}` : commit.shortId;
+    if (mode === 'atlas' && drawing.overlay) {
+      // Break crossing lines at every station, then reconnect only real endpoints.
+      ctx.beginPath();
+      ctx.arc(px, py, 13, 0, Math.PI * 2);
+      ctx.fillStyle = theme.background;
+      ctx.fill();
+      ctx.beginPath();
+      for (const [dx, dy] of endpoints.get(p) ?? []) {
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + dx, py + dy);
+      }
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = color(p.line);
+      ctx.stroke();
+    }
+    if (p.boundaries) {
+      ctx.fillStyle = theme.textColor;
+      ctx.fillText('…', px - 20, py);
+    }
     ctx.globalAlpha =
       active || onRoute || hit || group === undefined || group === p.line ? 1 : 0.32;
     ctx.beginPath();
