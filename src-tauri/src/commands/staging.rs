@@ -1209,6 +1209,9 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         // Case 2: Existing working-tree file (`+++ b/<path>`)
         let rel = fp.new_rel.as_deref().unwrap();
         let index_rel = fp.old_rel.as_deref().unwrap_or(rel);
+        if rel != index_rel {
+            return Err(mismatch_err());
+        }
         let full_path = validate_path_within_repo(Path::new(repo_path), rel)?;
         let sym_meta = std::fs::symlink_metadata(&full_path).map_err(|e| {
             crate::error::GitnadoError::OperationFailed(format!(
@@ -1225,7 +1228,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         // Handle symlinks separately using `read_link` so we never follow
         // symlinks into their target or replace a symlink with a regular file.
         if sym_meta.file_type().is_symlink() || entry.mode == 0o120000 {
-            if !sym_meta.file_type().is_symlink() || entry.mode != 0o120000 || rel != index_rel {
+            if !sym_meta.file_type().is_symlink() || entry.mode != 0o120000 {
                 return Err(mismatch_err());
             }
             let current_target = std::fs::read_link(&full_path).map_err(|e| {
@@ -1293,26 +1296,44 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         let orig_line_count = file_lines.len();
         let index_lines = split_bytes_into_lines(blob.content());
 
-        // Collect live unstaged added/deleted line numbers from both default
-        // and ignore-whitespace index-to-workdir diffs so already-staged
-        // changes (where index == worktree in both modes) are always rejected,
-        // while patches produced with ignoreWhitespace remain accepted.
+        // Collect live unstaged added/deleted line numbers and zero-context
+        // hunk headers across all supported Git whitespace modes (default,
+        // -w, -b, eol) so already-staged or realigned stale patches are always
+        // rejected while patches from any UI whitespace setting stay accepted.
         let mut live_added_new_lines: std::collections::HashSet<usize> =
             std::collections::HashSet::new();
         let mut live_deleted_old_lines: std::collections::HashSet<usize> =
             std::collections::HashSet::new();
-        for ignore_ws in [false, true] {
+        let mut live_zero_ctx_hunks: std::collections::HashSet<(usize, usize, usize, usize)> =
+            std::collections::HashSet::new();
+        for (ignore_ws, ignore_ws_change, ignore_ws_eol) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
             let mut diff_opts = git2::DiffOptions::new();
             diff_opts
                 .pathspec(rel)
                 .disable_pathspec_match(true)
                 .context_lines(0)
-                .ignore_whitespace(ignore_ws);
+                .interhunk_lines(0)
+                .ignore_whitespace(ignore_ws)
+                .ignore_whitespace_change(ignore_ws_change)
+                .ignore_whitespace_eol(ignore_ws_eol);
             let live_diff = repo.diff_index_to_workdir(None, Some(&mut diff_opts))?;
             let _ = live_diff.foreach(
                 &mut |_, _| true,
                 None,
-                None,
+                Some(&mut |_, live_hunk| {
+                    live_zero_ctx_hunks.insert((
+                        live_hunk.old_start() as usize,
+                        live_hunk.old_lines() as usize,
+                        live_hunk.new_start() as usize,
+                        live_hunk.new_lines() as usize,
+                    ));
+                    true
+                }),
                 Some(&mut |_, _, line| {
                     match line.origin() {
                         '+' => {
@@ -1347,7 +1368,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
             && index_lines.iter().any(|l| !l.ends_with(b"\r"));
 
         // Validate every hunk against BOTH the index (`-old`), the working tree
-        // (`+new`), and the live unstaged diff line sets.
+        // (`+new`), and the live unstaged diff sets.
         for hunk in &fp.hunks {
             if hunk.old_count > 0 {
                 if hunk.old_start == 0 || (hunk.old_start - 1) + hunk.old_count > index_lines.len()
@@ -1355,21 +1376,59 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     return Err(mismatch_err());
                 }
                 for (i, exp) in hunk.expected_old.iter().enumerate() {
-                    if !line_matches_expected(index_lines[hunk.old_start - 1 + i], exp) {
-                        return Err(mismatch_err());
-                    }
-                    if hunk.old_context_new_idx[i].is_none()
-                        && !live_deleted_old_lines.contains(&(hunk.old_start + i))
-                    {
-                        return Err(mismatch_err());
+                    let idx_line = index_lines[hunk.old_start - 1 + i];
+                    if hunk.old_context_new_idx[i].is_some() {
+                        // In ignoreWhitespace diffs, context lines are emitted
+                        // from the worktree side and may differ from the index
+                        // only in whitespace.
+                        if !line_matches_expected(idx_line, exp)
+                            && !anchor_matches(idx_line, exp.as_bytes())
+                        {
+                            return Err(mismatch_err());
+                        }
+                    } else {
+                        if !line_matches_expected(idx_line, exp) {
+                            return Err(mismatch_err());
+                        }
+                        if !live_deleted_old_lines.contains(&(hunk.old_start + i)) {
+                            return Err(mismatch_err());
+                        }
                     }
                 }
-            } else if hunk.old_start > index_lines.len() {
-                return Err(mismatch_err());
+            } else {
+                if hunk.old_start > index_lines.len() {
+                    return Err(mismatch_err());
+                }
+                // Zero-context pure insertion (`old_count == 0`): require the
+                // exact live insertion hunk to exist in at least one supported
+                // whitespace diff mode so realigned/staged insertions fail closed.
+                if hunk.new_count > 0
+                    && !live_zero_ctx_hunks.contains(&(
+                        hunk.old_start,
+                        0,
+                        hunk.new_start,
+                        hunk.new_count,
+                    ))
+                {
+                    return Err(mismatch_err());
+                }
             }
 
             if hunk.new_count == 0 {
                 if hunk.new_start > orig_line_count {
+                    return Err(mismatch_err());
+                }
+                // Zero-context pure deletion (`new_count == 0`): require the
+                // exact live deletion hunk at this worktree offset so realigned
+                // stale deletions cannot insert lines at the wrong location.
+                if hunk.old_count > 0
+                    && !live_zero_ctx_hunks.contains(&(
+                        hunk.old_start,
+                        hunk.old_count,
+                        hunk.new_start,
+                        0,
+                    ))
+                {
                     return Err(mismatch_err());
                 }
                 if hunk.new_start == 0 {
@@ -1467,6 +1526,20 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 trailing_newline
             };
 
+            // If the hunk itself explicitly adds `\r` on `+` lines while `-`
+            // lines have no `\r`, the user is discarding an LF->CRLF conversion
+            // (with autocrlf off), so do NOT re-append `\r` to restored lines.
+            let patch_converts_lf_to_crlf = hunk
+                .expected_new
+                .iter()
+                .enumerate()
+                .any(|(i, l)| hunk.new_is_addition[i] && l.ends_with('\r'))
+                && !hunk
+                    .expected_old
+                    .iter()
+                    .enumerate()
+                    .any(|(i, l)| hunk.old_context_new_idx[i].is_none() && l.ends_with('\r'));
+
             let restored: Vec<Vec<u8>> = if hunk.old_count == 0 {
                 Vec::new()
             } else {
@@ -1479,7 +1552,10 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                             let mut line = index_lines[hunk.old_start - 1 + i].to_vec();
                             let is_final_without_nl =
                                 touches_eof && i + 1 == hunk.old_count && !next_trailing_newline;
-                            if worktree_uses_crlf && !is_final_without_nl && !line.ends_with(b"\r")
+                            if worktree_uses_crlf
+                                && !patch_converts_lf_to_crlf
+                                && !is_final_without_nl
+                                && !line.ends_with(b"\r")
                             {
                                 line.push(b'\r');
                             }
@@ -3595,6 +3671,110 @@ mod tests {
             std::fs::read_to_string(repo.path.join("report")).unwrap(),
             "edited\n",
             "sibling file without trailing CR must not be modified"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_ignore_whitespace_with_context_lines() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("ctx.txt", "foo \nold\n")]);
+        std::fs::write(repo.path.join("ctx.txt"), "foo\nnew\n").unwrap();
+
+        // Patch produced with ignoreWhitespace + context lines (context emitted from worktree side)
+        let patch = "--- a/ctx.txt\n+++ b/ctx.txt\n@@ -1,2 +1,2 @@\n foo\n-old\n+new\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("ctx.txt")).unwrap(),
+            "foo\nold\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_ignore_whitespace_change_mode() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("wsb.txt", "a\na \n")]);
+        std::fs::write(repo.path.join("wsb.txt"), "a \n a\n").unwrap();
+
+        // Patch produced with `git diff -b -U0` (ignore_whitespace_change)
+        let patch = "--- a/wsb.txt\n+++ b/wsb.txt\n@@ -2 +2 @@\n-a \n+ a\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("wsb.txt")).unwrap(),
+            "a \na \n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_realigned_stale_deletion_and_insertion() {
+        let repo = TestRepo::with_initial_commit();
+        // OpenAI case: stale zero-context deletion realigned by new prefix lines
+        repo.create_commit("seed", &[("del.txt", "head\nA\nD\nB\nC\n")]);
+        std::fs::write(repo.path.join("del.txt"), "X\nA \nB \nhead\nA\nB\nC\n").unwrap();
+        let stale_del = "--- a/del.txt\n+++ b/del.txt\n@@ -3,1 +2,0 @@\n-D\n";
+        assert!(
+            discard_hunk(repo.path_str(), stale_del.to_string())
+                .await
+                .is_err(),
+            "must reject stale deletion whose live offset moved"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("del.txt")).unwrap(),
+            "X\nA \nB \nhead\nA\nB\nC\n"
+        );
+
+        // Moonshot case: staged insertion realigned by subsequent unstaged edits
+        repo.create_commit("seed2", &[("ins.txt", "A\nA\nX\n")]);
+        std::fs::write(repo.path.join("ins.txt"), "B\nB\nX\nA\nA\n").unwrap();
+        let stale_ins = "--- a/ins.txt\n+++ b/ins.txt\n@@ -2,0 +3,1 @@\n+X\n";
+        assert!(
+            discard_hunk(repo.path_str(), stale_ins.to_string())
+                .await
+                .is_err(),
+            "must reject stale insertion whose content is already staged"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("ins.txt")).unwrap(),
+            "B\nB\nX\nA\nA\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_mismatched_regular_file_paths() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("other.txt", "old\n"), ("target.txt", "base\n")]);
+        std::fs::write(repo.path.join("target.txt"), "edited\n").unwrap();
+
+        let mismatched = "--- a/other.txt\n+++ b/target.txt\n@@ -1 +1 @@\n-old\n+edited\n";
+        assert!(
+            discard_hunk(repo.path_str(), mismatched.to_string())
+                .await
+                .is_err(),
+            "must reject patch whose --- and +++ paths disagree"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("target.txt")).unwrap(),
+            "edited\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_reverts_lf_to_crlf_conversion_hunk() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("eol.txt", "a\nb\n")]);
+        std::fs::write(repo.path.join("eol.txt"), "a\r\nb\r\n").unwrap();
+
+        let patch = "--- a/eol.txt\n+++ b/eol.txt\n@@ -1,2 +1,2 @@\n-a\n-b\n+a\r\n+b\r\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("eol.txt")).unwrap(),
+            b"a\nb\n",
+            "discarding an LF->CRLF conversion hunk must restore LF endings"
         );
     }
 }
