@@ -2,12 +2,14 @@
 
 mod amend_create;
 mod history;
+mod history_insights;
 #[cfg(test)]
 #[path = "commit/commit_tests.rs"]
 mod test_suite;
 
 pub use amend_create::*;
 pub use history::*;
+pub use history_insights::*;
 
 use std::path::Path;
 use tauri::command;

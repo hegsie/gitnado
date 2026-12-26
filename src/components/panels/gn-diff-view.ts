@@ -26,6 +26,12 @@ import { DiffVirtualScrollManager, DIFF_LINE_HEIGHT, type VisibleRange } from '.
 
 type DiffViewMode = 'unified' | 'split';
 
+export interface CommitDiffTarget {
+  commitOid: string;
+  filePath: string;
+  parentOid?: string;
+}
+
 // Default cap on the number of diff lines fetched from the backend. When a diff
 // exceeds this, the backend sets diff.truncated=true and we show a "Load full
 // diff" affordance that re-fetches with no limit.
@@ -1053,7 +1059,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
   @property({ type: String }) repositoryPath: string = '';
   @property({ type: Object }) file: StatusEntry | null = null;
-  @property({ type: Object }) commitFile: { commitOid: string; filePath: string } | null = null;
+  @property({ type: Object }) commitFile: CommitDiffTarget | null = null;
   @property({ type: Boolean }) hasPartialStaging = false;
 
   @state() private diff: DiffFile | null = null;
@@ -1298,7 +1304,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
       this.exitEditModeOnFileChange();
       const previousFile = changedProperties.get('file') as StatusEntry | null | undefined;
       const previousCommitFile = changedProperties.get('commitFile') as
-        | { commitOid: string; filePath: string }
+        | CommitDiffTarget
         | null
         | undefined;
       const editContextChanged =
@@ -1309,6 +1315,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
             previousFile?.isConflicted !== this.file?.isConflicted)) ||
         (changedProperties.has('commitFile') &&
           (previousCommitFile?.commitOid !== this.commitFile?.commitOid ||
+            previousCommitFile?.parentOid !== this.commitFile?.parentOid ||
             previousCommitFile?.filePath !== this.commitFile?.filePath));
       if (editContextChanged) this.editRequestId++;
 
@@ -1322,16 +1329,16 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         this.currentHunkIndex = 0;
       }
 
-      if (this.commitFile) {
-        await this.loadCommitDiff();
-      } else if (this.file) {
-        await this.loadWorkingDiff();
-      } else {
+      if (!this.repositoryPath || (!this.commitFile && !this.file)) {
         this.diffRequestId++;
         this.loadedWorkingDiffContext = null;
         this.diff = null;
         this.error = null;
         this.loading = false;
+      } else if (this.commitFile) {
+        await this.loadCommitDiff();
+      } else {
+        await this.loadWorkingDiff();
       }
     }
     if (changedProperties.has('repositoryPath') && this.repositoryPath) {
@@ -1365,6 +1372,8 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         filePath,
         this.file?.isStaged,
         this.commitFile?.commitOid,
+        this.commitFile?.parentOid,
+        this.commitFile ? this.diff?.oldPath ?? undefined : undefined,
       );
       if (result.success && result.data?.success) {
         showToast('Diff tool completed', 'success');
@@ -1512,8 +1521,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     if (!this.repositoryPath || !this.commitFile) return;
     const requestId = ++this.diffRequestId;
     const repositoryPath = this.repositoryPath;
-    const commitOid = this.commitFile.commitOid;
-    const filePath = this.commitFile.filePath;
+    const { commitOid, filePath, parentOid } = this.commitFile;
     this.loadedWorkingDiffContext = null;
 
     this.loading = true;
@@ -1525,18 +1533,20 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     try {
       // Initialize highlighter and detect language
       await this.initCodeLanguage(filePath);
+      if (requestId !== this.diffRequestId) return;
 
       const result = await gitService.getCommitFileDiff(
         repositoryPath,
         commitOid,
         filePath,
         this.showFullDiff ? undefined : DEFAULT_MAX_DIFF_LINES,
-        this.diffRenderOptions()
+        this.diffRenderOptions(),
+        parentOid
       );
 
       if (requestId !== this.diffRequestId) return;
       if (result.success) {
-        this.diff = result.data!;
+        this.diff = result.data ?? null;
       } else {
         this.error = result.error?.message ?? 'Failed to load diff';
       }
@@ -3512,6 +3522,8 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
           .status=${this.diff.status}
           .staged=${staged}
           .commitOid=${commitOid}
+          .parentOid=${this.commitFile?.parentOid}
+          .oldPath=${this.diff.oldPath ?? undefined}
         ></gn-image-diff>
       `;
     }

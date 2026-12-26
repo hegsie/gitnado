@@ -26,7 +26,7 @@ let mockInvoke: MockInvoke = () => Promise.resolve(null);
 };
 
 // ── Imports (after Tauri mock) ─────────────────────────────────────────────
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, oneEvent } from '@open-wc/testing';
 import type { Commit, RefsByCommit } from '../../../types/git.types.ts';
 
 // Import the actual component — registers <gn-graph-canvas> custom element
@@ -199,6 +199,17 @@ describe('gn-graph-canvas', () => {
 
   // ── Initial render and loading ───────────────────────────────────────
   describe('initial rendering', () => {
+    it('does not mount the renderer if the tab closes before the first update finishes', async () => {
+      const el = document.createElement('gn-graph-canvas');
+      el.repositoryPath = '/test/closed-during-first-update';
+      document.body.append(el);
+      el.remove();
+      await el.updateComplete;
+      await Promise.resolve();
+      expect((el as unknown as { renderer?: unknown }).renderer).not.to.exist;
+      expect(findCommands('get_commit_history')).to.be.empty;
+    });
+
     it('renders the component and calls get_commit_history on load', async () => {
       const el = await renderCanvas();
 
@@ -1858,8 +1869,8 @@ describe('gn-graph-canvas', () => {
             return defaultCommits;
           case 'get_refs_by_commit':
             return defaultRefs;
-          case 'semantic_search_commits':
-            return [{ oid: commit2.oid, score: 0.9 }];
+          case 'semantic_search':
+            return [{ oid: commit2.oid, distance: 0.1, summary: commit2.summary }];
           case 'search_commits':
             throw new Error('invalid pathspec');
           default:
@@ -1890,6 +1901,29 @@ describe('gn-graph-canvas', () => {
   });
 
   describe('minimap', () => {
+    it('restores the previous viewport when going back after a minimap drag', async () => {
+      clearGraphCacheForTests();
+      localStorage.setItem('gitnado-graph-minimap', 'true');
+      setupDefaultMocks({ commits: makeMoreCommits(100, 1) });
+      const el = await renderCanvas();
+      el.style.height = '228px';
+      await new Promise(requestAnimationFrame);
+      const minimap = el.shadowRoot!.querySelector<HTMLCanvasElement>('.minimap-canvas')!;
+      const graph = el as unknown as {
+        scrollState: { getScroll(): { scrollTop: number } };
+        getMinimapCssSize(): { height: number };
+      };
+      const before = graph.scrollState.getScroll().scrollTop;
+      const { top } = minimap.getBoundingClientRect();
+      const { height } = graph.getMinimapCssSize();
+      minimap.dispatchEvent(new MouseEvent('mousedown', { clientY: top + height / 2 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientY: top + height * 0.75 }));
+      document.dispatchEvent(new MouseEvent('mouseup'));
+      expect(graph.scrollState.getScroll().scrollTop).to.be.greaterThan(before);
+      el.historyCommand('back');
+      expect(graph.scrollState.getScroll().scrollTop).to.equal(before);
+    });
+
     it('hides the minimap by default and toggles it via the toolbar', async () => {
       const el = await renderCanvas();
 
@@ -2773,6 +2807,29 @@ describe('gn-graph-canvas', () => {
       return notices;
     }
 
+    it('publishes only semantic hits within the structured filters for the new revision', async () => {
+      setupSemanticMocks({
+        semantic: [commit1, commit2].map(({ oid, summary }) => ({ oid, summary, distance: 0.1 })),
+        keyword: [commit2, commit3],
+      });
+      const el = await renderCanvas();
+      await applySemanticQuery(el, 'auth');
+      const previous = matchedOids(el);
+      expect([...previous]).to.deep.equal([commit1.oid, commit2.oid]);
+      const changed = oneEvent(el, 'graph-commits-changed');
+      el.searchFilter = {
+        ...el.searchFilter!,
+        author: 'Test Author',
+        filePath: 'src/auth.ts',
+        branch: 'feature',
+        dateFrom: '2026-01-01',
+        dateTo: '2026-02-01',
+      };
+      await changed;
+      expect([...matchedOids(el)]).to.deep.equal([commit2.oid]);
+      expect([...previous]).to.deep.equal([commit1.oid, commit2.oid]);
+    });
+
     it('falls back to keyword search when semantic search fails', async () => {
       setupSemanticMocks({ semantic: 'throw', keyword: [commit2] });
       const el = await renderCanvas();
@@ -3383,13 +3440,14 @@ describe('gn-graph-canvas SVG export node sizing', () => {
 
   describe('non-GitHub pull request badges', () => {
     it('attaches open and merged PR badges for non-GitHub providers after commits and refs are loaded', async () => {
+      clearGraphCacheForTests();
+      setupDefaultMocks({
+        refs: {
+          [commit1.oid]: [{ name: 'refs/heads/feat-open', shorthand: 'feat-open', refType: 'localBranch', isHead: false }],
+          [commit2.oid]: [{ name: 'refs/remotes/origin/feat-merged', shorthand: 'origin/feat-merged', refType: 'remoteBranch', isHead: false }],
+        },
+      });
       const el = await renderCanvas(10);
-      // Set up refs on commit1 and commit2
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (el as any).refsByCommit = {
-        [commit1.oid]: [{ name: 'refs/heads/feat-open', shorthand: 'feat-open', refType: 'localBranch', isHead: false }],
-        [commit2.oid]: [{ name: 'refs/remotes/origin/feat-merged', shorthand: 'origin/feat-merged', refType: 'remoteBranch', isHead: false }],
-      };
 
       const { unifiedProfileStore } = await import('../../../stores/unified-profile.store.ts');
       unifiedProfileStore.setState({
