@@ -1529,12 +1529,21 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
             last_start = splice_start;
 
             let touches_eof = splice_end == orig_line_count;
-            let last_old_is_context = matches!(hunk.old_context_new_idx.last(), Some(Some(_)));
+            let last_line_is_context = matches!(
+                hunk.old_context_new_idx.last(),
+                Some(Some(n)) if *n + 1 == hunk.new_count
+            );
             let restored_reaches_index_eof =
                 hunk.old_count > 0 && (hunk.old_start - 1 + hunk.old_count) == index_lines.len();
             let next_trailing_newline = if touches_eof {
-                if last_old_is_context {
+                if last_line_is_context {
                     trailing_newline
+                } else if matches!(hunk.old_context_new_idx.last(), Some(Some(_))) {
+                    // Final old line is a context line followed by trailing `+`
+                    // additions, so that context line was newline-terminated in
+                    // the worktree (and its exact bytes, including any `\r`,
+                    // are preserved).
+                    true
                 } else if hunk.old_no_trailing_newline {
                     false
                 } else if hunk.new_no_trailing_newline {
@@ -3998,6 +4007,43 @@ mod tests {
             std::fs::read(repo.path.join("add_nl.txt")).unwrap(),
             b"a\nb\nc\nd\n",
             "must discard content edit while preserving worktree's trailing newline on context EOF"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_unterminated_eof_append_preserves_preceding_newline() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit(
+            "seed",
+            &[
+                ("append_lf.txt", "a\nd\n"),
+                ("append_crlf.txt", "a\r\nd\r\n"),
+            ],
+        );
+
+        // LF case: appending unterminated `e` after `d\n`
+        std::fs::write(repo.path.join("append_lf.txt"), "a\nd\ne").unwrap();
+        let patch_lf =
+            "--- a/append_lf.txt\n+++ b/append_lf.txt\n@@ -1,2 +1,3 @@\n a\n d\n+e\n\\ No newline at end of file\n";
+        discard_hunk(repo.path_str(), patch_lf.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("append_lf.txt")).unwrap(),
+            b"a\nd\n",
+            "discarding unterminated EOF append must keep original trailing newline"
+        );
+
+        // CRLF case: appending unterminated `e` after `d\r\n` must not leave a bare `\r`
+        std::fs::write(repo.path.join("append_crlf.txt"), "a\r\nd\r\ne").unwrap();
+        let patch_crlf = "--- a/append_crlf.txt\n+++ b/append_crlf.txt\n@@ -1,2 +1,3 @@\n a\r\n d\r\n+e\n\\ No newline at end of file\n";
+        discard_hunk(repo.path_str(), patch_crlf.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("append_crlf.txt")).unwrap(),
+            b"a\r\nd\r\n",
+            "discarding unterminated EOF append on CRLF file must keep trailing CRLF"
         );
     }
 }
