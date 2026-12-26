@@ -900,8 +900,8 @@ fn trim_trailing_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-fn line_matches_expected(actual: &[u8], expected: &str, newline_terminated: bool) -> bool {
-    if !newline_terminated {
+fn line_matches_expected(actual: &[u8], expected: &str, allow_cr_norm: bool) -> bool {
+    if !allow_cr_norm {
         return actual == expected.as_bytes()
             || String::from_utf8_lossy(actual).as_ref() == expected;
     }
@@ -1238,8 +1238,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 }
                 for (i, exp) in hunk.expected_old.iter().enumerate() {
                     let idx = hunk.old_start - 1 + i;
-                    let terminated = idx + 1 < index_lines.len() || blob.content().ends_with(b"\n");
-                    if !line_matches_expected(index_lines[idx], exp, terminated) {
+                    if !line_matches_expected(index_lines[idx], exp, false) {
                         return Err(mismatch_err());
                     }
                 }
@@ -1318,15 +1317,20 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 if hunk.old_count != index_lines.len() || hunk.new_count != wt_lines.len() {
                     return Err(mismatch_err());
                 }
+                if (!index_lines.is_empty()
+                    && hunk.old_no_trailing_newline == blob.content().ends_with(b"\n"))
+                    || (!wt_lines.is_empty()
+                        && hunk.new_no_trailing_newline == current_target_str.ends_with('\n'))
+                {
+                    return Err(mismatch_err());
+                }
                 for (i, exp) in hunk.expected_old.iter().enumerate() {
-                    let terminated = i + 1 < index_lines.len() || blob.content().ends_with(b"\n");
-                    if !line_matches_expected(index_lines[i], exp, terminated) {
+                    if !line_matches_expected(index_lines[i], exp, false) {
                         return Err(mismatch_err());
                     }
                 }
                 for (i, exp) in hunk.expected_new.iter().enumerate() {
-                    let terminated = i + 1 < wt_lines.len() || current_target_str.ends_with('\n');
-                    if !line_matches_expected(wt_lines[i], exp, terminated) {
+                    if !line_matches_expected(wt_lines[i], exp, false) {
                         return Err(mismatch_err());
                     }
                 }
@@ -1470,18 +1474,16 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 for (i, exp) in hunk.expected_old.iter().enumerate() {
                     let idx = hunk.old_start - 1 + i;
                     let idx_line = index_lines[idx];
-                    let idx_terminated =
-                        idx + 1 < index_lines.len() || blob.content().ends_with(b"\n");
                     if hunk.old_context_new_idx[i].is_some() {
                         // In ignoreWhitespace diffs, context lines are emitted
                         // from the worktree side and may differ from the index
                         // only in whitespace.
-                        if !line_matches_expected(idx_line, exp, idx_terminated)
+                        if !line_matches_expected(idx_line, exp, false)
                             && !anchor_matches(idx_line, exp.as_bytes())
                         {
                             return Err(mismatch_err());
                         }
-                    } else if !line_matches_expected(idx_line, exp, idx_terminated) {
+                    } else if !line_matches_expected(idx_line, exp, false) {
                         return Err(mismatch_err());
                     }
                 }
@@ -1544,7 +1546,11 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 for (i, exp) in hunk.expected_new.iter().enumerate() {
                     let wt_idx = start_idx + i;
                     let wt_terminated = wt_idx + 1 < orig_line_count || orig_trailing_newline;
-                    if !line_matches_expected(&file_lines[wt_idx], exp, wt_terminated) {
+                    if !line_matches_expected(
+                        &file_lines[wt_idx],
+                        exp,
+                        wt_terminated && worktree_uses_crlf,
+                    ) {
                         return Err(mismatch_err());
                     }
                 }
@@ -3709,7 +3715,7 @@ mod tests {
         std::fs::remove_file(&link_path).unwrap();
         symlink("new.sh", &link_path).unwrap();
 
-        let patch = "--- a/alias.sh\n+++ b/alias.sh\n@@ -1 +1 @@\n-old.sh\n+new.sh\n";
+        let patch = "--- a/alias.sh\n+++ b/alias.sh\n@@ -1 +1 @@\n-old.sh\n\\ No newline at end of file\n+new.sh\n\\ No newline at end of file\n";
         discard_hunk(repo.path_str(), patch.to_string())
             .await
             .unwrap();
@@ -4326,5 +4332,58 @@ mod tests {
             std::fs::read(repo.path.join("stale_cr.txt")).unwrap(),
             b"new\r"
         );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_stale_crlf_edit_in_mixed_eol_worktree() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("mixed_stale.txt", "old\nother\n")]);
+        // Patch was generated for LF `new\n`, then worktree was edited to mixed-EOL `new\r\nother\n`.
+        std::fs::write(repo.path.join("mixed_stale.txt"), "new\r\nother\n").unwrap();
+
+        let stale_patch =
+            "--- a/mixed_stale.txt\n+++ b/mixed_stale.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n other\n";
+        assert!(
+            discard_hunk(repo.path_str(), stale_patch.to_string())
+                .await
+                .is_err(),
+            "must reject stale LF patch after line gained CRLF in a mixed-EOL worktree"
+        );
+        assert_eq!(
+            std::fs::read(repo.path.join("mixed_stale.txt")).unwrap(),
+            b"new\r\nother\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_discard_hunk_symlink_rejects_eof_newline_mismatch() {
+        use std::os::unix::fs::symlink;
+
+        let repo = TestRepo::with_initial_commit();
+        let link = repo.path.join("nl_link");
+        symlink("old", &link).unwrap();
+        let _ = std::process::Command::new("git")
+            .current_dir(&repo.path)
+            .args(["add", "nl_link"])
+            .output()
+            .unwrap();
+        let _ = std::process::Command::new("git")
+            .current_dir(&repo.path)
+            .args(["commit", "-m", "add symlink"])
+            .output()
+            .unwrap();
+
+        // Retarget symlink to `new\n` (with trailing LF) while patch expects `new` without LF.
+        std::fs::remove_file(&link).unwrap();
+        symlink("new\n", &link).unwrap();
+        let stale_patch = "--- a/nl_link\n+++ b/nl_link\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
+        assert!(
+            discard_hunk(repo.path_str(), stale_patch.to_string())
+                .await
+                .is_err(),
+            "must reject stale symlink patch when target EOF newline state differs"
+        );
+        assert_eq!(std::fs::read_link(&link).unwrap().to_str(), Some("new\n"));
     }
 }
