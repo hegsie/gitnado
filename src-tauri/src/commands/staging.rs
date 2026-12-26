@@ -1597,7 +1597,23 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     .map(|i| {
                         if let Some(new_offset) = hunk.old_context_new_idx[i] {
                             // Preserve unchanged context line's exact working-tree bytes.
-                            file_lines[splice_start + new_offset].clone()
+                            // If this line was previously the unterminated EOF line of
+                            // the working tree and restoring deleted lines below it
+                            // makes it an interior line again, restore `\r` when the
+                            // index line or CRLF worktree convention expects CRLF.
+                            let mut line = file_lines[splice_start + new_offset].clone();
+                            let was_unterminated_eof = touches_eof
+                                && !orig_trailing_newline
+                                && splice_start + new_offset + 1 == orig_line_count;
+                            if was_unterminated_eof
+                                && i + 1 < hunk.old_count
+                                && !line.ends_with(b"\r")
+                                && (index_lines[hunk.old_start - 1 + i].ends_with(b"\r")
+                                    || (worktree_uses_crlf && !patch_converts_lf_to_crlf))
+                            {
+                                line.push(b'\r');
+                            }
+                            line
                         } else {
                             let mut line = index_lines[hunk.old_start - 1 + i].to_vec();
                             let is_final_without_nl =
@@ -4054,14 +4070,19 @@ mod tests {
     #[tokio::test]
     async fn test_discard_hunk_ignore_whitespace_eof_deletion_after_unterminated_context() {
         let repo = TestRepo::with_initial_commit();
-        repo.create_commit("seed", &[("del_eof.txt", "a\nb\n")]);
-        // Worktree deleted `b\n` and removed the trailing newline on `a`;
+        repo.create_commit(
+            "seed",
+            &[
+                ("del_eof.txt", "a\nb\n"),
+                ("del_eof_crlf.txt", "p\r\na\r\nb\r\n"),
+                ("del_eof_lf_idx.txt", "x\na\nb\n"),
+            ],
+        );
+        // LF case: worktree deleted `b\n` and removed the trailing newline on `a`;
         // `git diff -w` emits `\ No newline at end of file` right after ` a`
         // while `-b` still follows.
         std::fs::write(repo.path.join("del_eof.txt"), "a").unwrap();
-
-        let patch =
-            "--- a/del_eof.txt\n+++ b/del_eof.txt\n@@ -1,2 +1 @@\n a\n\\ No newline at end of file\n-b\n";
+        let patch = "--- a/del_eof.txt\n+++ b/del_eof.txt\n@@ -1,2 +1 @@\n a\n\\ No newline at end of file\n-b\n";
         discard_hunk(repo.path_str(), patch.to_string())
             .await
             .unwrap();
@@ -4069,6 +4090,30 @@ mod tests {
             std::fs::read(repo.path.join("del_eof.txt")).unwrap(),
             b"a\nb\n",
             "must accept and restore -w EOF deletion where no-newline marker follows context before -b"
+        );
+
+        // CRLF index + CRLF worktree case: `a` becomes an interior line again and must regain `\r`.
+        std::fs::write(repo.path.join("del_eof_crlf.txt"), "p\r\na").unwrap();
+        let patch_crlf = "--- a/del_eof_crlf.txt\n+++ b/del_eof_crlf.txt\n@@ -1,3 +1,2 @@\n p\r\n a\n\\ No newline at end of file\n-b\r\n";
+        discard_hunk(repo.path_str(), patch_crlf.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("del_eof_crlf.txt")).unwrap(),
+            b"p\r\na\r\nb\r\n",
+            "must restore CRLF separator on unterminated EOF context line when CRLF index line follows"
+        );
+
+        // LF index + CRLF worktree case: `a` becomes an interior line again and must regain `\r`.
+        std::fs::write(repo.path.join("del_eof_lf_idx.txt"), "x\r\na").unwrap();
+        let patch_lf_idx = "--- a/del_eof_lf_idx.txt\n+++ b/del_eof_lf_idx.txt\n@@ -1,3 +1,2 @@\n x\r\n a\n\\ No newline at end of file\n-b\n";
+        discard_hunk(repo.path_str(), patch_lf_idx.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("del_eof_lf_idx.txt")).unwrap(),
+            b"x\r\na\r\nb\r\n",
+            "must restore CRLF separator on unterminated EOF context line in CRLF worktree over LF index"
         );
     }
 }
