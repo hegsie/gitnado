@@ -1,9 +1,11 @@
-import { assignLanes, type GraphCommit } from './lane-assignment.ts';
+import { assignLanes, type GraphCommit, type LayoutNode } from './lane-assignment.ts';
 import type { MapMode, RiverScale } from './history-navigation.ts';
+import { inferFeatures, type FeatureEvidence, type FeatureMatch } from './history-features.ts';
 
 export interface SceneInput {
   mode: MapMode;
   commits: GraphCommit[];
+  lanes?: Pick<LayoutNode, 'lane' | 'colorIndex' | 'childLanes'>[];
   target?: string;
   anchors: Set<string>;
   lineAnchors?: Set<string>;
@@ -11,6 +13,7 @@ export interface SceneInput {
   expanded: string[];
   regions: Map<string, string>;
   regionOrder: string[];
+  features?: FeatureEvidence[];
 }
 
 export interface Station {
@@ -20,6 +23,7 @@ export interface Station {
   line: string;
   interchange: boolean;
   members?: string[];
+  offset?: number;
   boundaries?: string[];
 }
 
@@ -35,6 +39,7 @@ export interface District {
   y: number;
   members: string[];
   detailZoom: number;
+  examples: string[];
 }
 
 export interface HistoryScene {
@@ -44,7 +49,9 @@ export interface HistoryScene {
   byOid: Map<string, Station>;
   groups: Map<string, string[]>;
   districts: District[];
+  features?: Map<string, FeatureMatch>;
   bins: Map<string, number[]>;
+  binSize: number;
   longEdges: number[];
   left: number;
   right: number;
@@ -52,28 +59,43 @@ export interface HistoryScene {
   bottom: number;
 }
 
+export function noisyPath(path: string): boolean {
+  return /(?:^|\/)(?:dist|build|target|vendor|generated|node_modules|[^/]*\.lock|[^/]*-lock\.json|[^/]*\.min\.[^/]+)(?:\/|$)/i.test(
+    path,
+  );
+}
+
 export function pathRegions(paths: string[]): string[] {
   const votes = new Map<string, number>();
   for (const path of new Set(paths)) {
     const [root, ...rest] = path.split('/');
     const region = rest.length ? `${root}/` : './';
-    const noisy =
-      /(?:^|\/)(?:dist|build|target|vendor|generated|node_modules|[^/]*\.lock|[^/]*-lock\.json|[^/]*\.min\.[^/]+)(?:\/|$)/i.test(
-        path,
-      );
+    const noisy = noisyPath(path);
     votes.set(region, Math.min(8, (votes.get(region) ?? 0) + (noisy ? 0.01 : 1)));
   }
   return [...votes.keys()].sort((a, b) => votes.get(b)! - votes.get(a)! || (a < b ? -1 : 1));
 }
 
 function atlas(scene: HistoryScene, input: SceneInput): void {
+  if (input.features) scene.features = inferFeatures(input.features);
   for (const commit of input.commits) {
-    const region = input.regions.get(commit.oid) ?? '';
+    const region =
+      (scene.features ? scene.features.get(commit.oid)?.name : input.regions.get(commit.oid)) ?? '';
     const members = scene.groups.get(region);
     if (members) members.push(commit.oid);
     else scene.groups.set(region, [commit.oid]);
   }
-  const order = new Set([...input.regionOrder, ...[...scene.groups.keys()].sort()]);
+  const regions = [...scene.groups.keys()].sort();
+  if (scene.features) {
+    regions.sort((a, b) => scene.groups.get(b)!.length - scene.groups.get(a)!.length);
+  }
+  const order = new Set([...input.regionOrder, ...regions]);
+  if (scene.features && order.delete('')) order.add('');
+  const samples = new Map(
+    input.commits
+      .filter((c) => c.parentIds.length < 2 && !/^merge\b/i.test(c.message))
+      .map((c) => [c.oid, c.message]),
+  );
   for (const name of order) {
     const members = scene.groups.get(name);
     if (!members) continue;
@@ -84,7 +106,25 @@ function atlas(scene: HistoryScene, input: SceneInput): void {
     const rows = Math.ceil(members.length / columns);
     // A district remains a single target until its stations can be picked separately.
     const detailZoom = Math.max(0.78, (26 * columns) / 308, (26 * rows) / 180);
-    scene.districts.push({ name, x, y, members, detailZoom });
+    const candidates = members.filter((id) => samples.has(id));
+    const direct = candidates.filter((id) => scene.features?.get(id)?.direct);
+    const examples: string[] = [];
+    const seen = new Set<string>();
+    for (const id of direct.length ? direct : candidates) {
+      const summary = samples.get(id)!;
+      if (seen.has(summary)) continue;
+      seen.add(summary);
+      examples.push(id);
+      if (examples.length === 6) break;
+    }
+    scene.districts.push({
+      name,
+      x,
+      y,
+      members,
+      detailZoom,
+      examples: examples.length ? examples : members.slice(0, 6),
+    });
     for (const [index, oid] of members.entries()) {
       scene.points.push({
         oid,
@@ -98,7 +138,10 @@ function atlas(scene: HistoryScene, input: SceneInput): void {
 }
 
 function paths(scene: HistoryScene, input: SceneInput): void {
-  const { nodes } = assignLanes(input.commits, { headOid: input.target });
+  const { commits, lanes } = input;
+  const nodes = lanes
+    ? new Map(commits.map((commit, i) => [commit.oid, { ...lanes[i], oid: commit.oid, commit }]))
+    : assignLanes(commits, { headOid: input.target }).nodes;
   const lines = new Map<number, string>();
   for (const id of input.lineAnchors ?? []) {
     const node = nodes.get(id);
@@ -106,6 +149,7 @@ function paths(scene: HistoryScene, input: SceneInput): void {
   }
   const expanded = new Set(input.expanded);
   const folded = new Set<string>();
+  let offset = 0;
   const limit =
     input.mode !== 'river' || input.scale === 'commits' ? 1 : input.scale === 'work' ? 6 : 100;
   for (const node of nodes.values()) {
@@ -118,11 +162,13 @@ function paths(scene: HistoryScene, input: SceneInput): void {
     const point: Station = {
       oid: node.oid,
       line,
-      x: -node.row * 112,
+      offset,
+      x: -scene.points.length * 112,
       y: node.lane * 100,
       interchange: node.childLanes.length > 1 || node.commit.parentIds.length > 1,
     };
     scene.points.push(point);
+    offset++;
     if (limit === 1) continue;
     const members: string[] = [];
     let cursor = nodes.get(node.oid);
@@ -142,22 +188,29 @@ function paths(scene: HistoryScene, input: SceneInput): void {
     }
     if (members.length > 1) {
       point.members = members;
-      point.x = (point.x - nodes.get(members[members.length - 1])!.row * 112) / 2;
+      offset += members.length - 1;
       for (const oid of members) folded.add(oid);
     }
   }
 }
 
-const binSize = 512;
-
 /** Pack overlapping spans into separate tracks in each inter-lane gap. */
-function routeMetro(scene: HistoryScene): void {
+function routeTracks(scene: HistoryScene, river: boolean): void {
   const gaps = new Map<number, number[]>();
+  const lastInLane = new Map<number, number>();
+  const nextInLane = new Map<Station, number>();
+  for (const p of scene.points) {
+    nextInLane.set(p, lastInLane.get(p.y) ?? Infinity);
+    lastInLane.set(p.y, p.x);
+  }
+  const gapFor = (a: Station, b: Station) =>
+    (river ? b.y : a.y) + ((river ? a.y > b.y : b.y > a.y) ? 50 : -50);
   for (const edge of scene.edges) {
     const a = scene.byOid.get(edge.parent)!;
     const b = scene.byOid.get(edge.child)!;
-    if (a.y === b.y && b.x - a.x <= 112) continue;
-    const gap = a.y + (b.y > a.y ? 50 : -50);
+    if (a.y === b.y && nextInLane.get(a) === b.x) continue;
+    if (river && b.x - a.x === 112) continue;
+    const gap = gapFor(a, b);
     const ends = gaps.get(gap) ?? [];
     const free = ends.findIndex((end) => end >= b.x);
     const slot = free < 0 ? ends.length : free;
@@ -174,7 +227,7 @@ function routeMetro(scene: HistoryScene): void {
   for (const [edge, slot] of scene.tracks) {
     const a = scene.byOid.get(edge.parent)!;
     const b = scene.byOid.get(edge.child)!;
-    const gap = a.y + (b.y > a.y ? 50 : -50);
+    const gap = gapFor(a, b);
     const track = gap < 0 ? gap - slot * 12 : gap + offsets.get(gap - 50)! + slot * 12;
     scene.tracks.set(edge, track);
     scene.top = Math.min(scene.top, track);
@@ -218,6 +271,7 @@ export function buildScene(input: SceneInput): HistoryScene {
     top: 0,
     bottom: 0,
     bins: new Map(),
+    binSize: input.mode === 'atlas' ? 24 : 512,
     longEdges: [],
   };
   if (input.mode === 'atlas') atlas(scene, input);
@@ -228,7 +282,7 @@ export function buildScene(input: SceneInput): HistoryScene {
   }
   for (const commit of input.commits) {
     const to = scene.byOid.get(commit.oid)!;
-    if (commit.shallowParentIds?.length) to.boundaries = commit.shallowParentIds;
+    if (commit.shallowParentIds?.length) to.boundaries = [...commit.shallowParentIds];
     for (const [index, parent] of commit.parentIds.entries()) {
       const from = scene.byOid.get(parent);
       if (!from) {
@@ -239,7 +293,8 @@ export function buildScene(input: SceneInput): HistoryScene {
       scene.edges.push({ parent, child: commit.oid, number: index + 1 });
     }
   }
-  if (input.mode === 'metro') routeMetro(scene);
+  if (input.mode !== 'atlas') routeTracks(scene, input.mode === 'river');
+  const { binSize } = scene;
   for (const [i, p] of scene.points.entries()) {
     scene.left = Math.min(scene.left, p.x);
     scene.right = Math.max(scene.right, p.x);
@@ -271,6 +326,7 @@ export function sceneWindow(
   w: number,
   h: number,
 ): Set<number> {
+  const { binSize } = scene;
   const entries = new Set(scene.longEdges);
   const left = Math.floor(x / binSize);
   const right = Math.floor((x + w) / binSize);

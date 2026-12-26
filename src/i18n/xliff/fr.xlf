@@ -1047,6 +1047,22 @@
   <source>History: Forward</source>
   <target>Historique : avancer</target>
 </trans-unit>
+<trans-unit id="s48e1bb556ffddfba">
+  <source>Inferred from recurring subjects, branch names and files changed together. Paths compare against parent one, without following renames.</source>
+  <target>Déduction basée sur les sujets récurrents, les noms de branches et les fichiers modifiés ensemble. Les chemins sont comparés au premier parent, sans suivre les renommages.</target>
+</trans-unit>
+<trans-unit id="sd4d3a1e6f32602ca">
+  <source>Folders</source>
+  <target>Dossiers</target>
+</trans-unit>
+<trans-unit id="s6a0bc0ce56a9ae4a">
+  <source>Features</source>
+  <target>Fonctionnalités</target>
+</trans-unit>
+<trans-unit id="sdead7cd4a048d00b">
+  <source>Inferred features, not ancestry</source>
+  <target>Fonctionnalités déduites, pas de filiation</target>
+</trans-unit>
 </body>
 </file>
 </xliff>

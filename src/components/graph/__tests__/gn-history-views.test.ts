@@ -2,6 +2,7 @@ import { expect, fixture, html, nextFrame, oneEvent, waitUntil } from '@open-wc/
 import { commit, nestedHistory, oid } from '../../../graph/__tests__/history-fixture.ts';
 import type { Commit } from '../../../types/git.types.ts';
 import type { HistoryScene } from '../../../graph/history-scene.ts';
+import type { Hit } from '../../../graph/history-paint.ts';
 import type { HistoryNavigation } from '../../../graph/history-navigation.ts';
 import { settingsStore } from '../../../stores/settings.store.ts';
 import {
@@ -72,6 +73,15 @@ function scene(el: GnGraphCanvas) {
 }
 function canvas(el: GnGraphCanvas) {
   return map(el).shadowRoot!.querySelector('canvas')!;
+}
+function hits(el: GnGraphCanvas) {
+  return (map(el) as unknown as { hits: Hit[] }).hits;
+}
+function pointAt(el: GnGraphCanvas, hit: Hit, type = 'click') {
+  const rect = canvas(el).getBoundingClientRect();
+  canvas(el).dispatchEvent(
+    new PointerEvent(type, { clientX: rect.left + hit.x, clientY: rect.top + hit.y }),
+  );
 }
 function button(el: GnGraphCanvas, text: string) {
   const found = [...map(el).shadowRoot!.querySelectorAll('button')].find(
@@ -290,6 +300,8 @@ describe('Shared history host', () => {
     await waitUntil(() => el.getLoadedCommits().length === 22);
     await nextFrame();
     expect(requests.map((r) => r.length)).to.deep.equal([8, 14]);
+    button(el, 'Folders').click();
+    await nextFrame();
     expect(scene(el).groups.get('src/')).to.deep.equal([oid(20)]);
     await command(el, 'classic');
     const classic = el as unknown as { renderer: { highlightedOids: Set<string> } };
@@ -525,6 +537,8 @@ describe('Shared history host', () => {
     await nextFrame();
     expect(el.searchFilter).to.be.null;
     expect(map(el).visit.highlight).to.equal('src/a.txt');
+    button(el, 'Folders').click();
+    await nextFrame();
     const region = root.querySelectorAll('select')[1];
     region.value = ':src/';
     region.dispatchEvent(new Event('change'));
@@ -550,6 +564,253 @@ describe('Shared history host', () => {
     expect(el.historyMode).to.equal('metro');
     expect(map(el).shadowRoot!.textContent).to.include('First integration');
     expect(map(el).shadowRoot!.textContent).not.to.include('Patch unavailable');
+  });
+
+  it('opens inferred features across folders, pages their commits and highlights the evidence', async () => {
+    commits = Array.from({ length: 80 }, (_, i) => ({
+      ...commit(80 - i),
+      summary:
+        i < 60
+          ? `feat: request grid pagination and selection for compact windows ${i}`
+          : `fix: billing export ${i}`,
+    }));
+    insights = async (ids) =>
+      ids.map((id, i) => ({
+        oid: id,
+        paths: [
+          i >= 60 ? 'src/BillingExport.ts' : i % 2 ? 'src/RequestGrid.ts' : 'docs/RequestGrid.md',
+        ],
+      }));
+    const el = await graph();
+    await command(el, 'atlas');
+    await nextFrame();
+    const root = map(el).shadowRoot!;
+    const view = map(el).visit.maps.atlas;
+    button(el, 'Features').click();
+    expect(scene(el).groups.get('Request Grid')).to.have.length(60);
+    expect(scene(el).groups.get('Billing Export')).to.have.length(20);
+    const sample = hits(el).find((h) => h.station?.line === 'Request Grid')!;
+    pointAt(el, sample, 'pointermove');
+    const hint = root.querySelector<HTMLElement>('.hint')!;
+    expect(hint.textContent).to.include('compact windows');
+    expect(hint.getBoundingClientRect().right).to.be.at.most(
+      canvas(el).getBoundingClientRect().right,
+    );
+    canvas(el).dispatchEvent(new PointerEvent('pointerleave'));
+    expect(hint.hidden).to.be.true;
+    pointAt(el, sample);
+    await nextFrame();
+    expect(state(el).selectedNode!.oid).to.equal(sample.station!.oid);
+    expect(root.querySelector('details')!.textContent).to.include('Request Grid');
+    const card = hits(el).find((h) => h.district === 'Request Grid')!;
+    pointAt(el, { ...card, y: card.y - card.h + 15 });
+    await nextFrame();
+    await nextFrame();
+    expect(view.group).to.equal('Request Grid');
+    const list = () => root.querySelectorAll<HTMLButtonElement>('.members main button');
+    expect(list()).to.have.length(50);
+    const path = hits(el).find((h) => h.path)!;
+    pointAt(el, path, 'pointermove');
+    expect(hint.textContent).to.equal(path.path);
+    pointAt(el, path);
+    await nextFrame();
+    expect(map(el).visit.highlight).to.equal(path.path);
+    root.querySelector<HTMLButtonElement>('.members footer button:last-child')!.click();
+    await nextFrame();
+    expect(list()).to.have.length(10);
+    const member = list()[0];
+    const id = member.title;
+    member.click();
+    await nextFrame();
+    expect(state(el).selectedNode!.oid).to.equal(id);
+    root.querySelector<HTMLButtonElement>('.members footer button')!.click();
+    await nextFrame();
+    root.querySelector<HTMLButtonElement>('.members header button')!.click();
+    await nextFrame();
+    const zoom = view.camera!.zoom;
+    expect(hits(el).some((h) => h.station?.oid === id)).to.be.true;
+    canvas(el).click();
+    expect(view.camera!.zoom).to.equal(zoom);
+    button(el, 'All').focus();
+    button(el, 'All').click();
+    await nextFrame();
+    expect(root.querySelector('.members')).to.be.null;
+    expect(root.activeElement).to.equal(canvas(el));
+    const select = root.querySelectorAll('select')[1];
+    select.value = ':Billing Export';
+    select.dispatchEvent(new Event('change'));
+    await nextFrame();
+    root.querySelector<HTMLButtonElement>('.members header button')!.click();
+    await nextFrame();
+    expect(hits(el).some((h) => h.station?.line === 'Billing Export')).to.be.true;
+    button(el, 'Folders').click();
+    await nextFrame();
+    expect(scene(el).groups.get('docs/')).to.have.length(30);
+    await command(el, 'back');
+    expect(scene(el).groups.get('Request Grid')).to.have.length(60);
+  });
+
+  it('pages a large line legend without dropping an isolated line or its member controls', async () => {
+    commits = Array.from({ length: 225 }, (_, i) => commit(225 - i));
+    const el = await graph();
+    await command(el, 'river');
+    const root = map(el).shadowRoot!;
+    const legend = root.querySelectorAll('select')[1];
+    expect(legend.options.length).to.equal(101);
+    legend.selectedIndex = 1;
+    const line = legend.value;
+    legend.dispatchEvent(new Event('change'));
+    await nextFrame();
+    root.querySelectorAll<HTMLButtonElement>('.bar [aria-label=Forward]')[1].click();
+    await nextFrame();
+    expect(legend.options.length).to.equal(102);
+    expect(legend.value).to.equal(line);
+    root.querySelectorAll<HTMLButtonElement>('.bar [aria-label=Back]')[1].click();
+    await nextFrame();
+    expect(legend.value).to.equal(line);
+    button(el, 'All').click();
+    await nextFrame();
+    expect(root.querySelector('.members')).to.be.null;
+  });
+
+  it('ignores obsolete region choices and focuses the first member with no selection', async () => {
+    const el = await graph();
+    await command(el, 'atlas');
+    button(el, 'Folders').click();
+    await nextFrame();
+    const root = map(el).shadowRoot!;
+    const legend = root.querySelectorAll('select')[1];
+    for (const value of [':src/', ':tests/']) {
+      legend.value = value;
+      legend.dispatchEvent(new Event('change'));
+    }
+    await nextFrame();
+    const view = map(el).visit.maps.atlas;
+    expect(view.group).to.equal('tests/');
+    root.querySelector<HTMLButtonElement>('.members header button')!.click();
+    await nextFrame();
+    const first = scene(el).groups.get('tests/')![0];
+    const hit = hits(el).find((h) => h.station?.oid === first)!;
+    expect(hit.x).to.be.closeTo(canvas(el).clientWidth / 2, 1);
+    expect(state(el).selectedNode).to.be.null;
+    view.group = 'removed/';
+    map(el).requestUpdate();
+    await nextFrame();
+    expect(root.querySelector('.members')).to.be.null;
+  });
+
+  it('retains only one large map layout while switching views', async () => {
+    commits = Array.from({ length: 10001 }, (_, i) => commit(i + 1, i + 2));
+    pageSize = commits.length;
+    const el = await graph();
+    for (const mode of ['metro', 'river']) {
+      await command(el, mode);
+      await waitUntil(() => scene(el)?.byOid.size === commits.length, 'large worker layout', {
+        timeout: 5000,
+      });
+      const { data } = map(el) as unknown as { data: { scenes: Map<string, unknown> } };
+      expect([...data.scenes.keys()]).to.deep.equal([mode]);
+    }
+  });
+
+  it('shows full refs and folded counts with a tooltip inside the lower canvas edge', async () => {
+    const el = await graph();
+    await command(el, 'river');
+    const surface = canvas(el);
+    const tip = hits(el).find((h) => h.station?.oid === oid(22))!;
+    surface.dispatchEvent(new WheelEvent('wheel', { deltaY: tip.y - surface.clientHeight + 16 }));
+    await nextFrame();
+    const hint = map(el).shadowRoot!.querySelector<HTMLElement>('.hint')!;
+    pointAt(
+      el,
+      hits(el).find((h) => h.station?.oid === oid(22))!,
+      'pointermove',
+    );
+    expect(hint.textContent).to.include('trunk');
+    expect(hint.getBoundingClientRect().bottom).to.be.at.most(
+      surface.getBoundingClientRect().bottom,
+    );
+    button(el, 'Fit').click();
+    await nextFrame();
+    pointAt(
+      el,
+      hits(el).find((h) => h.station?.members)!,
+      'pointermove',
+    );
+    expect(hint.textContent).to.include('Commits');
+  });
+
+  it('preserves an off-centre pointer across folding even when the selection is off screen', async () => {
+    commits = Array.from({ length: 400 }, (_, i) => commit(400 - i, 399 - i));
+    const el = await graph();
+    el.selectCommit(oid(399));
+    await command(el, 'river');
+    const view = map(el).visit.maps.river;
+    const surface = canvas(el);
+    const point = scene(el).byOid.get(oid(270))!;
+    const x = () => view.camera!.x + view.camera!.zoom * scene(el).byOid.get(point.oid)!.x;
+    surface.dispatchEvent(new WheelEvent('wheel', { deltaX: x() - 230 }));
+    await nextFrame();
+    for (const deltaY of [120, -120]) {
+      surface.dispatchEvent(
+        new WheelEvent('wheel', {
+          ctrlKey: true,
+          deltaY,
+          clientX: surface.getBoundingClientRect().left + 230,
+        }),
+      );
+      await nextFrame();
+      expect(x()).to.be.closeTo(230, 1);
+    }
+    expect(view.scale).to.equal('work');
+    expect(state(el).selectedNode!.oid).to.equal(oid(399));
+  });
+
+  it('keeps fitted ranges bounded and zooms to the clicked range, not a neighbouring station', async () => {
+    commits = Array.from({ length: 700 }, (_, i) => commit(i + 1, i + 2));
+    const el = await graph();
+    await command(el, 'metro');
+    button(el, 'Fit').click();
+    await nextFrame();
+    expect(hits(el).length).to.be.within(2, 16);
+    const range = hits(el).find((h) => h.cluster)!;
+    pointAt(el, range, 'pointermove');
+    expect(map(el).shadowRoot!.querySelector('.hint')!.textContent).to.equal('Zoom in');
+    pointAt(el, range);
+    await nextFrame();
+    expect(hits(el).some((h) => h.station === range.cluster)).to.be.true;
+    const c = map(el).visit.maps.metro.camera!;
+    c.zoom = 0.08;
+    c.x = 850;
+    canvas(el).dispatchEvent(new WheelEvent('wheel', { deltaY: 1 }));
+    await nextFrame();
+    pick(el, 1);
+    await nextFrame();
+    expect(state(el).selectedNode!.oid).to.equal(oid(1));
+  });
+
+  it('does not write old worker positions into restored visits', async () => {
+    commits = [...nestedHistory(), ...Array.from({ length: 1000 }, (_, i) => commit(100 + i))];
+    const el = await graph();
+    el.selectCommit(oid(20));
+    await command(el, 'metro');
+    const ready = () =>
+      waitUntil(() => !!scene(el) && !map(el).shadowRoot!.querySelector('[role=status]'));
+    await ready();
+    const camera = () => ({ ...map(el).visit.maps.metro.camera });
+    const before = camera();
+    const target = map(el).shadowRoot!.querySelector('select')!;
+    target.value = remote.name;
+    target.dispatchEvent(new Event('change'));
+    await nextFrame();
+    await ready();
+    for (let i = 0; i < 2; i++) {
+      await command(el, 'back');
+      await ready();
+      expect(camera()).to.deep.equal(before);
+      await command(el, 'forward');
+      await ready();
+    }
   });
 
   it('handles large pages in a worker and discards obsolete layouts', async () => {
@@ -586,13 +847,16 @@ describe('Shared history host', () => {
     el.selectCommit(oid(22));
     const WorkerClass = window.Worker;
     const pending: Worker[] = [];
+    const stopped = new Set<Worker>();
     try {
       window.Worker = class {
         constructor() {
           pending.push(this as unknown as Worker);
         }
         postMessage() {}
-        terminate() {}
+        terminate() {
+          stopped.add(this as unknown as Worker);
+        }
       } as unknown as typeof Worker;
       await command(el, 'river');
       const surface = canvas(el);
@@ -609,6 +873,13 @@ describe('Shared history host', () => {
       button(el, 'Retry').click();
       await nextFrame();
       button(el, 'Cancel').click();
+      await nextFrame();
+      await command(el, 'metro');
+      const layout = pending.at(-1)!;
+      expect(stopped.has(layout)).to.be.false;
+      await command(el, 'river');
+      expect(stopped.has(layout)).to.be.true;
+      pending.at(-1)!.onerror!(new ErrorEvent('error'));
       await nextFrame();
       window.Worker = class {
         constructor() {
@@ -811,6 +1082,8 @@ describe('Shared history host', () => {
     button(el, 'Resume').click();
     await nextFrame();
     expect(map(el).shadowRoot!.textContent).to.include('Partial path list');
+    button(el, 'Folders').click();
+    await nextFrame();
     const surface = canvas(el);
     const camera = map(el).visit.maps.atlas.camera!;
     const rect = surface.getBoundingClientRect();
@@ -865,6 +1138,8 @@ describe('Shared history host', () => {
       return load(ids, patch);
     };
     await command(el, 'atlas');
+    button(el, 'Folders').click();
+    await nextFrame();
     expect(scene(el).groups.get('')).to.have.length(23);
     expect(map(el).shadowRoot!.textContent).to.include('History incomplete');
     resume();

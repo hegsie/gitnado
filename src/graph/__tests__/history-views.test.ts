@@ -2,6 +2,7 @@ import { expect } from '@open-wc/testing';
 import { HistoryIndex } from '../history-index.ts';
 import { getThemeFromCSS } from '../canvas-renderer.ts';
 import { paintScene } from '../history-paint.ts';
+import { inferFeatures } from '../history-features.ts';
 import {
   buildScene,
   metroTrack,
@@ -27,6 +28,204 @@ function input(): SceneInput {
 }
 
 describe('History geometry', () => {
+  it('distinguishes shallow and missing parents from roots even at compressed stop spacing', () => {
+    const commits = [commit(3, 99), { ...commit(2), shallowParentIds: [oid(98)] }, commit(1)];
+    const history = new HistoryIndex();
+    history.replace(commits, {});
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    const markers: number[] = [];
+    ctx.fillText = (text, x) => {
+      if (text === '…') markers.push(x);
+    };
+    for (const mode of ['river', 'metro'] as const) {
+      const scene = buildScene({
+        ...input(),
+        mode,
+        commits: commits.map((c) => ({ ...c, author: 'A' })),
+      });
+      markers.length = 0;
+      paintScene(ctx, 300, 300, {
+        mode,
+        history,
+        scene,
+        camera: { x: 200, y: 80, zoom: 0.3 },
+        theme: getThemeFromCSS(),
+        selected: new Set(),
+        highlights: new Set(),
+        route: new Map(),
+        overlay: false,
+        unclassified: '',
+        font: 12,
+      });
+      expect(markers).to.have.members([3, 2].map((i) => 200 + scene.byOid.get(oid(i))!.x * 0.3));
+    }
+  });
+
+  it('finds work across folders without treating a shared project root as a feature', () => {
+    const rows = [
+      ['feat(request-grid): filter records', 'src/Example/RequestGrid.ts', 'src/actions.ts'],
+      ['fix: request grid pagination', 'docs/RequestGrid.md', 'src/actions.ts'],
+      ['fix pagination', 'src/actions.ts'],
+      ['feat: add SSO support', 'src/Example/SSO.ts'],
+      ['Merge pull request #32 from owner/feature/SSO', 'src/Example/SSO.ts'],
+      ['SSO for request grid', 'src/Example/SSO.ts'],
+      ['refactor', 'src/Example/SSO.ts', 'src/RequestGrid.ts'],
+      ['Example', 'src/Example/Index.ts'],
+      ['Example', 'src/Example/Routes.ts'],
+      ['fix Azure DevOps', 'src/Example/Build.ts'],
+      ['Azure DevOps', 'docs/setup.md'],
+      ['cleanup', 'src/Example/SSO.ts'],
+    ].map(([subject, ...paths], i) => ({ oid: oid(i), subject, paths }));
+    const matches = inferFeatures(rows);
+    expect(matches.get(oid(0))?.name).to.equal('Request Grid');
+    expect(matches.get(oid(1))?.name).to.equal('Request Grid');
+    expect(matches.get(oid(2))).to.include({
+      name: 'Request Grid',
+      evidence: 'src/actions.ts',
+      direct: false,
+    });
+    expect(matches.get(oid(4))?.name).to.equal('SSO');
+    expect(matches.get(oid(5))?.related).to.deep.equal(['SSO']);
+    expect(matches.has(oid(6))).to.equal(false);
+    expect(matches.has(oid(7))).to.equal(false);
+    expect(matches.get(oid(9))?.name).to.equal('Azure DevOps');
+    expect(matches.get(oid(11))).to.include({ name: 'SSO', direct: false });
+    expect(inferFeatures([...rows].reverse())).to.deep.equal(matches);
+  });
+
+  it('keeps separate features with the same noun even when their changes share files', () => {
+    const matches = inferFeatures(
+      ['Database access', 'Database tags', 'Database access', 'Database tags'].map((topic, i) => ({
+        oid: oid(i),
+        subject: `feat: ${topic}`,
+        paths: ['src/Database.ts'],
+      })),
+    );
+    expect(matches.get(oid(0))!.name).to.equal('Database Access');
+    expect(matches.get(oid(1))!.name).to.equal('Database Tags');
+  });
+
+  it('keeps the strongest distinct topics and never propagates across broad or conflicting edits', () => {
+    const names = [
+      'account',
+      'editor',
+      'reports',
+      'exports',
+      'history',
+      'search',
+      'alerts',
+      'calendar',
+      'bookings',
+      'imports',
+      'billing',
+      'catalog',
+      'printing',
+    ];
+    const rows = names.flatMap((name, i) =>
+      [0, 1].map((n) => ({
+        oid: oid(2 * i + n),
+        subject: `feat(${name}): ${name} picker${name}`,
+        paths: [`src/${name}.ts`, 'src/navigation.ts', n ? 'src/single.ts' : 'src/more.ts'],
+      })),
+    );
+    rows.push(
+      { oid: 'shared', subject: 'cleanup', paths: ['src/navigation.ts'] },
+      { oid: 'bulk', subject: 'format', paths: names.map((n) => `src/${n}.ts`) },
+    );
+    const matches = inferFeatures(rows);
+    expect(new Set([...matches.values()].map((m) => m.name))).to.have.length(11);
+    expect(matches.has('shared')).to.be.false;
+    expect(matches.has('bulk')).to.be.false;
+  });
+
+  it('keeps reused River lanes separate and culls inside a dense Atlas region', () => {
+    const data = input();
+    data.target = oid(6);
+    data.commits = [
+      commit(6, 3),
+      commit(5, 4, 2),
+      commit(4, 3),
+      commit(3, 1),
+      commit(2, 1),
+      commit(1),
+    ].map((c, i) => ({ ...c, author: 'A', timestamp: 6 - i }));
+    const scene = buildScene(data);
+    const edge = scene.edges.find((e) => e.child === oid(5) && e.parent === oid(2))!;
+    expect(Math.abs(scene.tracks.get(edge)! - scene.byOid.get(oid(4))!.y)).to.be.at.least(50);
+    const atlas = buildScene({
+      ...data,
+      mode: 'atlas',
+      commits: Array.from({ length: 10000 }, (_, i) => ({ ...commit(i), author: 'A' })),
+    });
+    const center = sceneWindow(atlas, -12, -12, 24, 24);
+    expect(center.size).to.be.within(1, 800);
+    for (const [i, point] of atlas.points.entries()) {
+      if (Math.abs(point.x) <= 12 && Math.abs(point.y) <= 12) expect(center.has(i)).to.be.true;
+    }
+  });
+
+  it('keeps tiny cards, mixed Atlas detail levels and distant folded ranges selectable', () => {
+    const commits = Array.from({ length: 501 }, (_, i) => commit(501 - i, 500 - i));
+    commits[0].summary = '';
+    commits[1].parentIds.push(oid(1));
+    commits[3].message = commits[2].message;
+    const history = new HistoryIndex();
+    history.replace(commits, {
+      [commits[0].oid]: [
+        {
+          name: 'refs/heads/main',
+          shorthand: 'feature/very-long-branch-with-distinctive-suffix',
+          refType: 'localBranch',
+          isHead: true,
+        },
+      ],
+    });
+    const data = {
+      ...input(),
+      commits: commits.map((c) => ({ ...c, author: 'A' })),
+      regions: new Map([
+        [commits[0].oid, 'a/'],
+        [commits[1].oid, 'b/'],
+      ]),
+    };
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    const drawing = {
+      history,
+      theme: getThemeFromCSS(),
+      selected: new Set<string>(),
+      highlights: new Set<string>(),
+      route: new Map<string, string>(),
+      unclassified: 'Unclassified',
+      font: 12,
+    };
+    const atlas = buildScene({ ...data, mode: 'atlas' });
+    const cards = (zoom: number, overlay = false) =>
+      paintScene(ctx, 1300, 400, {
+        ...drawing,
+        overlay,
+        mode: 'atlas',
+        scene: atlas,
+        camera: { x: 200, y: 200, zoom },
+      });
+    expect(cards(0.01).filter((h) => h.district !== undefined)).to.have.length(3);
+    expect(cards(1).some((h) => h.station?.oid === commits[1].oid)).to.be.true;
+    expect(cards(1, true).filter((h) => h.district !== undefined)).to.have.length(1);
+    const river = buildScene({ ...data, scale: 'work', target: commits[0].oid });
+    const ranges = (zoom: number, y: number, width: number) =>
+      paintScene(ctx, width, 100, {
+        ...drawing,
+        overlay: false,
+        mode: 'river',
+        scene: river,
+        camera: { x: width / 2, y, zoom },
+        target: commits[0].oid,
+      });
+    expect(ranges(0.03, -200, 200)).to.be.empty;
+    expect(ranges(0.03, 50, 200)[0].cluster).to.exist;
+    expect(ranges(1, 50, 62).some((h) => h.station && h.y < 50)).to.be.true;
+    expect(ranges(1, 50, 28).filter((h) => h.station && h.x === 14)).to.have.length(1);
+  });
+
   it('separates interleaved Atlas edges without connecting the middle two stations', () => {
     const commits = [
       commit(7, 5),
@@ -143,7 +342,13 @@ describe('History geometry', () => {
     expect(full.points.length).to.equal(22);
     for (const { parent, child } of full.edges)
       expect(full.byOid.get(parent)!.x).to.be.lessThan(full.byOid.get(child)!.x);
-    expect(full.byOid.get(oid(21))).to.deep.equal(overview.byOid.get(oid(21)));
+    const junction = overview.byOid.get(oid(21))!;
+    expect(full.byOid.get(oid(21))).to.include({
+      line: junction.line,
+      y: junction.y,
+      interchange: true,
+    });
+    expect(overview.right - overview.left).to.be.lessThan(full.right - full.left);
     expect(buildScene({ ...data, scale: 'commits' }).edges).to.deep.equal(expected);
     expect(buildScene({ ...data, mode: 'metro' }).edges).to.deep.equal(expected);
     data.anchors.add(oid(9));

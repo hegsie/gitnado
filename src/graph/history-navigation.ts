@@ -19,6 +19,7 @@ export interface MapState {
   scale: RiverScale;
   expanded: string[];
   group?: string;
+  folders?: boolean;
   overlay: boolean;
   trace: boolean;
   allStops: boolean;
@@ -71,6 +72,7 @@ export class HistoryNavigation {
   // into visits or persisted with the mode preference.
   readonly evidence = new Map<string, HistoryInsight>();
   readonly regionOrder: string[] = [];
+  readonly featureOrder: string[] = [];
   readonly lineAnchors = new Set<string>();
   readonly past: Visit[] = [];
   readonly future: Visit[] = [];

@@ -13,6 +13,7 @@ import {
 } from '../../graph/history-navigation.ts';
 import {
   buildScene,
+  noisyPath,
   pathRegions,
   type HistoryScene,
   type SceneInput,
@@ -29,12 +30,13 @@ export interface HistoryPick {
 
 interface SceneCache {
   nodes: LayoutNode[];
+  ids: string[];
   scenes: Map<MapMode, { key: string; scene: HistoryScene }>;
   inspected: Set<string>;
   regions: Map<string, string>;
 }
 
-// Retain at most one layout per mode for the current visible revision of each live host.
+// Retain only the active layout for very large histories.
 const cache = new WeakMap<HistoryIndex, SceneCache>();
 
 @customElement('gn-history-map')
@@ -48,7 +50,7 @@ export class GnHistoryMap extends LitElement {
       min-width: 0;
       color: var(--color-text-primary);
       background: var(--color-bg-primary);
-      font-size: var(--font-size-xs, 12px);
+      font-size: var(--font-size-sm, 12.5px);
     }
     * {
       box-sizing: border-box;
@@ -83,6 +85,73 @@ export class GnHistoryMap extends LitElement {
       position: relative;
       flex: 1;
       min-height: 0;
+      overflow: hidden;
+    }
+    .map-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+    }
+    .members {
+      display: flex;
+      flex-direction: column;
+      width: min(38%, 330px);
+      background: var(--color-bg-secondary);
+      border-left: 1px solid var(--color-border);
+    }
+    .members header,
+    .members footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px;
+    }
+    .members strong {
+      overflow-wrap: anywhere;
+    }
+    .members main {
+      flex: 1;
+      overflow: auto;
+    }
+    .members main button {
+      display: grid;
+      width: 100%;
+      border: 0;
+      border-top: 1px solid var(--color-border);
+      border-radius: 0;
+      padding: 9px 12px;
+      gap: 4px;
+      text-align: left;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .members main button:hover {
+      background: var(--color-bg-hover);
+    }
+    .members small {
+      color: var(--color-text-secondary);
+      font-size: var(--font-size-xs);
+    }
+    .members .ref {
+      font-weight: 600;
+      color: var(--color-primary);
+    }
+    .hint {
+      position: absolute;
+      pointer-events: none;
+      padding: 9px 12px;
+      border: 1px solid var(--color-border-strong);
+      border-radius: var(--radius-md, 6px);
+      max-width: min(360px, 90%);
+      max-height: 80%;
+      overflow: hidden;
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+      background: var(--color-bg-secondary);
+      box-shadow: var(--shadow-lg);
+      line-height: 1.5;
+      z-index: 1;
     }
     canvas {
       position: absolute;
@@ -123,7 +192,16 @@ export class GnHistoryMap extends LitElement {
       opacity: 0.6;
     }
     select {
-      max-width: min(100%, 18em);
+      max-width: min(100%, 12em);
+    }
+    .bar label {
+      flex: 1 1 125px;
+    }
+    .bar select {
+      flex: 1;
+      min-width: 0;
+      max-width: 18em;
+      height: 26px;
     }
     label {
       display: flex;
@@ -192,6 +270,7 @@ export class GnHistoryMap extends LitElement {
   @property({ type: Boolean }) loading = false;
   @property({ type: Boolean }) shallow = false;
   @query('canvas') private canvas!: HTMLCanvasElement;
+  @query('.hint') private hint!: HTMLElement;
   @state() private scene?: HistoryScene;
   @state() private busy = false;
   @state() private failed = false;
@@ -204,16 +283,24 @@ export class GnHistoryMap extends LitElement {
   private frame = 0;
   private worker?: Worker;
   private batch = 0;
-  private resize = new ResizeObserver(() => this.draw());
+  private resize = new ResizeObserver(() => {
+    if (this.view.camera?.autoFit && this.scene) this.fit(true);
+    else this.draw();
+  });
   private colors = new MutationObserver(() => this.draw());
   private hits: Hit[] = [];
   private refs = new Map<string, string>();
   private route?: Route;
   @state() private routePage = 0;
+  @state() private memberPage = 0;
+  @state() private linePage = 0;
+  private lineIds: string[] = [];
+  private rankedPaths?: { members: string[]; paths: [string, number][] };
   private isPatchRequest = false;
   private highlights = new Set<string>();
   private routeEdges = new Map<string, string>();
   private drag?: { x: number; y: number; moved: boolean };
+  private zoomOid?: string;
   private get view() {
     return this.visit.maps[this.mode];
   }
@@ -222,6 +309,9 @@ export class GnHistoryMap extends LitElement {
   }
   private get camera() {
     return this.view.camera!;
+  }
+  private get features() {
+    return this.mode === 'atlas' && !this.view.folders;
   }
 
   disconnectedCallback(): void {
@@ -244,6 +334,7 @@ export class GnHistoryMap extends LitElement {
 
   protected willUpdate(changed: PropertyValues<this>): void {
     if (changed.has('nodes') || changed.has('revision') || changed.has('visit')) {
+      this.zoomOid = undefined;
       const prior = cache.get(this.history);
       if (prior?.nodes === this.nodes) this.data = prior;
       else {
@@ -254,6 +345,7 @@ export class GnHistoryMap extends LitElement {
         this.canvas?.getContext('2d')?.clearRect(0, 0, this.canvas.width, this.canvas.height);
         this.data = {
           nodes: this.nodes,
+          ids: this.nodes.map((n) => n.oid),
           scenes: new Map(),
           inspected: new Set(),
           regions: new Map(),
@@ -277,6 +369,7 @@ export class GnHistoryMap extends LitElement {
         }
       }
       this.layout();
+      this.memberPage = 0;
       if (this.mode === 'atlas' && this.data.inspected.size < this.nodes.length)
         void this.readEvidence(false);
     }
@@ -292,7 +385,11 @@ export class GnHistoryMap extends LitElement {
   }
 
   protected updated(changed: PropertyValues<this>): void {
-    if (this.scene && (changed.has('primary') || changed.has('visit') || !this.view.camera))
+    if (
+      !this.busy &&
+      this.scene &&
+      (changed.has('primary') || changed.has('visit') || !this.view.camera)
+    )
       this.position();
     this.draw();
   }
@@ -307,10 +404,13 @@ export class GnHistoryMap extends LitElement {
 
   private adoptScene(scene: HistoryScene): void {
     this.scene = scene;
+    this.lineIds = [...scene.groups.keys()];
     const { group, anchor, camera } = this.view;
     if (group !== undefined && !scene.groups.has(group)) {
       this.view.group = scene.byOid.get(group)?.line;
     }
+    this.linePage = Math.max(0, Math.floor(this.lineIds.indexOf(this.view.group ?? '') / 100));
+    this.memberPage = 0;
     if (camera && anchor) {
       const point = scene.byOid.get(anchor.oid);
       if (point) {
@@ -322,7 +422,7 @@ export class GnHistoryMap extends LitElement {
     }
   }
 
-  private layout(reveal?: string): void {
+  private layout(reveal?: string, pointer?: Station): void {
     this.worker?.terminate();
     this.worker = undefined;
     this.failed = this.busy = false;
@@ -330,6 +430,7 @@ export class GnHistoryMap extends LitElement {
       this.target,
       this.view.scale,
       this.view.expanded,
+      this.features,
       this.mode === 'atlas' && this.data.inspected.size,
     ]);
     const saved = this.data.scenes.get(this.mode);
@@ -341,36 +442,57 @@ export class GnHistoryMap extends LitElement {
     }
     const anchors = new Set([...Object.keys(this.history.refsByCommit), ...this.searchHits]);
     if (this.target) anchors.add(this.target);
+    const regionOrder = this.features ? this.navigation.featureOrder : this.navigation.regionOrder;
     const input: SceneInput = {
       mode: this.mode,
-      commits: this.nodes.map((n) => n.commit),
+      commits: this.nodes.map(({ commit }) => ({
+        oid: commit.oid,
+        parentIds: commit.parentIds,
+        shallowParentIds: commit.shallowParentIds,
+        timestamp: commit.timestamp,
+        message: this.mode === 'atlas' ? this.history.byOid.get(commit.oid)!.summary : '',
+        author: '',
+      })),
+      lanes:
+        this.mode !== 'atlas' && this.target === this.history.headOid
+          ? this.nodes.map(({ lane, colorIndex, childLanes }) => ({ lane, colorIndex, childLanes }))
+          : undefined,
       target: this.target,
       anchors,
       lineAnchors: this.navigation.lineAnchors,
       scale: this.view.scale,
       expanded: this.view.expanded,
-      regions: this.mode === 'atlas' ? this.data.regions : new Map(),
-      regionOrder: this.navigation.regionOrder,
+      regions: this.view.folders ? this.data.regions : new Map(),
+      regionOrder,
+      features: this.features
+        ? this.data.ids.map((oid) => ({
+            oid,
+            subject: [
+              this.history.byOid.get(oid)!.summary,
+              ...(this.history.refsByCommit[oid] ?? []).map((r) => r.shorthand),
+            ].join(' · '),
+            paths: (this.navigation.evidence.get(oid)?.paths ?? [])
+              .filter((path) => !noisyPath(path))
+              .slice(0, 12),
+          }))
+        : undefined,
     };
     const ready = (scene: HistoryScene) => {
-      const previous = this.scene?.byOid.get(this.primary ?? '');
+      if (pointer) this.view.anchor = { oid: pointer.oid, x: pointer.x, y: pointer.y };
       this.adoptScene(scene);
+      if (this.nodes.length > 10000) this.data.scenes.clear();
       this.data.scenes.set(this.mode, { key, scene });
       if (this.mode === 'atlas') {
-        this.navigation.regionOrder.length = 0;
-        for (const { name } of scene.districts) if (name) this.navigation.regionOrder.push(name);
+        regionOrder.length = 0;
+        for (const { name } of scene.districts) if (name) regionOrder.push(name);
       } else {
         this.navigation.lineAnchors.clear();
         for (const id of scene.groups.keys()) this.navigation.lineAnchors.add(id);
       }
       this.busy = false;
       if (this.canvas) {
-        const current = scene.byOid.get(this.primary ?? '');
         this.position();
         if (reveal) this.reveal(reveal);
-        else if (current && previous && (current.x !== previous.x || current.y !== previous.y)) {
-          this.reveal(this.primary!);
-        }
       }
     };
     try {
@@ -437,7 +559,8 @@ export class GnHistoryMap extends LitElement {
       }
       if (!patch) {
         for (const id of batch) this.data.inspected.add(id);
-        if (!this.busy && start % 1000 === 0 && start + batch.length < ids.length) this.layout();
+        const done = start + batch.length;
+        if (!this.busy && done < ids.length && Number.isInteger(Math.log10(done))) this.layout();
         this.requestUpdate();
       }
     }
@@ -488,21 +611,24 @@ export class GnHistoryMap extends LitElement {
   }
 
   private fit(initial = false): void {
+    this.zoomOid = undefined;
     const scene = this.scene!;
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
-    const pad = this.mode === 'atlas' ? 360 : 124;
+    const atlas = this.mode === 'atlas';
+    const regions = scene.districts;
+    const left = atlas ? -170 : scene.left;
+    const right = atlas ? Math.max(0, Math.min(3, regions.length - 1)) * 370 + 170 : scene.right;
+    const top = atlas ? -125 : scene.top;
+    const bottom = atlas ? (regions.at(-1)?.y ?? 0) + 125 : scene.bottom;
+    const pad = atlas ? 24 : 124;
     const zoom = Math.max(
-      initial ? 0.36 : 0.000001,
-      Math.min(
-        1.35,
-        width / (scene.right - scene.left + pad),
-        height / (scene.bottom - scene.top + pad),
-      ),
+      initial ? (atlas ? 0.48 : 0.6) : 0.000001,
+      Math.min(1.35, width / (right - left + pad), height / (bottom - top + pad)),
     );
     this.view.camera = {
-      x: (width - zoom * (scene.left + scene.right)) / 2,
-      y: (height - zoom * (scene.top + scene.bottom)) / 2,
+      x: (width - zoom * (left + right)) / 2,
+      y: (height - zoom * (top + bottom)) / 2,
       zoom,
       focus: initial ? undefined : this.primary || this.history.headOid,
       autoFit: initial && this.mode === 'atlas',
@@ -541,24 +667,36 @@ export class GnHistoryMap extends LitElement {
       const level =
         zoom > 1.4
           ? 'commits'
-          : zoom < 0.42
+          : zoom < 0.54
             ? 'overview'
             : zoom > 0.54 && zoom < 1.24
               ? 'work'
               : old;
-      if (level !== old) this.scale(level);
+      if (level !== old) {
+        const index = Math.round((camera.x - px) / (112 * zoom));
+        const anchor =
+          this.scene?.points[Math.max(0, Math.min(index, this.scene.points.length - 1))];
+        if (anchor && x !== undefined) {
+          // The same fold may cover many work-scale groups. Preserve the original
+          // member on the return trip, not just the folded station's first OID.
+          if (!this.zoomOid || this.scene!.byOid.get(this.zoomOid) !== anchor)
+            this.zoomOid = anchor.oid;
+          this.scale(level, { ...anchor, oid: this.zoomOid });
+        } else this.scale(level);
+      }
     }
     this.draw();
-    this.requestUpdate();
   }
 
-  private scale(level: RiverScale): void {
+  private scale(level: RiverScale, pointer?: Station): void {
     this.view.scale = level;
-    this.layout();
+    this.layout(undefined, pointer);
+    this.requestUpdate();
   }
 
   private pan(dx: number, dy: number): void {
     if (!this.view.camera) return;
+    this.zoomOid = undefined;
     this.signal('gesture');
     this.camera.autoFit = false;
     this.camera.x += dx;
@@ -570,6 +708,7 @@ export class GnHistoryMap extends LitElement {
     if (this.frame || !this.scene || !this.view.camera) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
+      this.hint.hidden = true;
       const canvas = this.canvas;
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
@@ -597,9 +736,11 @@ export class GnHistoryMap extends LitElement {
         target: this.target,
         overlay: this.view.overlay,
         unclassified: msg('Unclassified'),
+        paths: this.regionPaths(),
+        pathLabel: msg('Highlight path'),
         font: parseFloat(getComputedStyle(this).fontSize),
       });
-      if (!this.primary) {
+      if (!this.primary && !this.busy) {
         let distance = Infinity;
         for (const hit of this.hits) {
           if (!hit.station) continue;
@@ -612,6 +753,32 @@ export class GnHistoryMap extends LitElement {
         }
       }
     });
+  }
+
+  private regionPaths(): [string, number][] | undefined {
+    if (this.mode !== 'atlas' || this.view.group === undefined) return;
+    const members = this.scene!.groups.get(this.view.group);
+    if (!members) return;
+    if (this.rankedPaths?.members !== members) {
+      const counts = new Map<string, number>();
+      for (const id of members) {
+        for (const path of new Set(this.navigation.evidence.get(id)?.paths)) {
+          counts.set(path, (counts.get(path) ?? 0) + 1);
+        }
+      }
+      this.rankedPaths = {
+        members,
+        paths: [...counts].sort((a, b) => b[1] - a[1]).slice(0, 50),
+      };
+    }
+    return this.rankedPaths.paths;
+  }
+
+  private highlightPath(path: string): void {
+    this.signal('step');
+    this.visit.highlight = path;
+    this.refreshHighlights();
+    this.requestUpdate();
   }
 
   private pick(oid: string, event: MouseEvent | KeyboardEvent): void {
@@ -627,29 +794,80 @@ export class GnHistoryMap extends LitElement {
   private chooseGroup(id: string | undefined): void {
     this.signal('step');
     this.view.group = id;
+    this.memberPage = 0;
     const area = this.scene!.districts.find((r) => r.name === id);
     if (area) {
-      const width = this.canvas.clientWidth;
-      const height = this.canvas.clientHeight;
-      const zoom = Math.max(0.8, Math.min(width / 350, height / 260));
-      this.view.camera = {
-        x: width / 2 - area.x * zoom,
-        y: height / 2 - area.y * zoom,
-        zoom,
-        focus: this.primary,
-      };
+      this.requestUpdate();
+      void this.updateComplete.then(() => {
+        if (!this.isConnected || this.view.group !== id) return;
+        const width = this.canvas.clientWidth;
+        const height = this.canvas.clientHeight;
+        const zoom = Math.max(0.5, Math.min(width / 360, height / 270));
+        this.view.camera = {
+          x: width / 2 - area.x * zoom,
+          y: height / 2 - area.y * zoom,
+          zoom,
+          focus: this.primary,
+        };
+        this.draw();
+      });
     } else if (id) this.reveal(id);
+    else if (this.mode === 'atlas') this.fit(true);
     this.requestUpdate();
+  }
+
+  private hitAt(event: MouseEvent): Hit | undefined {
+    let closest: Hit | undefined;
+    let distance = Infinity;
+    for (let i = this.hits.length - 1; i >= 0; i--) {
+      const h = this.hits[i];
+      const dx = event.offsetX - h.x;
+      const dy = event.offsetY - h.y;
+      if (Math.abs(dx) > h.w || Math.abs(dy) > h.h) continue;
+      if (h.district !== undefined) return closest ?? h;
+      if (dx * dx + dy * dy < distance) {
+        closest = h;
+        distance = dx * dx + dy * dy;
+      }
+    }
+    return closest;
+  }
+
+  private inspect(event: PointerEvent): void {
+    const hit = this.hitAt(event);
+    const point = hit?.station;
+    const commit = point && this.history.byOid.get(point.oid);
+    this.canvas.style.cursor = hit ? 'pointer' : 'grab';
+    this.hint.hidden = !commit && !hit?.path && !hit?.cluster;
+    if (hit?.path || hit?.cluster) {
+      this.hint.textContent = hit.path ?? msg('Zoom in');
+      this.placeHint(event);
+    }
+    if (!commit) return;
+    const refs = this.history.refsByCommit[commit.oid]?.map((r) => r.shorthand).join(', ');
+    this.hint.textContent = [
+      refs,
+      point?.members && `${msg('Commits')} · ${point.members.length}`,
+      commit.summary,
+      `${commit.shortId} · ${commit.author.name}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    this.placeHint(event);
+  }
+
+  private placeHint(event: PointerEvent): void {
+    this.hint.style.left = `${Math.max(0, Math.min(event.offsetX + 14, this.canvas.clientWidth - this.hint.offsetWidth - 8))}px`;
+    this.hint.style.top = `${Math.max(0, event.offsetY + this.hint.offsetHeight + 20 < this.canvas.clientHeight ? event.offsetY + 14 : event.offsetY - this.hint.offsetHeight - 14)}px`;
   }
 
   private activate(event: MouseEvent): void {
     if (event.type === 'contextmenu') event.preventDefault();
-    if (this.drag?.moved || this.busy) return;
-    const hit = this.hits
-      .slice()
-      .reverse()
-      .find((h) => Math.abs(event.offsetX - h.x) <= h.w && Math.abs(event.offsetY - h.y) <= h.h);
-    if (hit?.station?.members) this.expand(hit.station);
+    if (this.drag?.moved || (this.busy && this.mode !== 'atlas')) return;
+    const hit = this.hitAt(event);
+    if (hit?.cluster) this.zoom(0.6 / this.camera.zoom, hit.x, hit.y);
+    else if (hit?.path) this.highlightPath(hit.path);
+    else if (hit?.station?.members) this.expand(hit.station);
     else if (hit?.station) this.pick(hit.station.oid, event);
     else if (hit?.district !== undefined) this.chooseGroup(hit.district);
   }
@@ -793,6 +1011,7 @@ export class GnHistoryMap extends LitElement {
 
   private renderAtlas() {
     const evidence = this.navigation.evidence.get(this.primary ?? '');
+    const feature = this.scene?.features?.get(this.primary ?? '');
     return html` <button
         aria-pressed=${this.view.overlay}
         @click=${() => {
@@ -812,9 +1031,24 @@ export class GnHistoryMap extends LitElement {
         this.primary
           ? html`<details>
               <summary>
-                ${msg('Why here?')} ${this.data.regions.get(this.primary) || msg('Unclassified')}
+                ${msg('Why here?')}
+                ${this.scene?.byOid.get(this.primary)?.line || msg('Unclassified')}
               </summary>
-              ${msg('Top directory by changed paths against parent one. Lockfiles and generated paths have less weight. Rename following is off.')}
+              ${
+                this.features
+                  ? html`
+                      ${msg('Inferred from recurring subjects, branch names and files changed together. Paths compare against parent one, without following renames.')}
+                      ${
+                        feature
+                          ? html`<div>${feature.evidence}</div>
+                              ${feature.related.filter((name) => this.scene!.groups.has(name)).map((name) => html`<button @click=${() => this.chooseGroup(name)}>${name}</button>`)} `
+                          : nothing
+                      }
+                    `
+                  : msg(
+                      'Top directory by changed paths against parent one. Lockfiles and generated paths have less weight. Rename following is off.',
+                    )
+              }
               ${
                 evidence
                   ? html`${pathRegions(evidence.paths).join(' · ')}
@@ -825,12 +1059,7 @@ export class GnHistoryMap extends LitElement {
                             html`<button
                               title=${path}
                               aria-pressed=${path === this.visit.highlight}
-                              @click=${() => {
-                                this.signal('step');
-                                this.visit.highlight = path;
-                                this.refreshHighlights();
-                                this.requestUpdate();
-                              }}
+                              @click=${() => this.highlightPath(path)}
                             >
                               ${msg('Highlight path')}: ${path}
                             </button>`,
@@ -961,12 +1190,104 @@ export class GnHistoryMap extends LitElement {
       </details>`;
   }
 
+  private renderMembers() {
+    const group = this.view.group;
+    if (group === undefined) return nothing;
+    const members = this.scene?.groups.get(group);
+    if (!members) return nothing;
+    const district = this.scene!.districts.find((area) => area.name === group);
+    const start = this.memberPage * 50;
+    const end = Math.min(start + 50, members.length);
+    const page = (delta: number) => {
+      this.memberPage += delta;
+      this.shadowRoot!.querySelector('.members main')!.scrollTop = 0;
+    };
+    return html`<aside class="members" aria-label=${msg('Commits')}>
+      <header>
+        <strong>${this.groupName(group)} · ${members.length}</strong>
+        ${
+          district
+            ? html`<button
+                aria-label=${msg('Zoom in')}
+                @click=${() => {
+                  const focus = this.scene!.byOid.get(
+                    members.includes(this.primary ?? '') ? this.primary! : members[0],
+                  )!;
+                  const zoom = Math.max(district.detailZoom, 3);
+                  this.signal('step');
+                  this.view.camera = {
+                    zoom,
+                    x: this.canvas.clientWidth / 2 - focus.x * zoom,
+                    y: this.canvas.clientHeight / 2 - focus.y * zoom,
+                    focus: this.primary,
+                  };
+                  this.draw();
+                }}
+              >
+                ＋
+              </button>`
+            : nothing
+        }
+        <button
+          @click=${() => {
+            this.chooseGroup(undefined);
+            this.focusMap();
+          }}
+        >
+          ${msg('All')}
+        </button>
+      </header>
+      <main>
+        ${members.slice(start, end).map((id) => {
+          const commit = this.history.byOid.get(id)!;
+          const refs = this.history.refsByCommit[id];
+          return html`<button
+            title=${id}
+            aria-pressed=${this.selected.includes(id)}
+            @click=${(e: MouseEvent) => this.pick(id, e)}
+          >
+            ${refs?.length ? html`<span class="ref">${refs.map((r) => r.shorthand).join(', ')}</span>` : nothing}
+            <span
+              >${this.highlights.has(id) ? '★ ' : ''}${commit.parentIds.length > 1 ? '◆ ' : ''}${commit.summary}</span
+            >
+            <small>${commit.shortId} · ${commit.author.name}</small>
+          </button>`;
+        })}
+      </main>
+      ${
+        members.length > 50
+          ? html`<footer>
+              <button aria-label=${msg('Back')} ?disabled=${!start} @click=${() => page(-1)}>
+                ←
+              </button>
+              ${start + 1}–${end} / ${members.length}
+              <button
+                aria-label=${msg('Forward')}
+                ?disabled=${end === members.length}
+                @click=${() => page(1)}
+              >
+                →
+              </button>
+            </footer>`
+          : nothing
+      }
+    </aside>`;
+  }
+
+  private groupName(id: string) {
+    if (this.mode === 'atlas') return id || msg('Unclassified');
+    const tip = this.scene!.groups.get(id)![0];
+    return this.history.refsByCommit[tip]?.[0]?.shorthand || `${msg('Path')} ${id.slice(0, 7)}`;
+  }
+
   private renderLegend() {
     if (!this.scene) return nothing;
     const group = this.view.group;
     const stops = group === undefined ? undefined : this.scene.groups.get(group);
     const atlas = this.mode === 'atlas';
-    const members = stops ?? this.nodes.map((n) => n.oid);
+    const members = stops ?? this.data.ids;
+    const lines = this.lineIds.slice(this.linePage * 100, this.linePage * 100 + 100);
+    if (stops && !lines.includes(group!)) lines.unshift(group!);
     const selected = members.indexOf(this.primary ?? '');
     const start = Math.max(0, selected - 40);
     return html`<label
@@ -978,15 +1299,35 @@ export class GnHistoryMap extends LitElement {
           <option value="" .selected=${group === undefined}>
             ${msg('All')} · ${this.nodes.length}
           </option>
-          ${[...this.scene.groups].map(
-            ([id, ids]) =>
+          ${lines.map(
+            (id) =>
               html`<option value=${':' + id} .selected=${group === id}>
-                ${atlas ? id || msg('Unclassified') : this.history.refsByCommit[ids[0]]?.[0]?.shorthand || `${msg('Path')} ${id.slice(0, 7)}`}
-                · ${ids.length}
+                ${this.groupName(id)} · ${this.scene!.groups.get(id)!.length}
               </option>`,
           )}
         </select>
       </label>
+      ${
+        this.lineIds.length > 100
+          ? html`
+              <button
+                aria-label=${msg('Back')}
+                ?disabled=${!this.linePage}
+                @click=${() => this.linePage--}
+              >
+                ‹
+              </button>
+              ${this.linePage + 1}/${Math.ceil(this.lineIds.length / 100)}
+              <button
+                aria-label=${msg('Forward')}
+                ?disabled=${(this.linePage + 1) * 100 >= this.lineIds.length}
+                @click=${() => this.linePage++}
+              >
+                ›
+              </button>
+            `
+          : nothing
+      }
       <label
         >${msg('Commits')}
         <select
@@ -1034,6 +1375,26 @@ export class GnHistoryMap extends LitElement {
           ${msg('Reset')}
         </button>
         ${
+          this.mode === 'atlas'
+            ? [false, true].map(
+                (folders) => html`
+                  <button
+                    aria-pressed=${folders === !this.features}
+                    @click=${() => {
+                      if (folders === !this.features) return;
+                      this.signal('step');
+                      this.visit.maps.atlas = { ...initialMap(), folders };
+                      this.layout();
+                      this.requestUpdate();
+                    }}
+                  >
+                    ${folders ? msg('Folders') : msg('Features')}
+                  </button>
+                `,
+              )
+            : nothing
+        }
+        ${
           this.mode === 'river'
             ? (['overview', 'work', 'commits'] as const).map(
                 (level) =>
@@ -1073,38 +1434,46 @@ export class GnHistoryMap extends LitElement {
         </label>
         ${this.renderLegend()}
       </div>
-      <div class="stage">
-        <canvas
-          tabindex="0"
-          role="img"
-          aria-label=${`${this.mode}: ${msg('Arrow keys navigate commits. Alt plus arrows pans. Plus and minus zoom.')}`}
-          @keydown=${this.key}
-          @click=${this.activate}
-          @contextmenu=${this.activate}
-          @wheel=${(e: WheelEvent) => {
-            e.preventDefault();
-            if (e.metaKey || e.ctrlKey)
-              this.zoom(
-                Math.exp(-Math.max(-200, Math.min(200, e.deltaY)) * 0.004),
-                e.offsetX,
-                e.offsetY,
-              );
-            else this.pan(-e.deltaX, -e.deltaY);
-          }}
-          @pointerdown=${(e: PointerEvent) => {
-            this.drag = { x: e.clientX, y: e.clientY, moved: false };
-            this.canvas.setPointerCapture(e.pointerId);
-          }}
-          @pointermove=${(e: PointerEvent) => {
-            if (!this.drag || !this.canvas.hasPointerCapture(e.pointerId)) return;
-            const dx = e.clientX - this.drag.x;
-            const dy = e.clientY - this.drag.y;
-            if (this.drag.moved || Math.hypot(dx, dy) > 3) {
-              this.drag = { x: e.clientX, y: e.clientY, moved: true };
-              this.pan(dx, dy);
-            }
-          }}
-        ></canvas>
+      <div class="map-body">
+        <div class="stage">
+          <canvas
+            tabindex="0"
+            role="img"
+            aria-label=${`${this.mode}: ${msg('Arrow keys navigate commits. Alt plus arrows pans. Plus and minus zoom.')}`}
+            @keydown=${this.key}
+            @click=${this.activate}
+            @contextmenu=${this.activate}
+            @wheel=${(e: WheelEvent) => {
+              e.preventDefault();
+              if (e.metaKey || e.ctrlKey)
+                this.zoom(
+                  Math.exp(-Math.max(-200, Math.min(200, e.deltaY)) * 0.004),
+                  e.offsetX,
+                  e.offsetY,
+                );
+              else this.pan(-e.deltaX, -e.deltaY);
+            }}
+            @pointerdown=${(e: PointerEvent) => {
+              this.hint.hidden = true;
+              this.drag = { x: e.clientX, y: e.clientY, moved: false };
+              this.canvas.setPointerCapture(e.pointerId);
+            }}
+            @pointerleave=${() => {
+              this.hint.hidden = true;
+            }}
+            @pointermove=${(e: PointerEvent) => {
+              if (!this.drag || !this.canvas.hasPointerCapture(e.pointerId)) return this.inspect(e);
+              const dx = e.clientX - this.drag.x;
+              const dy = e.clientY - this.drag.y;
+              if (this.drag.moved || Math.hypot(dx, dy) > 3) {
+                this.drag = { x: e.clientX, y: e.clientY, moved: true };
+                this.pan(dx, dy);
+              }
+            }}
+          ></canvas>
+          <div class="hint" hidden></div>
+        </div>
+        ${this.renderMembers()}
       </div>
       <div class="info">
         ${
@@ -1123,7 +1492,7 @@ export class GnHistoryMap extends LitElement {
             ? html`<span role="status">${msg('Working…')}</span>
                 <button
                   @click=${() => {
-                    if (this.busy) this.failLayout();
+                    if (this.busy && !this.indexing) this.failLayout();
                     this.batch++;
                     this.comparing = this.indexing = false;
                   }}
@@ -1141,7 +1510,7 @@ export class GnHistoryMap extends LitElement {
             : ''
         }
         <span class="muted"
-          >${this.mode === 'atlas' ? msg('Related paths, not ancestry') : msg('Older → newer · topological order')}
+          >${this.features ? msg('Inferred features, not ancestry') : this.mode === 'atlas' ? msg('Related paths, not ancestry') : msg('Older → newer · topological order')}
           · ${msg('◆ merge')} ${this.mode === 'atlas' ? '' : msg('· dashed: incoming parent')}</span
         >
         ${this.hasMore ? html`<button ?disabled=${this.loading} @click=${() => this.signal('more')}>${msg('Load more')}</button>` : ''}

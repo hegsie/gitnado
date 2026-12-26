@@ -65,6 +65,7 @@ test('follow one object from Atlas to Metro to River to Classic without another 
   const initial = (await getCapturedCommands(page)).length;
   await graph.getByRole('radio', { name: 'Atlas' }).click();
   const map = graph.locator('gn-history-map');
+  await map.getByRole('button', { name: 'Folders' }).click();
   await map.getByRole('combobox', { name: 'Region' }).selectOption(':src-tauri/');
   await map.getByRole('combobox', { name: 'Commits' }).selectOption(oid(20));
   await map.getByText('Why here?', { exact: false }).click();

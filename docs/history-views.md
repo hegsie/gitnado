@@ -10,7 +10,7 @@ Settings. The target selector changes the layout and trace, not the checkout.
 | --- | --- | --- |
 | **1 Classic** | Read rows, use columns and the minimap, or export the graph. This is the first-visit default. | [Classic](screenshots/history-classic.png) |
 | **2 River** | Follow work from left to right in topological order, not elapsed time. Overview and Work fold simple runs of up to 100 and 6 commits respectively. Pick a count or use **Reveal commit** to expand without selecting the entire run. | [River](screenshots/history-river.png) |
-| **3 Atlas** | Pick a region, then a commit. Open **Why here?** and choose a full path to highlight it without filtering the history. Turn on **Ancestry** for actual parent links. | [Atlas](screenshots/history-atlas.png) |
+| **3 Atlas** | Explore inferred **Features** or switch to **Folders**. Pick a card to browse commits, or a sample to select it. Use **Why here?** to inspect the evidence. Turn on **Ancestry** for actual parent links. | [Atlas](screenshots/history-atlas.png) |
 | **4 Metro** | Choose a line to list its stops, then **Trace to target**. Diamonds indicate merges; dashed connections are incoming parents. A crossing is not a station. | [Metro](screenshots/history-metro.png) |
 
 For example, find `75d2b6c` in Atlas, highlight `src-tauri/.cargo/audit.toml`
@@ -26,10 +26,29 @@ a group or selects a station. Shift+F10 opens the commit menu. The **Line**
 or **Region** and **Commits** selectors provide text navigation; **Commit and
 links** exposes the full OID, parents in Git order, children and refs. **Fit**
 frames the layout; **Reset** resets the current map, not the repository.
+When individual stops would overlap at Fit, River and Metro show commit
+counts for ranges instead. Click a range to zoom in.
 
 ## What the maps mean
 
-Atlas counts distinct changed paths under each top-level directory (`./`
+**Atlas → Features** groups changes across folders, locally. It ranks repeated
+words and two-word phrases from commit subjects and refs. Matching path terms
+add weight; a single word must also occur in a changed path. It drops common
+Git boilerplate and widespread project prefixes. Up to eleven distinct topics
+are shown. A subject match takes priority over a path match. A file associated
+with the same topic in at least two small changes can also connect an otherwise
+unlabelled commit. This uses up to twelve non-generated paths per commit;
+changes touching more than eight sampled paths don't propagate a topic.
+
+These are hints, not PR assignments. Each commit counts once. **Unclassified**
+includes weak, conflicting or missing evidence and topics outside the strongest
+eleven. Names and membership may change as more history is loaded. **Why here?**
+shows the matching subject, ref or file and links to secondary topics.
+Select a card heading for the file breakdown and a paged list of its commits.
+Choose a path to highlight it across groups without filtering history. The
+list's **+** zooms to individual commits, even in a large group.
+
+**Atlas → Folders** counts distinct changed paths under each top-level directory (`./`
 for root files). A path normally contributes one vote. Generated, vendor,
 build, lock and minified paths contribute 0.01; each region is capped at
 eight votes. Ties use directory name order. Only the winner counts the
@@ -60,7 +79,8 @@ similar content, never an ancestry edge.
 `gn-graph-canvas` hosts the loaded history. A presentation switch does not
 reload history, write to Git or emit `graph-commits-changed`. Only the active
 renderer is mounted. Map layouts use a worker from 1,000 commits, with one
-cached scene per mode for the current visible revision. Per-worktree visits
+cached scene per mode for the current visible revision up to 10,000 commits.
+Above that only the current scene is retained. Per-worktree visits
 are capped at 50; only the versioned view preference survives closing the tab.
 
 - `HistoryIndex` indexes the loaded `Commit` objects by full OID. Classic's
@@ -123,7 +143,8 @@ not by a line, group or row.
 
 ## Performance and evaluation limits
 
-Local Playwright pilot: Apple M3 Max, 48 GiB, macOS 27.3, headless Chromium,
+Initial Playwright pilot (before feature inference and the map redesign):
+Apple M3 Max, 48 GiB, macOS 27.3, headless Chromium,
 1650 × 900 window, development build. The history was already loaded. These
 are renderer measurements with mocked IPC, not native Git or startup timings.
 The first cycle opened River, Atlas, Metro and then remounted Classic. Usable

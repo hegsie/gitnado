@@ -892,6 +892,7 @@ export class GnGraphCanvas extends LitElement {
   private renderer: CanvasRenderer | null = null;
   private virtualScroll: VirtualScrollManager | null = null;
   private spatialIndex: SpatialIndex | null = null;
+  private spatialIndexDirty = false;
   private scrollState: ScrollStateManager | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private themeObserver: MutationObserver | null = null;
@@ -1262,6 +1263,7 @@ export class GnGraphCanvas extends LitElement {
   private mountClassic(): void {
     if (!this.canvasEl || this.classicMounted) return;
     this.classicMounted = true;
+    if (this.spatialIndexDirty) this.buildSpatialIndex();
     const density = settingsStore.getState().density;
     if (density !== this.density) {
       const height = this.ROW_HEIGHT;
@@ -2497,6 +2499,8 @@ export class GnGraphCanvas extends LitElement {
    */
   private buildSpatialIndex(): void {
     if (!this.layout || !this.spatialIndex) return;
+    this.spatialIndexDirty = !this.classicMounted;
+    if (this.spatialIndexDirty) return;
 
     // Configure spatial index with current maxLane for mirrored coordinates
     this.spatialIndex.configure({
