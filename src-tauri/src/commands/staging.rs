@@ -1071,8 +1071,12 @@ fn parse_unified_patch(patch: &str) -> Result<Vec<ParsedFilePatch<'_>>> {
                         Some('-') => old_no_trailing_newline = true,
                         Some('+') => new_no_trailing_newline = true,
                         Some(' ') => {
-                            old_no_trailing_newline = true;
-                            new_no_trailing_newline = true;
+                            if old_seen == old_count {
+                                old_no_trailing_newline = true;
+                            }
+                            if new_seen == new_count {
+                                new_no_trailing_newline = true;
+                            }
                         }
                         _ => {}
                     }
@@ -4044,6 +4048,27 @@ mod tests {
             std::fs::read(repo.path.join("append_crlf.txt")).unwrap(),
             b"a\r\nd\r\n",
             "discarding unterminated EOF append on CRLF file must keep trailing CRLF"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_ignore_whitespace_eof_deletion_after_unterminated_context() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("del_eof.txt", "a\nb\n")]);
+        // Worktree deleted `b\n` and removed the trailing newline on `a`;
+        // `git diff -w` emits `\ No newline at end of file` right after ` a`
+        // while `-b` still follows.
+        std::fs::write(repo.path.join("del_eof.txt"), "a").unwrap();
+
+        let patch =
+            "--- a/del_eof.txt\n+++ b/del_eof.txt\n@@ -1,2 +1 @@\n a\n\\ No newline at end of file\n-b\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("del_eof.txt")).unwrap(),
+            b"a\nb\n",
+            "must accept and restore -w EOF deletion where no-newline marker follows context before -b"
         );
     }
 }
