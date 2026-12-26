@@ -4816,4 +4816,160 @@ describe('gn-merge-editor', () => {
       expect((el as unknown as { hasMergeTool: boolean }).hasMergeTool).to.be.false;
     });
   });
+
+  // ── Conflict navigation & Use Both (Theirs First) ─────────────────────────
+  describe('conflict navigation & Use Both (Theirs First)', () => {
+    it('Use Both (Theirs First) keeps theirs lines followed by ours lines', async () => {
+      const el = await renderLoadedEditor();
+      findConflictButton(el, 'Use Both (Theirs First)').click();
+      await el.updateComplete;
+
+      const resolved = internalOf(el).segments.find((s) => s.fromConflict)!;
+      expect(resolved.type).to.equal('resolved');
+      expect(resolved.origin).to.equal('both');
+      expect(resolved.lines).to.deep.equal(['line2-theirs', 'line2-ours']);
+    });
+
+    it('navigates between multiple conflicts via buttons, keyboard shortcuts, and auto-advance', async () => {
+      workdirContent = [
+        'top',
+        '<<<<<<< HEAD',
+        'ours-a',
+        '=======',
+        'theirs-a',
+        '>>>>>>> feature',
+        'mid',
+        '<<<<<<< HEAD',
+        'ours-b',
+        '=======',
+        'theirs-b',
+        '>>>>>>> feature',
+        'bottom',
+      ].join('\n');
+      const baseMock = mockInvoke;
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'get_blob_content') {
+          const oid = (args as { oid: string })?.oid;
+          if (oid === 'ours-oid') return 'top\nours-a\nmid\nours-b\nbottom';
+          if (oid === 'theirs-oid') return 'top\ntheirs-a\nmid\ntheirs-b\nbottom';
+          return 'top\nbase-a\nmid\nbase-b\nbottom';
+        }
+        return baseMock(command, args);
+      };
+
+      const el = await renderLoadedEditor();
+      const blocks = el.shadowRoot!.querySelectorAll<HTMLElement>('.code-conflict-block');
+      expect(blocks.length).to.equal(2);
+      expect(blocks[0].classList.contains('active-conflict')).to.be.true;
+      expect(blocks[0].textContent).to.include('Conflict (1/2)');
+      expect(blocks[1].textContent).to.include('Conflict (2/2)');
+
+      // Next conflict button
+      const nextBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.conflict-nav-next')!;
+      const prevBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.conflict-nav-prev')!;
+      expect(nextBtn.disabled).to.be.false;
+      nextBtn.click();
+      await el.updateComplete;
+      expect(blocks[1].classList.contains('active-conflict')).to.be.true;
+
+      // Prev conflict button
+      prevBtn.click();
+      await el.updateComplete;
+      expect(blocks[0].classList.contains('active-conflict')).to.be.true;
+
+      // Keyboard shortcuts: ']', '[', Alt+ArrowDown, Alt+ArrowUp
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+      await el.updateComplete;
+      expect(blocks[1].classList.contains('active-conflict')).to.be.true;
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }));
+      await el.updateComplete;
+      expect(blocks[0].classList.contains('active-conflict')).to.be.true;
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }));
+      await el.updateComplete;
+      expect(blocks[1].classList.contains('active-conflict')).to.be.true;
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
+      await el.updateComplete;
+      expect(blocks[0].classList.contains('active-conflict')).to.be.true;
+
+      // Clicking second block activates it
+      blocks[1].click();
+      await el.updateComplete;
+      expect(blocks[1].classList.contains('active-conflict')).to.be.true;
+
+      // Resolving first block auto-advances activeConflictId to second block
+      const firstBlockOurs = Array.from(blocks[0].querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Use Ours'
+      ) as HTMLButtonElement;
+      firstBlockOurs.click();
+      await el.updateComplete;
+      const remainingBlocks = el.shadowRoot!.querySelectorAll<HTMLElement>('.code-conflict-block');
+      expect(remainingBlocks.length).to.equal(1);
+      expect(remainingBlocks[0].classList.contains('active-conflict')).to.be.true;
+    });
+
+    it('ignores keyboard conflict navigation while editing a segment', async () => {
+      const el = await renderLoadedEditor();
+      findConflictButton(el, 'Edit').click();
+      await el.updateComplete;
+
+      const textarea = el.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea')!;
+      expect(textarea).to.not.be.null;
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true, composed: true }));
+      await el.updateComplete;
+      expect(internalOf(el).segments.some((s) => s.type === 'conflict')).to.be.true;
+    });
+
+    it('supports Undo/Redo stack via toolbar buttons and Cmd/Ctrl+Z/Shift+Z/Y shortcuts, plus intra-conflict word diffs', async () => {
+      const el = await renderLoadedEditor();
+
+      // Intra-conflict word diff between line2-ours and line2-theirs highlights the changed suffix
+      const wordDiffs = el.shadowRoot!.querySelectorAll<HTMLElement>('.conflict-word-diff');
+      expect(wordDiffs.length).to.equal(2);
+      expect(wordDiffs[0].textContent).to.equal('ours');
+      expect(wordDiffs[1].textContent).to.equal('theirs');
+
+      const undoBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.undo-btn')!;
+      const redoBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.redo-btn')!;
+      expect(undoBtn.disabled).to.be.true;
+      expect(redoBtn.disabled).to.be.true;
+
+      // Resolve conflict -> undo becomes enabled
+      findConflictButton(el, 'Use Ours').click();
+      await el.updateComplete;
+      expect(internalOf(el).segments.filter((s) => s.type === 'conflict').length).to.equal(0);
+      expect(undoBtn.disabled).to.be.false;
+
+      // Keyboard Cmd+Z undoes resolution
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true }));
+      await el.updateComplete;
+      expect(internalOf(el).segments.filter((s) => s.type === 'conflict').length).to.equal(1);
+      expect(undoBtn.disabled).to.be.true;
+      expect(redoBtn.disabled).to.be.false;
+
+      // Keyboard Cmd+Shift+Z redoes resolution
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, shiftKey: true, bubbles: true }));
+      await el.updateComplete;
+      expect(internalOf(el).segments.filter((s) => s.type === 'conflict').length).to.equal(0);
+
+      // Toolbar Undo button undoes resolution
+      undoBtn.click();
+      await el.updateComplete;
+      expect(internalOf(el).segments.filter((s) => s.type === 'conflict').length).to.equal(1);
+
+      // Keyboard Ctrl+Y redoes resolution
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true }));
+      await el.updateComplete;
+      expect(internalOf(el).segments.filter((s) => s.type === 'conflict').length).to.equal(0);
+
+      // Toolbar Redo button when empty is no-op, Undo + Redo button restores
+      undoBtn.click();
+      await el.updateComplete;
+      redoBtn.click();
+      await el.updateComplete;
+      expect(internalOf(el).segments.filter((s) => s.type === 'conflict').length).to.equal(0);
+    });
+  });
 });

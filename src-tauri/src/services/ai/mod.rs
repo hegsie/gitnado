@@ -732,15 +732,18 @@ impl AiService {
         route: Option<AiTaskRoute>,
     ) -> Result<(), String> {
         self.ensure_config_save_allowed()?;
+        let mut updated = self.config.clone();
         match route {
             Some(r) => {
-                self.config.task_routes.insert(tier, r);
+                updated.task_routes.insert(tier, r);
             }
             None => {
-                self.config.task_routes.remove(&tier);
+                updated.task_routes.remove(&tier);
             }
         }
-        self.save_config()
+        updated.save(&self.config_dir)?;
+        self.config = updated;
+        Ok(())
     }
 
     /// Return all recorded AI activity ledger entries (newest first).
@@ -2089,6 +2092,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pt_merge, AiProviderType::Anthropic);
+
+        // Clearing a task route removes it and persists to disk
+        service.set_task_route(AiTaskTier::FastText, None).unwrap();
+        assert!(!service
+            .get_task_routes()
+            .contains_key(&AiTaskTier::FastText));
     }
 
     #[tokio::test]

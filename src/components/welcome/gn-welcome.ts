@@ -535,10 +535,10 @@ export class GnWelcome extends LitElement {
     }
     if (lastOpenedPath) {
       store.setActiveByPath(lastOpenedPath);
+      workspaceStore.getState().setActiveWorkspaceId(workspace.id);
+      await workspaceService.updateWorkspaceLastOpened(workspace.id);
     }
 
-    workspaceStore.getState().setActiveWorkspaceId(workspace.id);
-    await workspaceService.updateWorkspaceLastOpened(workspace.id);
     // A repo that failed to open (moved, deleted) must not hide behind a
     // green success toast
     if (failedCount === 0) {

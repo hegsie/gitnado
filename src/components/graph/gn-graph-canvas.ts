@@ -48,6 +48,13 @@ import {
 } from '../../stores/settings.store.ts';
 import { commitsStore } from '../../stores/commits.store.ts';
 import { shouldFetchAvatars } from '../../utils/avatar-policy.ts';
+import {
+  detectPullRequestProvider,
+  getProviderToken,
+  listOpenPullRequests,
+  listRecentMergedPullRequests,
+  type SidebarPullRequest,
+} from '../../services/pull-request.service.ts';
 
 /**
  * Per-repository cache of the last loaded commit page. Switching back to an
@@ -829,6 +836,11 @@ export class GnGraphCanvas extends LitElement {
   // when it finishes
   private reloadQueued = false;
   private pullRequestsByCommit: Record<string, GraphPullRequest[]> = {};
+  private cachedNonGitHubPrs: {
+    open: SidebarPullRequest[];
+    merged: SidebarPullRequest[];
+    detectedRemote: string;
+  } | null = null;
   private githubRepo: { owner: string; repo: string } | null = null;
   private renderer: CanvasRenderer | null = null;
   private virtualScroll: VirtualScrollManager | null = null;
@@ -1112,6 +1124,7 @@ export class GnGraphCanvas extends LitElement {
       // requests on the cached render until the background GitHub fetch
       // resolves
       this.pullRequestsByCommit = {};
+      this.cachedNonGitHubPrs = null;
       this.githubRepo = null;
       this.virtualScroll?.setPullRequests(this.pullRequestsByCommit);
 
@@ -1423,19 +1436,6 @@ export class GnGraphCanvas extends LitElement {
       // Abort if a newer load has started
       if (this.loadVersion !== currentVersion) return;
 
-      // Check if we have a GitHub repo and fetch PRs
-      if (githubRepoResult.success && githubRepoResult.data) {
-        this.githubRepo = {
-          owner: githubRepoResult.data.owner,
-          repo: githubRepoResult.data.repo,
-        };
-        // Load PRs in background (don't block render)
-        this.loadPullRequests();
-      } else {
-        this.githubRepo = null;
-        this.pullRequestsByCommit = {};
-      }
-
       if (!commitsResult.success || !commitsResult.data) {
         if (options.background) {
           log.warn('Background graph revalidation failed:', commitsResult.error?.message);
@@ -1462,6 +1462,14 @@ export class GnGraphCanvas extends LitElement {
       // built, ONNX error) must not read as "no matches" — remember it so the
       // keyword block below still runs.
       let semanticFailed = false;
+      let structuredFilterFailed = false;
+      const hasStructuredFilters = Boolean(
+        this.searchFilter?.author ||
+          this.searchFilter?.filePath ||
+          this.searchFilter?.branch ||
+          this.searchFilter?.dateFrom ||
+          this.searchFilter?.dateTo,
+      );
       if (hasSearch && this.searchFilter?.searchMode === 'semantic' && this.searchFilter?.query) {
         // Semantic search via embedding index
         try {
@@ -1474,8 +1482,49 @@ export class GnGraphCanvas extends LitElement {
           // Abort if a newer load has started
           if (this.loadVersion !== currentVersion) return;
 
-          for (const result of semanticResults) {
-            this.matchedCommitOids.add(result.oid);
+          let allowedOids: Set<string> | null = null;
+          if (hasStructuredFilters) {
+            const filterResult = await searchCommits(repoPath, {
+              author: this.searchFilter?.author || undefined,
+              dateFrom: this.searchFilter?.dateFrom
+                ? new Date(this.searchFilter.dateFrom).getTime() / 1000
+                : undefined,
+              dateTo: this.searchFilter?.dateTo
+                ? new Date(this.searchFilter.dateTo).getTime() / 1000
+                : undefined,
+              filePath: this.searchFilter?.filePath || undefined,
+              branch: this.searchFilter?.branch || undefined,
+              limit: this.commitCount,
+            });
+            if (this.loadVersion !== currentVersion) return;
+            if (!filterResult.success) {
+              structuredFilterFailed = true;
+              log.warn('Commit filter search failed during semantic search:', filterResult.error);
+              if (this.searchFailureNotifiedFor !== repoPath) {
+                this.searchFailureNotifiedFor = repoPath;
+                this.dispatchEvent(
+                  new CustomEvent('graph-notice', {
+                    detail: {
+                      message: `Search failed: ${filterResult.error?.message || 'Unable to filter commits'}`,
+                      type: 'error',
+                    },
+                    bubbles: true,
+                    composed: true,
+                  })
+                );
+              }
+            } else {
+              this.searchFailureNotifiedFor = null;
+              allowedOids = new Set((filterResult.data ?? []).map((c) => c.oid));
+            }
+          }
+
+          if (!structuredFilterFailed) {
+            for (const result of semanticResults) {
+              if (!allowedOids || allowedOids.has(result.oid)) {
+                this.matchedCommitOids.add(result.oid);
+              }
+            }
           }
           // Semantic search works again — re-arm the unavailable notice
           this.semanticFailureNotifiedFor = null;
@@ -1504,8 +1553,11 @@ export class GnGraphCanvas extends LitElement {
       }
       if (
         hasSearch &&
+        !structuredFilterFailed &&
         this.matchedCommitOids.size === 0 &&
-        (this.searchFilter?.searchMode !== 'semantic' || semanticFailed)
+        (this.searchFilter?.searchMode !== 'semantic' ||
+          semanticFailed ||
+          (!this.searchFilter?.query && hasStructuredFilters))
       ) {
         // Keyword search: try the search index first for faster results.
         // The index has no file or branch dimension, so a path/branch filter
@@ -1590,6 +1642,21 @@ export class GnGraphCanvas extends LitElement {
       this.hasMoreCommits = commitsResult.data.length >= this.commitCount;
       commitsStore.getState().setCommits(commitsResult.data, repoPath);
       commitsStore.getState().setHasMore(this.hasMoreCommits, repoPath);
+
+      // Fetch PRs after commits and refsByCommit are populated so SHA and
+      // branch-ref matching always see the current loaded graph.
+      if (githubRepoResult.success && githubRepoResult.data) {
+        this.githubRepo = {
+          owner: githubRepoResult.data.owner,
+          repo: githubRepoResult.data.repo,
+        };
+        this.loadPullRequests();
+      } else {
+        this.githubRepo = null;
+        this.pullRequestsByCommit = {};
+        this.cachedNonGitHubPrs = null;
+        void this.loadNonGitHubPullRequests(repoPath, currentVersion);
+      }
 
       // Fetch the true total in the background (cheap: served from the
       // backend walk cache) so pagination and the a11y label are exact
@@ -1759,6 +1826,10 @@ export class GnGraphCanvas extends LitElement {
         : result.data.length >= batchSize;
       commitsStore.getState().appendCommits(result.data, this.repositoryPath);
       commitsStore.getState().setHasMore(this.hasMoreCommits, this.repositoryPath);
+
+      if (this.cachedNonGitHubPrs) {
+        this.rebuildNonGitHubPullRequests();
+      }
 
       // Incremental append keeps rows/lanes/colors of already-visible
       // commits stable. A branch filter or active search changes which
@@ -1930,6 +2001,178 @@ export class GnGraphCanvas extends LitElement {
     } catch {
       // Failed to load pull requests, continue without them
     }
+  }
+
+  /**
+   * Load pull/merge requests for non-GitHub providers (GitLab, Bitbucket, Azure DevOps)
+   * and attach badges to commits matching their source branch ref.
+   */
+  private async loadNonGitHubPullRequests(
+    repoPath: string,
+    expectedLoadVersion: number = this.loadVersion,
+  ): Promise<void> {
+    if (!repoPath) return;
+    try {
+      const target = await detectPullRequestProvider(repoPath);
+      if (
+        this.loadVersion !== expectedLoadVersion ||
+        this.repositoryPath !== repoPath ||
+        !target ||
+        target.provider === 'github'
+      ) {
+        return;
+      }
+      const token = await getProviderToken(target);
+      if (
+        this.loadVersion !== expectedLoadVersion ||
+        this.repositoryPath !== repoPath ||
+        !token
+      ) {
+        return;
+      }
+
+      const [openResult, mergedResult] = await Promise.all([
+        listOpenPullRequests(target, token, 50),
+        listRecentMergedPullRequests(target, token, 20),
+      ]);
+      if (this.loadVersion !== expectedLoadVersion || this.repositoryPath !== repoPath) {
+        return;
+      }
+      if (!openResult.success && !mergedResult.success) {
+        return;
+      }
+
+      const detectedRemote =
+        target.gitlab?.remoteName ||
+        target.bitbucket?.remoteName ||
+        target.ado?.remoteName ||
+        '';
+      this.cachedNonGitHubPrs = {
+        open: openResult.success && openResult.data ? openResult.data : [],
+        merged: mergedResult.success && mergedResult.data ? mergedResult.data : [],
+        detectedRemote,
+      };
+      this.rebuildNonGitHubPullRequests();
+    } catch {
+      // Failed to load pull requests, continue without them
+    }
+  }
+
+  private rebuildNonGitHubPullRequests(): void {
+    const cached = this.cachedNonGitHubPrs;
+    if (!cached) return;
+
+    const prsByCommit: Record<string, GraphPullRequest[]> = {};
+    const graphCommitOids = new Set(this.commits.map((c) => c.oid));
+    const { detectedRemote } = cached;
+
+    const attachToCommit = (oid: string, pr: GraphPullRequest) => {
+      if (!prsByCommit[oid]) {
+        prsByCommit[oid] = [];
+      }
+      if (!prsByCommit[oid].some((p) => p.number === pr.number)) {
+        prsByCommit[oid].push(pr);
+      }
+    };
+
+    const addPr = (
+      headSha: string | undefined,
+      sourceBranch: string,
+      pr: GraphPullRequest,
+      allowBranchFallback: boolean,
+    ) => {
+      if (headSha) {
+        if (graphCommitOids.has(headSha)) {
+          attachToCommit(headSha, pr);
+          return;
+        }
+        // Providers like Bitbucket return 12-char abbreviated commit hashes;
+        // resolve unambiguously against loaded graph commits when >= 7 chars.
+        if (headSha.length >= 7 && headSha.length < 40) {
+          let prefixMatch: string | null = null;
+          for (const oid of graphCommitOids) {
+            if (oid.startsWith(headSha)) {
+              if (prefixMatch !== null) {
+                prefixMatch = null;
+                break;
+              }
+              prefixMatch = oid;
+            }
+          }
+          if (prefixMatch) {
+            attachToCommit(prefixMatch, pr);
+            return;
+          }
+        }
+      }
+      // Historical merged PRs must not fall back to mutable branch tips
+      // (reused branches like develop/main would badge unrelated newer commits).
+      if (!allowBranchFallback || !sourceBranch) return;
+
+      // Deterministic priority: detected remote ref > any remote ref > local branch
+      let preferredRemoteOid: string | null = null;
+      let anyRemoteOid: string | null = null;
+      let localOid: string | null = null;
+
+      for (const [oid, refs] of Object.entries(this.refsByCommit)) {
+        for (const ref of refs) {
+          if (ref.refType === 'remoteBranch') {
+            const slashIdx = ref.shorthand.indexOf('/');
+            if (slashIdx !== -1 && ref.shorthand.slice(slashIdx + 1) === sourceBranch) {
+              const remoteName = ref.shorthand.slice(0, slashIdx);
+              if (detectedRemote && remoteName === detectedRemote) {
+                preferredRemoteOid = oid;
+              } else if (!anyRemoteOid) {
+                anyRemoteOid = oid;
+              }
+            }
+          } else if (ref.refType === 'localBranch' && ref.shorthand === sourceBranch) {
+            if (!localOid) {
+              localOid = oid;
+            }
+          }
+        }
+        if (preferredRemoteOid) break;
+      }
+
+      const matchedOid = preferredRemoteOid ?? anyRemoteOid ?? localOid;
+      if (matchedOid) {
+        attachToCommit(matchedOid, pr);
+      }
+    };
+
+    for (const pr of cached.open) {
+      addPr(
+        pr.headSha,
+        pr.sourceBranch,
+        {
+          number: pr.number,
+          state: pr.state ?? 'open',
+          draft: pr.draft,
+          url: pr.url,
+        },
+        true,
+      );
+    }
+
+    for (const pr of cached.merged) {
+      addPr(
+        pr.headSha,
+        pr.sourceBranch,
+        {
+          number: pr.number,
+          state: pr.state ?? 'merged',
+          draft: pr.draft,
+          url: pr.url,
+        },
+        false,
+      );
+    }
+
+    this.pullRequestsByCommit = prsByCommit;
+    this.virtualScroll?.setPullRequests(this.pullRequestsByCommit);
+    this.renderer?.markDirty();
+    this.scheduleRender();
   }
 
   /**

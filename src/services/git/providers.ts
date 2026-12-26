@@ -799,6 +799,7 @@ export interface AdoPullRequest {
   isDraft: boolean;
   url: string;
   repositoryId: string;
+  headSha?: string | null;
 }
 
 export interface CreateAdoPullRequestInput {
@@ -941,6 +942,7 @@ export async function listAdoPullRequests(
   status?: string,
   top?: number,
   token?: string | null,
+  skip?: number,
 ): Promise<CommandResult<AdoPullRequest[]>> {
   return invokeProviderCommand<AdoPullRequest[]>("list_ado_pull_requests", {
     organization,
@@ -948,6 +950,7 @@ export async function listAdoPullRequests(
     repository,
     status,
     top,
+    ...(skip !== undefined ? { skip } : {}),
     token,
   });
 }
@@ -1156,6 +1159,7 @@ export interface GitLabMergeRequest {
   draft: boolean;
   webUrl: string;
   mergeStatus: string;
+  headSha?: string | null;
 }
 
 export interface CreateMergeRequestInput {
@@ -1298,12 +1302,14 @@ export async function listGitLabMergeRequests(
   state?: string,
   perPage?: number,
   token?: string | null,
+  page?: number,
 ): Promise<CommandResult<GitLabMergeRequest[]>> {
   return invokeProviderCommand<GitLabMergeRequest[]>("list_gitlab_merge_requests", {
     instanceUrl,
     projectPath,
     state,
     perPage,
+    ...(page !== undefined ? { page } : {}),
     token,
   });
 }
@@ -1486,6 +1492,7 @@ export interface BitbucketPullRequest {
   sourceBranch: string;
   destinationBranch: string;
   url: string;
+  headSha?: string | null;
 }
 
 export interface CreateBitbucketPullRequestInput {
@@ -1617,12 +1624,14 @@ export async function listBitbucketPullRequests(
   state?: string,
   pagelen?: number,
   token?: string | null,
+  page?: number,
 ): Promise<CommandResult<BitbucketPullRequest[]>> {
   return invokeProviderCommand<BitbucketPullRequest[]>("list_bitbucket_pull_requests", {
     workspace,
     repoSlug,
     state,
     pagelen,
+    ...(page !== undefined ? { page } : {}),
     token,
   });
 }

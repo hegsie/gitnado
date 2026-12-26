@@ -432,6 +432,7 @@ pub fn run() {
             commands::staging::discard_changes,
             commands::staging::stage_hunk,
             commands::staging::unstage_hunk,
+            commands::staging::discard_hunk,
             commands::staging::write_file_content,
             commands::staging::read_file_content,
             commands::staging::get_file_hunks,
