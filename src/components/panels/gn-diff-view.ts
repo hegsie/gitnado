@@ -11,6 +11,7 @@ import {
   DIFF_WHITESPACE_MODES,
   MIN_DIFF_CONTEXT_LINES,
   MAX_DIFF_CONTEXT_LINES,
+  FULL_FILE_CONTEXT_LINES,
 } from '../../stores/settings.store.ts';
 import type { DiffWhitespaceMode } from '../../types/api.types.ts';
 import { CodeRenderMixin } from '../../mixins/code-render-mixin.ts';
@@ -1075,6 +1076,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   @state() private ignoreWhitespace: DiffWhitespaceMode =
     settingsStore.getState().diffIgnoreWhitespace;
   @state() private contextLines: number = settingsStore.getState().diffContextLines;
+  @state() private showFullFile: boolean = settingsStore.getState().diffShowFullFile;
   @state() private editMode = false;
   @state() private editContent = '';
   @state() private originalContent = '';
@@ -1103,6 +1105,13 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   private flatLines: FlatDiffItem[] = [];
   private diffScrollTop = 0;
   private diffRequestId = 0;
+  // Expected clamped scroll offsets written programmatically to each split pane
+  // so the target's asynchronous echo scroll event is ignored without snapping
+  // the source pane back when panes have different scrollWidth/scrollHeight.
+  private expectedSplitScroll: Record<'left' | 'right', { top: number; left: number } | null> = {
+    left: null,
+    right: null,
+  };
   // Reactive: the stage/unstage buttons bind `?disabled` to it, so a second
   // click while a mutation is in flight is visibly refused rather than
   // silently dropped by the guards in the handlers below.
@@ -1237,17 +1246,28 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     this.wordWrap = initial.wordWrap;
     this.ignoreWhitespace = initial.diffIgnoreWhitespace;
     this.contextLines = initial.diffContextLines;
+    this.showFullFile = initial.diffShowFullFile;
     this.settingsUnsubscribe = settingsStore.subscribe((state) => {
       this.wordWrap = state.wordWrap;
-      // Whitespace mode and context lines change what the backend renders, so
-      // they need a re-fetch — but only when they actually changed, or every
-      // unrelated settings write (theme, font size, ...) would reload the diff.
+      // Whitespace mode, context lines and full-file mode change what the
+      // backend renders, so they need a re-fetch — but only when they actually
+      // changed, or every unrelated settings write would reload the diff.
       const diffOptionsChanged =
         state.diffIgnoreWhitespace !== this.ignoreWhitespace ||
-        state.diffContextLines !== this.contextLines;
+        state.diffContextLines !== this.contextLines ||
+        state.diffShowFullFile !== this.showFullFile;
       this.ignoreWhitespace = state.diffIgnoreWhitespace;
       this.contextLines = state.diffContextLines;
-      if (diffOptionsChanged) void this.reloadDiff();
+      this.showFullFile = state.diffShowFullFile;
+      if (diffOptionsChanged) {
+        // Re-fetching with different context/whitespace changes hunk and line
+        // indices, so drop positional line selections and any open context menu.
+        this.selectedLines = new Set();
+        if (this.contextMenu.visible) {
+          this.contextMenu = { ...this.contextMenu, visible: false };
+        }
+        void this.reloadDiff();
+      }
     });
     this.addEventListener('keydown', this.handleKeydown);
     // Make host focusable for keyboard shortcuts
@@ -1262,6 +1282,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     this.removeEventListener('keydown', this.handleKeydown);
     this.settingsUnsubscribe?.();
     this.settingsUnsubscribe = null;
+    this.expectedSplitScroll = { left: null, right: null };
   }
 
   willUpdate(changedProperties: Map<string, unknown>): void {
@@ -1454,7 +1475,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
    */
   private diffRenderOptions(): gitService.DiffRenderOptions {
     return {
-      contextLines: this.contextLines,
+      contextLines: this.showFullFile ? FULL_FILE_CONTEXT_LINES : this.contextLines,
       ignoreWhitespace: this.ignoreWhitespace,
     };
   }
@@ -1598,6 +1619,47 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     settingsStore.getState().setWordWrap(!this.wordWrap);
   }
 
+  private toggleShowFullFile(): void {
+    settingsStore.getState().setDiffShowFullFile(!this.showFullFile);
+  }
+
+  private handleSplitPaneScroll(e: Event, side: 'left' | 'right'): void {
+    const source = e.currentTarget as HTMLElement | null;
+    if (!source) return;
+
+    const expected = this.expectedSplitScroll[side];
+    if (
+      expected &&
+      Math.abs(source.scrollTop - expected.top) <= 1 &&
+      Math.abs(source.scrollLeft - expected.left) <= 1
+    ) {
+      this.expectedSplitScroll[side] = null;
+      return;
+    }
+    this.expectedSplitScroll[side] = null;
+
+    const otherSide: 'left' | 'right' = side === 'left' ? 'right' : 'left';
+    const otherSelector = otherSide === 'right' ? '.split-pane-right' : '.split-pane-left';
+    const target = this.shadowRoot?.querySelector<HTMLElement>(otherSelector);
+    if (!target) return;
+
+    const prevTop = target.scrollTop;
+    const prevLeft = target.scrollLeft;
+    if (prevTop === source.scrollTop && prevLeft === source.scrollLeft) return;
+
+    if (prevTop !== source.scrollTop) target.scrollTop = source.scrollTop;
+    if (prevLeft !== source.scrollLeft) target.scrollLeft = source.scrollLeft;
+
+    // Read back the browser's clamped values so we recognize and ignore the
+    // target's asynchronous echo scroll event without pulling the source back.
+    if (target.scrollTop !== prevTop || target.scrollLeft !== prevLeft) {
+      this.expectedSplitScroll[otherSide] = {
+        top: target.scrollTop,
+        left: target.scrollLeft,
+      };
+    }
+  }
+
   private handleIgnoreWhitespaceChange(e: Event): void {
     const select = e.target as HTMLSelectElement;
     // The store subscription updates `this.ignoreWhitespace` and re-fetches, so
@@ -1617,8 +1679,15 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   /**
    * The empty-diff message. When a whitespace mode is active, "no changes" is
    * misleading on its own — the file does differ, git is just not showing it.
+   * Similarly, when a diff is truncated to zero hunks (for example, a large
+   * file in whole-file mode whose single hunk exceeds the initial line cap),
+   * direct the user to the "Load full diff" action instead of claiming there
+   * are no changes.
    */
   private get emptyDiffMessage(): string {
+    if (this.diff?.truncated) {
+      return 'Diff exceeds the display limit — click "Load full diff" above to view all lines.';
+    }
     if (this.ignoreWhitespace === 'none') return 'No changes in this file';
     const label =
       DIFF_WHITESPACE_MODES.find((m) => m.value === this.ignoreWhitespace)?.label ??
@@ -3317,11 +3386,17 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
     return html`
       <div class="split-container ${this.wordWrap ? 'word-wrap' : ''} ${this.lineSelectionMode ? 'line-selection-mode' : ''}">
-        <div class="split-pane">
+        <div
+          class="split-pane split-pane-left"
+          @scroll=${(e: Event) => this.handleSplitPaneScroll(e, 'left')}
+        >
           <div class="split-pane-header">Original</div>
           ${splitLines.map((sl) => this.renderSplitLineCell(sl, 'left'))}
         </div>
-        <div class="split-pane">
+        <div
+          class="split-pane split-pane-right"
+          @scroll=${(e: Event) => this.handleSplitPaneScroll(e, 'right')}
+        >
           <div class="split-pane-header">Modified</div>
           ${splitLines.map((sl) => this.renderSplitLineCell(sl, 'right'))}
         </div>
@@ -3683,12 +3758,29 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
               min=${MIN_DIFF_CONTEXT_LINES}
               max=${MAX_DIFF_CONTEXT_LINES}
               step="1"
+              ?disabled=${this.showFullFile}
               aria-label="Lines of context around each change"
               title="Lines of unchanged context shown around each change (${MIN_DIFF_CONTEXT_LINES}-${MAX_DIFF_CONTEXT_LINES})"
               .value=${String(this.contextLines)}
               @change=${this.handleContextLinesChange}
             />
           </div>
+          <button
+            class="view-btn ${this.showFullFile ? 'active' : ''}"
+            aria-label="Show whole file"
+            aria-pressed=${String(this.showFullFile)}
+            @click=${this.toggleShowFullFile}
+            title=${this.showFullFile
+              ? 'Showing whole file (click to collapse to hunks)'
+              : 'Show whole file instead of collapsed hunks'}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="8" y1="13" x2="16" y2="13"></line>
+              <line x1="8" y1="17" x2="16" y2="17"></line>
+            </svg>
+          </button>
           <button
             class="view-btn ${this.wordWrap ? 'active' : ''}"
             @click=${this.toggleWordWrap}

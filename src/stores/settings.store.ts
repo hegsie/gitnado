@@ -17,11 +17,12 @@ export type GraphColorScheme = 'default' | 'pastel' | 'vibrant' | 'monochrome' |
 /**
  * Bounds for `diffContextLines`. git's own default is 3; 20 is plenty of
  * surrounding context for reading a hunk and keeps a mistyped number from
- * asking the backend to render most of the file. The backend has no
- * "whole file" context option, so neither does the UI.
+ * asking the backend to render most of the file. Whole-file rendering is
+ * controlled separately via `diffShowFullFile` (`FULL_FILE_CONTEXT_LINES`).
  */
 export const MIN_DIFF_CONTEXT_LINES = 0;
 export const MAX_DIFF_CONTEXT_LINES = 20;
+export const FULL_FILE_CONTEXT_LINES = 1_000_000;
 
 /** Clamp any user- or storage-supplied context-line value into range. */
 export function clampDiffContextLines(value: number): number {
@@ -94,6 +95,7 @@ export interface SettingsState {
 
   // Diff settings
   diffContextLines: number;
+  diffShowFullFile: boolean;
   wordWrap: boolean;
   /** Whitespace mode sent to the diff commands ('none' shows every change). */
   diffIgnoreWhitespace: DiffWhitespaceMode;
@@ -147,6 +149,7 @@ export interface SettingsState {
   setShowCommitSize: (show: boolean) => void;
   setGraphRowHeight: (height: number) => void;
   setDiffContextLines: (lines: number) => void;
+  setDiffShowFullFile: (showFullFile: boolean) => void;
   setWordWrap: (wrap: boolean) => void;
   setDiffIgnoreWhitespace: (mode: DiffWhitespaceMode) => void;
   setAutoFetchInterval: (minutes: number) => void;
@@ -187,6 +190,7 @@ const defaultSettings = {
   graphColorScheme: 'default' as GraphColorScheme,
   graphColorSchemeAuto: true,
   diffContextLines: 3,
+  diffShowFullFile: false,
   // Defaults OFF: until it was wired up nothing read this, and the diff view's
   // own copy — the only word wrap anyone has ever seen — defaulted to off.
   wordWrap: false,
@@ -372,6 +376,8 @@ export const settingsStore = createStore<SettingsState>()(
       // is in range.
       setDiffContextLines: (diffContextLines) =>
         set({ diffContextLines: clampDiffContextLines(diffContextLines) }),
+
+      setDiffShowFullFile: (diffShowFullFile) => set({ diffShowFullFile }),
 
       setWordWrap: (wordWrap) => set({ wordWrap }),
 

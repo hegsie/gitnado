@@ -3115,6 +3115,23 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(hunk_line_count(&zero_ctx), 2);
+
+        let full_file_ctx = get_file_diff(
+            repo.path_str(),
+            "ctx.txt".to_string(),
+            Some(false),
+            None,
+            Some(1_000_000),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(full_file_ctx.hunks.len(), 1);
+        // Entire file (all unchanged lines + 1 deletion + 1 addition).
+        assert_eq!(
+            hunk_line_count(&full_file_ctx),
+            CONTEXT_BASE.lines().count() + 1
+        );
     }
 
     #[tokio::test]
