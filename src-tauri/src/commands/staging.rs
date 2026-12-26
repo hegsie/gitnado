@@ -1403,8 +1403,9 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         } else {
             &[]
         };
+        let wt_has_only_crlf_lines = non_final_wt_lines.iter().all(|l| l.ends_with(b"\r"));
         let worktree_uses_crlf = !non_final_wt_lines.is_empty()
-            && non_final_wt_lines.iter().all(|l| l.ends_with(b"\r"))
+            && wt_has_only_crlf_lines
             && !index_lines.is_empty()
             && index_lines.iter().all(|l| !l.ends_with(b"\r"));
 
@@ -1608,7 +1609,8 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                             if was_unterminated_eof
                                 && i + 1 < hunk.old_count
                                 && !line.ends_with(b"\r")
-                                && (index_lines[hunk.old_start - 1 + i].ends_with(b"\r")
+                                && ((wt_has_only_crlf_lines
+                                    && index_lines[hunk.old_start - 1 + i].ends_with(b"\r"))
                                     || (worktree_uses_crlf && !patch_converts_lf_to_crlf))
                             {
                                 line.push(b'\r');
@@ -1637,7 +1639,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 && splice_start > 0
                 && hunk.old_count > 0
                 && !file_lines[splice_start - 1].ends_with(b"\r")
-                && (index_lines[hunk.old_start - 2].ends_with(b"\r")
+                && ((wt_has_only_crlf_lines && index_lines[hunk.old_start - 2].ends_with(b"\r"))
                     || (worktree_uses_crlf && !patch_converts_lf_to_crlf))
             {
                 file_lines[splice_start - 1].push(b'\r');
@@ -4150,6 +4152,17 @@ mod tests {
             std::fs::read(repo.path.join("del_eof_lf_idx.txt")).unwrap(),
             b"x\r\na\r\nb\r\n",
             "zero-context EOF deletion must restore CRLF separator in CRLF worktree over LF index"
+        );
+
+        // CRLF index + LF worktree case: must NOT inject `\r` onto surviving LF predecessor `a`.
+        std::fs::write(repo.path.join("del_eof_crlf.txt"), "p\na").unwrap();
+        discard_hunk(repo.path_str(), patch_crlf_u0.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("del_eof_crlf.txt")).unwrap(),
+            b"p\na\nb\r\n",
+            "must not inject CR onto an LF worktree predecessor when non-final worktree lines are LF"
         );
     }
 }
