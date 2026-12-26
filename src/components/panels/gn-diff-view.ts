@@ -1105,8 +1105,13 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   private flatLines: FlatDiffItem[] = [];
   private diffScrollTop = 0;
   private diffRequestId = 0;
-  private splitScrollSyncingFrom: 'left' | 'right' | null = null;
-  private splitScrollSyncFrame: number | null = null;
+  // Expected clamped scroll offsets written programmatically to each split pane
+  // so the target's asynchronous echo scroll event is ignored without snapping
+  // the source pane back when panes have different scrollWidth/scrollHeight.
+  private expectedSplitScroll: Record<'left' | 'right', { top: number; left: number } | null> = {
+    left: null,
+    right: null,
+  };
   // Reactive: the stage/unstage buttons bind `?disabled` to it, so a second
   // click while a mutation is in flight is visibly refused rather than
   // silently dropped by the guards in the handlers below.
@@ -1254,7 +1259,15 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
       this.ignoreWhitespace = state.diffIgnoreWhitespace;
       this.contextLines = state.diffContextLines;
       this.showFullFile = state.diffShowFullFile;
-      if (diffOptionsChanged) void this.reloadDiff();
+      if (diffOptionsChanged) {
+        // Re-fetching with different context/whitespace changes hunk and line
+        // indices, so drop positional line selections and any open context menu.
+        this.selectedLines = new Set();
+        if (this.contextMenu.visible) {
+          this.contextMenu = { ...this.contextMenu, visible: false };
+        }
+        void this.reloadDiff();
+      }
     });
     this.addEventListener('keydown', this.handleKeydown);
     // Make host focusable for keyboard shortcuts
@@ -1269,11 +1282,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     this.removeEventListener('keydown', this.handleKeydown);
     this.settingsUnsubscribe?.();
     this.settingsUnsubscribe = null;
-    if (this.splitScrollSyncFrame !== null) {
-      cancelAnimationFrame(this.splitScrollSyncFrame);
-      this.splitScrollSyncFrame = null;
-    }
-    this.splitScrollSyncingFrom = null;
+    this.expectedSplitScroll = { left: null, right: null };
   }
 
   willUpdate(changedProperties: Map<string, unknown>): void {
@@ -1617,28 +1626,38 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   private handleSplitPaneScroll(e: Event, side: 'left' | 'right'): void {
     const source = e.currentTarget as HTMLElement | null;
     if (!source) return;
-    if (this.splitScrollSyncingFrom && this.splitScrollSyncingFrom !== side) {
+
+    const expected = this.expectedSplitScroll[side];
+    if (
+      expected &&
+      Math.abs(source.scrollTop - expected.top) <= 1 &&
+      Math.abs(source.scrollLeft - expected.left) <= 1
+    ) {
+      this.expectedSplitScroll[side] = null;
       return;
     }
-    const otherSelector = side === 'left' ? '.split-pane-right' : '.split-pane-left';
+    this.expectedSplitScroll[side] = null;
+
+    const otherSide: 'left' | 'right' = side === 'left' ? 'right' : 'left';
+    const otherSelector = otherSide === 'right' ? '.split-pane-right' : '.split-pane-left';
     const target = this.shadowRoot?.querySelector<HTMLElement>(otherSelector);
     if (!target) return;
 
-    const topChanged = target.scrollTop !== source.scrollTop;
-    const leftChanged = target.scrollLeft !== source.scrollLeft;
-    if (!topChanged && !leftChanged) return;
+    const prevTop = target.scrollTop;
+    const prevLeft = target.scrollLeft;
+    if (prevTop === source.scrollTop && prevLeft === source.scrollLeft) return;
 
-    this.splitScrollSyncingFrom = side;
-    if (topChanged) target.scrollTop = source.scrollTop;
-    if (leftChanged) target.scrollLeft = source.scrollLeft;
+    if (prevTop !== source.scrollTop) target.scrollTop = source.scrollTop;
+    if (prevLeft !== source.scrollLeft) target.scrollLeft = source.scrollLeft;
 
-    if (this.splitScrollSyncFrame !== null) {
-      cancelAnimationFrame(this.splitScrollSyncFrame);
+    // Read back the browser's clamped values so we recognize and ignore the
+    // target's asynchronous echo scroll event without pulling the source back.
+    if (target.scrollTop !== prevTop || target.scrollLeft !== prevLeft) {
+      this.expectedSplitScroll[otherSide] = {
+        top: target.scrollTop,
+        left: target.scrollLeft,
+      };
     }
-    this.splitScrollSyncFrame = requestAnimationFrame(() => {
-      this.splitScrollSyncingFrom = null;
-      this.splitScrollSyncFrame = null;
-    });
   }
 
   private handleIgnoreWhitespaceChange(e: Event): void {
@@ -1660,8 +1679,15 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   /**
    * The empty-diff message. When a whitespace mode is active, "no changes" is
    * misleading on its own — the file does differ, git is just not showing it.
+   * Similarly, when a diff is truncated to zero hunks (for example, a large
+   * file in whole-file mode whose single hunk exceeds the initial line cap),
+   * direct the user to the "Load full diff" action instead of claiming there
+   * are no changes.
    */
   private get emptyDiffMessage(): string {
+    if (this.diff?.truncated) {
+      return 'Diff exceeds the display limit — click "Load full diff" above to view all lines.';
+    }
     if (this.ignoreWhitespace === 'none') return 'No changes in this file';
     const label =
       DIFF_WHITESPACE_MODES.find((m) => m.value === this.ignoreWhitespace)?.label ??

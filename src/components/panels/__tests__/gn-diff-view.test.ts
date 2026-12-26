@@ -2212,13 +2212,109 @@ describe('gn-diff-view', () => {
       expect(rightTop).to.equal(120);
       expect(rightLeft).to.equal(40);
 
-      // Wait one animation frame for sync lock to clear, then scroll right -> left
+      // Simulate the target's asynchronous echo scroll event in the next frame
       await new Promise((resolve) => requestAnimationFrame(resolve));
+      rightPane.dispatchEvent(new Event('scroll'));
+      expect(leftTop).to.equal(120);
+      expect(leftLeft).to.equal(40);
+
+      // Now user scrolls right -> left
       rightTop = 260;
       rightLeft = 15;
       rightPane.dispatchEvent(new Event('scroll'));
       expect(leftTop).to.equal(260);
       expect(leftLeft).to.equal(15);
+    });
+
+    it('does not snap a wider pane back when the target pane clamps and fires an echo scroll', async () => {
+      const el = await renderDiffView();
+      await settleAsyncUpdates(el);
+
+      const splitBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('button[title="Split view"]');
+      splitBtn!.click();
+      await settleAsyncUpdates(el);
+
+      const leftPane = el.shadowRoot!.querySelector<HTMLElement>('.split-pane-left')!;
+      const rightPane = el.shadowRoot!.querySelector<HTMLElement>('.split-pane-right')!;
+
+      let leftTop = 0;
+      let leftLeft = 860;
+      let rightTop = 0;
+      let rightLeft = 0;
+      Object.defineProperty(leftPane, 'scrollTop', {
+        get: () => leftTop,
+        set: (v: number) => { leftTop = v; },
+        configurable: true,
+      });
+      Object.defineProperty(leftPane, 'scrollLeft', {
+        get: () => leftLeft,
+        set: (v: number) => { leftLeft = v; },
+        configurable: true,
+      });
+      Object.defineProperty(rightPane, 'scrollTop', {
+        get: () => rightTop,
+        set: (v: number) => { rightTop = Math.min(v, 500); },
+        configurable: true,
+      });
+      Object.defineProperty(rightPane, 'scrollLeft', {
+        get: () => rightLeft,
+        set: (v: number) => { rightLeft = Math.min(v, 80); },
+        configurable: true,
+      });
+
+      // Left pane scrolls right to 860; right pane clamps to 80
+      leftPane.dispatchEvent(new Event('scroll'));
+      expect(rightLeft).to.equal(80);
+
+      // Next frame: right pane fires its asynchronous echo scroll at clamped 80
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      rightPane.dispatchEvent(new Event('scroll'));
+      expect(leftLeft, 'echo scroll must not pull left pane back to 80').to.equal(860);
+
+      // Subsequent vertical scroll on left pane still keeps leftLeft at 860
+      leftTop = 40;
+      leftPane.dispatchEvent(new Event('scroll'));
+      expect(rightTop).to.equal(40);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      rightPane.dispatchEvent(new Event('scroll'));
+      expect(leftLeft, 'vertical scroll after clamp must preserve leftLeft').to.equal(860);
+    });
+
+    it('clears positional line selections and context menu when toggling whole-file mode', async () => {
+      const el = await renderDiffView();
+      await settleAsyncUpdates(el);
+
+      const view = el as unknown as {
+        selectedLines: Set<string>;
+        contextMenu: { visible: boolean; x: number; y: number; line: DiffLine | null; hunk: DiffHunk | null };
+      };
+      view.selectedLines = new Set(['0-1']);
+      view.contextMenu = { visible: true, x: 10, y: 10, line: null, hunk: null };
+
+      const fullFileBtn = el.shadowRoot!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show whole file"]'
+      )!;
+      fullFileBtn.click();
+      await settleAsyncUpdates(el);
+
+      expect(view.selectedLines.size, 'positional line selections cleared on option reload').to.equal(0);
+      expect(view.contextMenu.visible).to.be.false;
+    });
+
+    it('prompts to load full diff instead of claiming no changes when truncated to zero hunks', async () => {
+      setupDefaultMocks({
+        diff: makeDiffFile({
+          hunks: [],
+          truncated: true,
+          totalLines: 4500,
+        }),
+      });
+      const el = await renderDiffView();
+      await settleAsyncUpdates(el);
+
+      const empty = el.shadowRoot!.querySelector('.empty')?.textContent ?? '';
+      expect(empty).to.contain('Load full diff');
+      expect(empty).to.not.contain('No changes in this file');
     });
 
     it('shows the loading state while the re-fetch is in flight', async () => {
