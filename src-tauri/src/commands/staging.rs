@@ -1403,11 +1403,21 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         } else {
             &[]
         };
-        let wt_has_only_crlf_lines = non_final_wt_lines.iter().all(|l| l.ends_with(b"\r"));
+        let non_final_index_lines = if blob.content().ends_with(b"\n") {
+            &index_lines[..]
+        } else if !index_lines.is_empty() {
+            &index_lines[..index_lines.len() - 1]
+        } else {
+            &[]
+        };
         let worktree_uses_crlf = !non_final_wt_lines.is_empty()
-            && wt_has_only_crlf_lines
+            && non_final_wt_lines.iter().all(|l| l.ends_with(b"\r"))
             && !index_lines.is_empty()
             && index_lines.iter().all(|l| !l.ends_with(b"\r"));
+        let wt_converts_crlf_to_lf = !non_final_wt_lines.is_empty()
+            && non_final_wt_lines.iter().all(|l| !l.ends_with(b"\r"))
+            && !non_final_index_lines.is_empty()
+            && non_final_index_lines.iter().all(|l| l.ends_with(b"\r"));
 
         // Validate every hunk against BOTH the index (`-old`), the working tree
         // (`+new`), and the live unstaged diff in a single whitespace mode.
@@ -1609,7 +1619,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                             if was_unterminated_eof
                                 && i + 1 < hunk.old_count
                                 && !line.ends_with(b"\r")
-                                && ((wt_has_only_crlf_lines
+                                && ((!wt_converts_crlf_to_lf
                                     && index_lines[hunk.old_start - 1 + i].ends_with(b"\r"))
                                     || (worktree_uses_crlf && !patch_converts_lf_to_crlf))
                             {
@@ -1639,7 +1649,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 && splice_start > 0
                 && hunk.old_count > 0
                 && !file_lines[splice_start - 1].ends_with(b"\r")
-                && ((wt_has_only_crlf_lines && index_lines[hunk.old_start - 2].ends_with(b"\r"))
+                && ((!wt_converts_crlf_to_lf && index_lines[hunk.old_start - 2].ends_with(b"\r"))
                     || (worktree_uses_crlf && !patch_converts_lf_to_crlf))
             {
                 file_lines[splice_start - 1].push(b'\r');
@@ -4090,6 +4100,7 @@ mod tests {
                 ("del_eof.txt", "a\nb\n"),
                 ("del_eof_crlf.txt", "p\r\na\r\nb\r\n"),
                 ("del_eof_lf_idx.txt", "x\na\nb\n"),
+                ("del_eof_mixed.txt", "p\na\r\nb\r\n"),
             ],
         );
         // LF case: worktree deleted `b\n` and removed the trailing newline on `a`;
@@ -4163,6 +4174,31 @@ mod tests {
             std::fs::read(repo.path.join("del_eof_crlf.txt")).unwrap(),
             b"p\na\nb\r\n",
             "must not inject CR onto an LF worktree predecessor when non-final worktree lines are LF"
+        );
+
+        // Mixed-EOL index (`p\na\r\nb\r\n`) + worktree `p\na`: `p` was already LF in the index,
+        // so `a` must regain its original `\r` in both context-bearing and -U0 diffs.
+        std::fs::write(repo.path.join("del_eof_mixed.txt"), "p\na").unwrap();
+        let patch_mixed_ctx = "--- a/del_eof_mixed.txt\n+++ b/del_eof_mixed.txt\n@@ -1,3 +1,2 @@\n p\n a\n\\ No newline at end of file\n-b\r\n";
+        discard_hunk(repo.path_str(), patch_mixed_ctx.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("del_eof_mixed.txt")).unwrap(),
+            b"p\na\r\nb\r\n",
+            "mixed-EOL index must restore predecessor CRLF separator on context-bearing EOF deletion"
+        );
+
+        std::fs::write(repo.path.join("del_eof_mixed.txt"), "p\na").unwrap();
+        let patch_mixed_u0 =
+            "--- a/del_eof_mixed.txt\n+++ b/del_eof_mixed.txt\n@@ -3 +2,0 @@\n-b\r\n";
+        discard_hunk(repo.path_str(), patch_mixed_u0.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("del_eof_mixed.txt")).unwrap(),
+            b"p\na\r\nb\r\n",
+            "mixed-EOL index must restore predecessor CRLF separator on zero-context EOF deletion"
         );
     }
 }
