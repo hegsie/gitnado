@@ -1119,9 +1119,14 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     }
   };
 
+  private readonly handleSettingsChangedEvent = (): void => {
+    void this.checkDiffToolAvailability();
+  };
+
   connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener('click', this.handleDocumentClick);
+    window.addEventListener('settings-changed', this.handleSettingsChangedEvent);
     // Word wrap comes from the shared setting, so the Settings dialog toggle and
     // the toolbar button below stay in step.
     const initial = settingsStore.getState();
@@ -1150,6 +1155,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener('click', this.handleDocumentClick);
+    window.removeEventListener('settings-changed', this.handleSettingsChangedEvent);
     this.removeEventListener('keydown', this.handleKeydown);
     this.settingsUnsubscribe?.();
     this.settingsUnsubscribe = null;

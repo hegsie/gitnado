@@ -109,9 +109,12 @@ Rules:
 - Use imperative mood ("validate OAuth state parameter", not "validated")
 - Return ONLY the single-line stash message with no quotes or markdown fences"#;
 
-/// Check security policy for the active provider before making an AI request.
-fn guard_ai_request(service: &AiService) -> Result<(), String> {
-    match service.active_provider_endpoint() {
+/// Check security policy for the provider that will serve `tier` before making an AI request.
+fn guard_ai_request_for_tier(
+    service: &AiService,
+    tier: crate::services::ai::AiTaskTier,
+) -> Result<(), String> {
+    match service.endpoint_for_tier(tier) {
         Some(endpoint) => {
             crate::services::security::guard_endpoint(&endpoint).map_err(|e| e.to_string())
         }
@@ -158,7 +161,7 @@ pub async fn explain_git_target(
     .map_err(|e| e.to_string())?;
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, crate::services::ai::AiTaskTier::CodeReview)?;
 
     let (_provider, provider_type, _model) = service
         .resolve_provider_for_tier(crate::services::ai::AiTaskTier::CodeReview)
@@ -244,7 +247,7 @@ pub async fn suggest_branch_name(
     .map_err(|e| e.to_string())?;
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, crate::services::ai::AiTaskTier::FastText)?;
 
     let response = service
         .generate_text_for_feature(
@@ -278,7 +281,7 @@ pub async fn suggest_stash_message(
     .map_err(|e| e.to_string())?;
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, crate::services::ai::AiTaskTier::FastText)?;
 
     let response = service
         .generate_text_for_feature(

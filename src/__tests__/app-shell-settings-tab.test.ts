@@ -1,0 +1,174 @@
+let cbId = 0;
+(globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
+  invoke: (command: string) => {
+    if (command === 'get_ai_providers' || command === 'list_diff_tools' || command === 'get_available_merge_tools') {
+      return Promise.resolve([]);
+    }
+    return Promise.resolve(null);
+  },
+  transformCallback: () => cbId++,
+};
+(globalThis as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+  convertCallback: () => 0,
+  unregisterListener: () => {},
+};
+
+import { expect, fixture, html } from '@open-wc/testing';
+import type { AppShell } from '../app-shell.ts';
+import '../app-shell.ts';
+import { dialogs, repositoryStore } from '../stores/index.ts';
+import type { Repository } from '../types/git.types.ts';
+
+function mockRepo(path: string, name: string): Repository {
+  return {
+    path,
+    name,
+    isValid: true,
+    isBare: false,
+    headRef: 'main',
+    detachedHeadOid: null,
+    state: 'clean',
+    isShallow: false,
+    isPartialClone: false,
+    cloneFilter: null,
+  };
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+describe('app-shell settings tab integration', () => {
+  beforeEach(() => {
+    repositoryStore.getState().reset();
+    dialogs.close('settings');
+  });
+
+  afterEach(() => {
+    repositoryStore.getState().reset();
+    dialogs.close('settings');
+  });
+
+  it('opens settings in the center pane without a repo and closes via Escape or close event', async () => {
+    const el = await fixture<AppShell>(html`<gn-app-shell></gn-app-shell>`);
+    await el.updateComplete;
+
+    // Palette command routes through openSettings()
+    const commands = (el as any).getPaletteCommands() as Array<{ id: string; action: () => void }>;
+    const settingsCmd = commands.find((c) => c.id === 'settings')!;
+    settingsCmd.action();
+    await el.updateComplete;
+
+    expect(dialogs.isOpen('settings')).to.be.true;
+    expect((el as any).settingsActive).to.be.true;
+    expect(el.shadowRoot!.querySelector('main.settings-pane gn-settings-dialog')).to.exist;
+    expect(el.shadowRoot!.querySelector('gn-modal')).to.satisfy(
+      () => !el.shadowRoot!.querySelector('gn-modal gn-settings-dialog'),
+    );
+
+    // Escape closes active settings tab
+    (el as any).handleCloseOverlay();
+    await el.updateComplete;
+    expect(dialogs.isOpen('settings')).to.be.false;
+    expect((el as any).settingsActive).to.be.false;
+  });
+
+  it('switches between repo tabs and settings tab, cycles with Ctrl+Tab, and closes active tab on Close Tab menu action', async () => {
+    repositoryStore.getState().addRepository(mockRepo('/repo/one', 'one'));
+    const el = await fixture<AppShell>(html`<gn-app-shell></gn-app-shell>`);
+    await el.updateComplete;
+
+    // Single tab: cycleRepositoryTab is a no-op
+    (el as any).cycleRepositoryTab(1);
+    expect(repositoryStore.getState().activeIndex).to.equal(0);
+
+    // Open settings via toolbar event
+    const toolbar = el.shadowRoot!.querySelector('gn-toolbar')!;
+    toolbar.dispatchEvent(new CustomEvent('open-settings'));
+    await el.updateComplete;
+
+    expect(dialogs.isOpen('settings')).to.be.true;
+    expect((el as any).settingsActive).to.be.true;
+    expect(el.shadowRoot!.querySelector<HTMLElement>('main.settings-pane')!.hidden).to.be.false;
+
+    // Selecting repository tab hides settings pane while keeping settings tab open
+    toolbar.dispatchEvent(new CustomEvent('select-repository'));
+    await el.updateComplete;
+    expect(dialogs.isOpen('settings')).to.be.true;
+    expect((el as any).settingsActive).to.be.false;
+    expect(el.shadowRoot!.querySelector<HTMLElement>('main.settings-pane')!.hidden).to.be.true;
+
+    // Opening an unrelated dialog while settings is already open does not reactivate settings
+    dialogs.open('shortcuts');
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.false;
+    dialogs.close('shortcuts');
+    await el.updateComplete;
+
+    // Cmd/Ctrl+2 selects the Settings tab (index === openRepositories.length)
+    const mod = navigator.platform.toLowerCase().includes('mac') ? { metaKey: true } : { ctrlKey: true };
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '2', ...mod, bubbles: true }));
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+
+    // Cmd/Ctrl+1 switches back to repo 0
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '1', ...mod, bubbles: true }));
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.false;
+    expect(repositoryStore.getState().activeIndex).to.equal(0);
+
+    // Out-of-range tab index (Cmd/Ctrl+9) is a no-op
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '9', ...mod, bubbles: true }));
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.false;
+    expect(repositoryStore.getState().activeIndex).to.equal(0);
+
+    // Cycle forward from repo 0 -> settings tab, and forward again -> repo 0
+    (el as any).cycleRepositoryTab(1);
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+
+    (el as any).cycleRepositoryTab(1);
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.false;
+    expect(repositoryStore.getState().activeIndex).to.equal(0);
+
+    // Cycle backward from repo 0 -> settings tab
+    (el as any).cycleRepositoryTab(-1);
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+
+    // Opening a new repository switches away from settings tab
+    repositoryStore.getState().addRepository(mockRepo('/repo/two', 'two'));
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.false;
+
+    // Close Tab menu action closes settings tab when settingsActive is true (without closing repos)
+    (el as any).openSettings();
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+    (el as any).appMenuShellHandlers().closeRepositoryTab();
+    await el.updateComplete;
+    expect(dialogs.isOpen('settings')).to.be.false;
+    expect((el as any).settingsActive).to.be.false;
+    expect(repositoryStore.getState().openRepositories).to.have.lengthOf(2);
+
+    // Close Tab menu action closes active repository when settingsActive is false
+    (el as any).appMenuShellHandlers().closeRepositoryTab();
+    await el.updateComplete;
+    expect(repositoryStore.getState().openRepositories).to.have.lengthOf(1);
+
+    // Toolbar close-settings event closes settings tab
+    (el as any).openSettings();
+    await el.updateComplete;
+    toolbar.dispatchEvent(new CustomEvent('close-settings'));
+    await el.updateComplete;
+    expect(dialogs.isOpen('settings')).to.be.false;
+
+    // Opening settings directly through dialogStore also activates the settings tab
+    dialogs.open('settings');
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+    dialogs.close('settings');
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.false;
+  });
+});

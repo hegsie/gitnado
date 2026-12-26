@@ -894,6 +894,68 @@ describe('gn-toolbar repository tabs', () => {
     });
   });
 
+  describe('settings tab', () => {
+    it('hides the no-repos placeholder when the Settings tab is open and marks active states', async () => {
+      const el = await createToolbar();
+      expect(el.shadowRoot!.querySelector('.no-repos')).to.exist;
+
+      el.settingsOpen = true;
+      el.settingsActive = true;
+      el.settingsLabel = 'Paramètres';
+      await el.updateComplete;
+
+      expect(el.shadowRoot!.querySelector('.no-repos')).to.not.exist;
+      const settingsTab = el.shadowRoot!.querySelector<HTMLButtonElement>('.tab.active');
+      expect(settingsTab).to.exist;
+      expect(settingsTab!.getAttribute('aria-selected')).to.equal('true');
+      expect(settingsTab!.textContent?.trim()).to.equal('Paramètres');
+      expect(el.shadowRoot!.querySelector('.menu-btn[aria-label="Settings"]')?.classList.contains('active')).to.be.true;
+
+      el.settingsActive = false;
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.tab[aria-selected="false"]')).to.exist;
+      expect(el.shadowRoot!.querySelector('.menu-btn[aria-label="Settings"]')?.classList.contains('active')).to.be.false;
+    });
+
+    it('dispatches select-repository on repo tab click and close-settings on click, middle-click, and keyboard', async () => {
+      repositoryStore.getState().addRepository(mockRepo('/repo/one', 'one'));
+      const el = await createToolbar();
+      el.settingsOpen = true;
+      el.settingsActive = true;
+      await el.updateComplete;
+
+      let repoSelected = 0;
+      let settingsClosed = 0;
+      el.addEventListener('select-repository', () => { repoSelected++; });
+      el.addEventListener('close-settings', () => { settingsClosed++; });
+
+      const repoTab = el.shadowRoot!.querySelector<HTMLButtonElement>('.tab[aria-label="one"]')!;
+      expect(repoTab.classList.contains('active')).to.be.false;
+      repoTab.click();
+      expect(repoSelected).to.equal(1);
+
+      const settingsTab = el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.tab')[1];
+      settingsTab.dispatchEvent(new MouseEvent('auxclick', { button: 0, bubbles: true }));
+      expect(settingsClosed).to.equal(0);
+
+      settingsTab.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }));
+      expect(settingsClosed).to.equal(1);
+
+      const closeBtn = settingsTab.querySelector<HTMLElement>('.tab-close[aria-label="Close Settings tab"]')!;
+      closeBtn.click();
+      expect(settingsClosed).to.equal(2);
+
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      expect(settingsClosed).to.equal(2);
+
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      expect(settingsClosed).to.equal(3);
+
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      expect(settingsClosed).to.equal(4);
+    });
+  });
+
   describe('event surface', () => {
     // app-shell used to carry an `@repository-refresh` binding on <gn-toolbar>
     // that could never fire: neither the toolbar nor the clone/init dialogs it

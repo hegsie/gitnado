@@ -390,6 +390,15 @@ export class AppShell extends LitElement {
         position: relative;
       }
 
+      .center-panel[hidden], .settings-pane[hidden] {
+        display: none;
+      }
+
+      .settings-pane {
+        overflow: hidden;
+        background: var(--color-bg-primary);
+      }
+
       .output-panel-container {
         height: 240px;
         flex-shrink: 0;
@@ -1001,6 +1010,7 @@ export class AppShell extends LitElement {
    * exactly as it did when each dialog had its own `@state()` flag.
    */
   @state() private dialogVersion = 0;
+  @state() private settingsActive = false;
   private get showJiraDialog(): boolean {
     return dialogs.isOpen('jira');
   }
@@ -1295,9 +1305,15 @@ export class AppShell extends LitElement {
   private cycleRepositoryTab(offset: number): void {
     const state = repositoryStore.getState();
     const count = state.openRepositories.length;
-    if (count < 2) return;
-    const next = (state.activeIndex + offset + count) % count;
-    state.setActiveIndex(next);
+    const total = count + (dialogs.isOpen('settings') ? 1 : 0);
+    if (total < 2) return;
+    const current = this.settingsActive ? count : state.activeIndex;
+    const next = (current + offset + total) % total;
+    if (next === count) this.settingsActive = true;
+    else {
+      this.settingsActive = false;
+      state.setActiveIndex(next);
+    }
   }
 
   // Route file-watcher events. Events for the active repo trigger a
@@ -1798,14 +1814,18 @@ export class AppShell extends LitElement {
     // store is module state and outlives an instance, so it is cleared here
     // rather than inherited from whatever the previous shell left open.
     dialogs.reset();
-    this.unsubscribeDialogs = dialogStore.subscribe(() => {
+    this.unsubscribeDialogs = dialogStore.subscribe((state, previous) => {
+      if (state.openDialogs.settings && !previous.openDialogs.settings) this.settingsActive = true;
+      if (!state.openDialogs.settings) this.settingsActive = false;
       this.dialogVersion++;
     });
 
+    this.activeRepository = repositoryStore.getState().getActiveRepository();
     this.unsubscribe = repositoryStore.subscribe((state) => {
       const newActiveRepo = state.getActiveRepository();
       const repoChanged = this.activeRepository?.repository.path !== newActiveRepo?.repository.path;
       this.activeRepository = newActiveRepo;
+      if (repoChanged && newActiveRepo) this.settingsActive = false;
 
       // Repository-scoped menu items must be greyed out the moment the last
       // tab closes, and live again the moment one opens.
@@ -2254,7 +2274,7 @@ export class AppShell extends LitElement {
       commit: () => {/* handled by commit panel */},
       refresh: () => this.handleRefresh(),
       search: () => this.handleToggleSearch(),
-      openSettings: () => { dialogs.open('settings'); },
+      openSettings: () => this.openSettings(),
       openShortcuts: () => { dialogs.open('shortcuts'); },
       toggleLeftPanel: () => this.toggleLeftPanel(),
       toggleRightPanel: () => uiStore.getState().togglePanel('right'),
@@ -2272,7 +2292,15 @@ export class AppShell extends LitElement {
       closeDiff: () => this.handleCloseOverlay(),
       nextTab: () => this.cycleRepositoryTab(1),
       previousTab: () => this.cycleRepositoryTab(-1),
-      selectTab: (index) => repositoryStore.getState().setActiveIndex(index),
+      selectTab: (index) => {
+        const state = repositoryStore.getState();
+        if (dialogs.isOpen('settings') && index === state.openRepositories.length) {
+          this.settingsActive = true;
+        } else if (index >= 0 && index < state.openRepositories.length) {
+          this.settingsActive = false;
+          state.setActiveIndex(index);
+        }
+      },
     });
 
     // Wire the native application menu. AFTER registerDefaultShortcuts, so the
@@ -2614,6 +2642,8 @@ export class AppShell extends LitElement {
       this.contextMenu = { ...this.contextMenu, visible: false };
     } else if (this.refContextMenu.visible) {
       this.refContextMenu = { ...this.refContextMenu, visible: false };
+    } else if (this.settingsActive) {
+      this.handleCloseSettings();
     } else if (dialogs.isOpen('diff')) {
       this.handleCloseDiff();
     } else if (dialogs.isOpen('blame')) {
@@ -3719,8 +3749,13 @@ export class AppShell extends LitElement {
   };
 
   private handleOpenSettings = (): void => {
-    dialogs.open('settings');
+    this.openSettings();
   };
+
+  openSettings(): void {
+    this.settingsActive = true;
+    dialogs.open('settings');
+  }
 
   /** Unlisten for the webview's OS drag/drop events. */
   private dropUnlisten?: UnlistenFn;
@@ -5140,7 +5175,20 @@ export class AppShell extends LitElement {
   }
 
   private handleCloseSettings(): void {
+    this.settingsActive = false;
     dialogs.close('settings');
+  }
+
+  private renderSettingsPane() {
+    return html`
+      <main id=${this.settingsActive ? 'main-content' : nothing}
+        class="center-panel settings-pane" ?hidden=${!this.settingsActive} tabindex="-1">
+        <gn-settings-dialog
+          @close=${this.handleCloseSettings}
+          @open-profile-manager=${() => { dialogs.open('profileManager'); }}
+        ></gn-settings-dialog>
+      </main>
+    `;
   }
 
   private handleBlameCommitClick(e: CustomEvent<{ oid: string }>): void {
@@ -5367,9 +5415,15 @@ export class AppShell extends LitElement {
       openRepository: () => this.dispatchToToolbar('open-repository', 'Open Repository'),
       cloneRepository: () => this.dispatchToToolbar('clone-repository', 'Clone Repository'),
       initRepository: () => this.dispatchToToolbar('init-repository', 'New Repository'),
-      closeRepositoryTab: this.requiresRepository(() => {
-        repositoryStore.getState().removeRepository(this.activeRepository!.repository.path);
-      }),
+      closeRepositoryTab: () => {
+        if (this.settingsActive) {
+          this.handleCloseSettings();
+          return;
+        }
+        this.requiresRepository(() => {
+          repositoryStore.getState().removeRepository(this.activeRepository!.repository.path);
+        })();
+      },
       // The palette lists every branch with its checkout action; opening it is
       // the branch switcher, rather than a second one built for the menu. It
       // opens PRE-FILTERED to those entries — a menu item named "Switch Branch…"
@@ -6224,7 +6278,12 @@ export class AppShell extends LitElement {
       ${this.renderWindowDropOverlay()}
 
       <gn-toolbar
-        @open-settings=${() => { dialogs.open('settings'); }}
+        .settingsOpen=${dialogs.isOpen('settings')}
+        .settingsActive=${this.settingsActive}
+        .settingsLabel=${msg('Settings')}
+        @open-settings=${this.handleOpenSettings}
+        @close-settings=${this.handleCloseSettings}
+        @select-repository=${() => { this.settingsActive = false; }}
         @open-shortcuts=${() => { dialogs.open('shortcuts'); }}
         @open-command-palette=${() => {
             // Through openCommandPalette, like Ctrl+P. Setting the flag alone
@@ -6293,7 +6352,7 @@ export class AppShell extends LitElement {
                 @mousedown=${(e: MouseEvent) => this.handleResizeStart(e, 'left')}
               ></div>
 
-              <main id="main-content" class="center-panel" tabindex="-1">
+              <main id=${this.settingsActive ? nothing : 'main-content'} class="center-panel" ?hidden=${this.settingsActive} tabindex="-1">
                 ${this.activeRepository.repository.state !== 'clean' || this.hasConflictedFiles
                   ? html`
                       <div class="operation-banner ${this.activeRepository.repository.state}">
@@ -6459,6 +6518,7 @@ export class AppShell extends LitElement {
                     `
                   : ''}
               </main>
+              ${dialogs.isOpen('settings') ? this.renderSettingsPane() : nothing}
 
               ${this.rightPanelVisible ? html`
                 <div
@@ -6482,7 +6542,7 @@ export class AppShell extends LitElement {
                   <gn-right-panel
                     .commit=${this.selectedCommit}
                     .refs=${this.selectedCommitRefs}
-                    @open-settings=${() => { dialogs.open('settings'); }}
+                    @open-settings=${this.handleOpenSettings}
                     @tab-changed=${(e: CustomEvent) => { this.activeRightPanelTab = e.detail?.tab; }}
                   ></gn-right-panel>
                 </aside>
@@ -6507,28 +6567,15 @@ export class AppShell extends LitElement {
               ></gn-context-dashboard>
             </footer>
           `
-        : html`<gn-welcome
+        : this.settingsActive && dialogs.isOpen('settings')
+          ? html`<div class="main-content">${this.renderSettingsPane()}</div>`
+          : html`<gn-welcome
             .dragActive=${this.fileDragActive}
             @open-workspace-manager=${() => { dialogs.open('workspaceManager'); }}
             @open-profile-manager=${() => { dialogs.open('profileManager'); }}
             @open-repository-scan=${this.handleOpenRepositoryScan}
             @manage-accounts=${this.handleManageAccounts}
           ></gn-welcome>`}
-
-      ${dialogs.isOpen('settings')
-        ? html`
-            <gn-modal
-              open
-              modalTitle=${msg('Settings')}
-              @close=${this.handleCloseSettings}
-            >
-              <gn-settings-dialog
-                @close=${this.handleCloseSettings}
-                @open-profile-manager=${() => { dialogs.open('profileManager'); }}
-              ></gn-settings-dialog>
-            </gn-modal>
-          `
-        : ''}
 
       ${dialogs.isOpen('conflict') && this.conflictDialogConfig
         ? html`

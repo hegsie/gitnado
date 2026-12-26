@@ -1355,9 +1355,10 @@ test.describe('Language setting', () => {
     await openSettings(page);
     await languageSelect(page).selectOption('fr');
 
-    // The dialog the user is looking at...
+    // The settings view the user is looking at...
     await expect(page.locator('gn-settings-dialog .section-title').first()).toHaveText('Apparence');
-    // ...and the welcome screen behind it, both in the new language.
+    // ...and the welcome screen once the settings tab is closed, both in the new language.
+    await page.keyboard.press('Escape');
     await expect(app.welcomeTagline).toHaveText('Un client Git puissant et open source');
     // The Open/Clone/Init actions, in order — the page object finds them by
     // their English text, which is exactly what has just changed.
@@ -1372,17 +1373,18 @@ test.describe('Language setting', () => {
   test('switching back to English restores the English UI', async ({ page }) => {
     await openSettings(page);
     await languageSelect(page).selectOption('fr');
-    await expect(app.welcomeTagline).toHaveText('Un client Git puissant et open source');
+    await expect(page.locator('gn-settings-dialog .section-title').first()).toHaveText('Apparence');
 
     await languageSelect(page).selectOption('en');
     await expect(page.locator('gn-settings-dialog .section-title').first()).toHaveText('Appearance');
+    await page.keyboard.press('Escape');
     await expect(app.welcomeTagline).toHaveText('A powerful, open-source Git client');
   });
 
   test('the chosen language is remembered on the next launch', async ({ page }) => {
     await openSettings(page);
     await languageSelect(page).selectOption('fr');
-    await expect(app.welcomeTagline).toHaveText('Un client Git puissant et open source');
+    await expect(page.locator('gn-settings-dialog .section-title').first()).toHaveText('Apparence');
 
     await page.reload();
     await app.waitForReady();

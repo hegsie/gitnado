@@ -43,8 +43,14 @@ struct ResponseMessage {
     content: String,
 }
 
-/// GitHub Models available models (subset of what's available)
-const COPILOT_MODELS: &[&str] = &["gpt-4o", "gpt-4o-mini", "o1-mini", "o1-preview"];
+/// GitHub Models available models (curated current selection)
+const COPILOT_MODELS: &[&str] = &[
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.4",
+    "claude-sonnet-5-6",
+    "gemini-4-neon",
+];
 
 /// GitHub Models provider implementation
 pub struct GithubCopilotProvider {
@@ -67,6 +73,11 @@ impl GithubCopilotProvider {
     fn chat_url(&self) -> String {
         format!("{}/chat/completions", self.endpoint.trim_end_matches('/'))
     }
+
+    /// Build the models catalog endpoint URL used for lightweight token verification
+    fn models_url(&self) -> String {
+        format!("{}/models", self.endpoint.trim_end_matches('/'))
+    }
 }
 
 #[async_trait]
@@ -82,6 +93,31 @@ impl AiProvider for GithubCopilotProvider {
     async fn is_available(&self) -> bool {
         // GitHub Models requires a token
         self.api_key.is_some()
+    }
+
+    async fn verify_connection(&self) -> Result<bool, String> {
+        let Some(api_key) = self.api_key.as_deref() else {
+            return Ok(false);
+        };
+
+        let response = self
+            .client
+            .get(self.models_url())
+            .header("Authorization", format!("Bearer {}", api_key))
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to connect to GitHub Models: {}", e))?;
+
+        if response.status().is_success() {
+            Ok(true)
+        } else if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            || response.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            Ok(false)
+        } else {
+            Err(format!("GitHub Models API returned {}", response.status()))
+        }
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
@@ -272,11 +308,57 @@ fn parse_commit_message(text: &str) -> Result<GeneratedCommitMessage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_status_server(status_line: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        format!("http://{}", addr)
+    }
 
     #[test]
     fn test_copilot_models() {
-        assert!(COPILOT_MODELS.contains(&"gpt-4o"));
-        assert!(COPILOT_MODELS.contains(&"gpt-4o-mini"));
+        assert!(COPILOT_MODELS.contains(&"gpt-5.4-mini"));
+        assert!(COPILOT_MODELS.contains(&"gpt-5.4-nano"));
+        assert!(COPILOT_MODELS.contains(&"claude-sonnet-5-6"));
+        assert!(COPILOT_MODELS.contains(&"gemini-4-neon"));
+        assert!(!COPILOT_MODELS.contains(&"o1-preview"));
+        assert!(!COPILOT_MODELS.contains(&"o1-mini"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_connection_checks_token_against_models_endpoint() {
+        let missing = GithubCopilotProvider::new("http://127.0.0.1:1".to_string(), None);
+        assert_eq!(missing.verify_connection().await.unwrap(), false);
+
+        let ok_url = spawn_status_server("200 OK").await;
+        let ok_provider = GithubCopilotProvider::new(ok_url, Some("ghp_valid".to_string()));
+        assert_eq!(ok_provider.verify_connection().await.unwrap(), true);
+
+        for status in ["401 Unauthorized", "403 Forbidden"] {
+            let url = spawn_status_server(status).await;
+            let provider = GithubCopilotProvider::new(url, Some("bad".to_string()));
+            assert_eq!(provider.verify_connection().await.unwrap(), false);
+        }
+
+        let err_url = spawn_status_server("500 Internal Server Error").await;
+        let err_provider = GithubCopilotProvider::new(err_url, Some("ghp_valid".to_string()));
+        assert!(err_provider.verify_connection().await.is_err());
+
+        let unreachable =
+            GithubCopilotProvider::new("http://127.0.0.1:1".to_string(), Some("t".to_string()));
+        assert!(unreachable.verify_connection().await.is_err());
     }
 
     #[test]

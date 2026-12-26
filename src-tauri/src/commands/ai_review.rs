@@ -127,9 +127,12 @@ Rules:
 - Extract any file paths implicated by stack traces, compiler errors, test failures, or recent commit changes into relevantFiles
 "#;
 
-/// Refuse an AI request when the active provider's endpoint is blocked by security policy.
-fn guard_ai_request(service: &AiService) -> Result<(), String> {
-    match service.active_provider_endpoint() {
+/// Refuse an AI request when the provider serving `tier` is blocked by security policy.
+fn guard_ai_request_for_tier(
+    service: &AiService,
+    tier: crate::services::ai::AiTaskTier,
+) -> Result<(), String> {
+    match service.endpoint_for_tier(tier) {
         Some(endpoint) => {
             crate::services::security::guard_endpoint(&endpoint).map_err(|e| e.to_string())
         }
@@ -567,7 +570,7 @@ pub async fn review_branch_diff(
     head_ref: Option<String>,
 ) -> Result<AiBranchReviewResult, String> {
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, crate::services::ai::AiTaskTier::CodeReview)?;
 
     let repo_path = path.clone();
     let base = base_ref.clone();
@@ -889,7 +892,7 @@ pub async fn suggest_comment_resolution_patch(
         .join("\n");
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, crate::services::ai::AiTaskTier::CodeReview)?;
 
     let user_prompt = format!(
         "File path: {}\nTarget line: {}\nReviewer comment:\n{}\n\nNumbered context (lines {}..={}):\n```\n{}\n```\n\nRaw excerpt (lines {}..={}):\n```\n{}\n```",
@@ -1134,7 +1137,7 @@ pub async fn explain_ci_failure(
     }
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, crate::services::ai::AiTaskTier::CodeReview)?;
 
     let (recent_diff, recent_files) = if let Some(ref repo_path) = path {
         let p = repo_path.trim().to_string();

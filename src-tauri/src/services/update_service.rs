@@ -206,7 +206,7 @@ impl UpdateService {
             loop {
                 tracing::info!("Checking for updates...");
 
-                match classify_tick(check_and_install_update(&app_handle).await) {
+                match classify_tick(check_for_update_scheduled(&app_handle).await) {
                     TickReport::Silent => {}
                     TickReport::Skipped(reason) => {
                         // Offline mode or the allowlist. The timer keeps
@@ -421,6 +421,23 @@ pub async fn check_for_update_manual(app: &tauri::AppHandle) -> Result<UpdateChe
             e
         ))),
     }
+}
+
+/// Scheduled background check for updates: notifies the UI when a new version is
+/// available without downloading, installing, or restarting unattended.
+async fn check_for_update_scheduled(app: &tauri::AppHandle) -> Result<()> {
+    let event = check_for_update_manual(app).await?;
+    if event.update_available {
+        tracing::info!(
+            "Update available: {} -> {}",
+            event.current_version,
+            event.latest_version.as_deref().unwrap_or("unknown")
+        );
+        let _ = app.emit("update-available", event);
+    } else {
+        let _ = app.emit("update-checked", event);
+    }
+    Ok(())
 }
 
 /// Download and install update manually
@@ -696,6 +713,42 @@ mod tests {
             TickReport::Failed(message) => assert!(message.contains("boom")),
             other => panic!("a real failure must still reach the user, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn scheduled_periodic_check_only_notifies_and_never_restarts() {
+        let source = include_str!("update_service.rs").replace("\r\n", "\n");
+        let start_body = source
+            .split_once("pub fn start_periodic_check")
+            .expect("start_periodic_check exists")
+            .1
+            .split_once("\n    /// Stop periodic update checking")
+            .expect("start_periodic_check has a body")
+            .0;
+        assert!(
+            start_body.contains("check_for_update_scheduled"),
+            "periodic checks must use check_for_update_scheduled"
+        );
+        assert!(
+            !start_body.contains("check_and_install_update"),
+            "periodic checks must never auto-install or restart the app unattended"
+        );
+
+        let scheduled_body = source
+            .split_once("async fn check_for_update_scheduled")
+            .expect("check_for_update_scheduled exists")
+            .1
+            .split_once("\n}\n")
+            .expect("check_for_update_scheduled has a body")
+            .0;
+        assert!(
+            !scheduled_body.contains("download_and_install"),
+            "scheduled checks must not download binaries automatically"
+        );
+        assert!(
+            !scheduled_body.contains("restart("),
+            "scheduled checks must never restart the app"
+        );
     }
 
     #[test]

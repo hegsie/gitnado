@@ -80,12 +80,12 @@ impl AiProviderType {
 
     pub fn default_model(&self) -> &'static str {
         match self {
-            AiProviderType::Ollama => "llama3.2",
+            AiProviderType::Ollama => "qwen3:4b",
             AiProviderType::LmStudio => "local-model",
-            AiProviderType::OpenAi => "gpt-4o-mini",
-            AiProviderType::Anthropic => "claude-haiku-4-5",
-            AiProviderType::GithubCopilot => "gpt-4o",
-            AiProviderType::GoogleGemini => "gemini-2.0-flash",
+            AiProviderType::OpenAi => "gpt-5.4-mini",
+            AiProviderType::Anthropic => "claude-haiku-5-5",
+            AiProviderType::GithubCopilot => "gpt-5.4-mini",
+            AiProviderType::GoogleGemini => "gemini-3.5-flash-lite",
             AiProviderType::LocalInference => "local",
         }
     }
@@ -182,6 +182,16 @@ pub trait AiProvider: Send + Sync {
 
     /// Check if the provider is available (e.g., service is running)
     async fn is_available(&self) -> bool;
+
+    /// Actively verify credentials and connectivity when the user clicks Test.
+    ///
+    /// Defaults to [`is_available`], which already probes local servers and
+    /// OpenAI-compatible endpoints. Cloud providers whose `is_available` only
+    /// checks local key presence override this to perform a lightweight
+    /// authenticated probe.
+    async fn verify_connection(&self) -> Result<bool, String> {
+        Ok(self.is_available().await)
+    }
 
     /// List available models from the provider
     async fn list_models(&self) -> Result<Vec<String>, String>;
@@ -1117,9 +1127,11 @@ impl AiService {
 
     /// Resolve the provider and model for a specific [`AiTaskTier`].
     ///
-    /// Checks if `config.task_routes` has an override for `tier` whose provider
-    /// is available and permitted by `security::guard_endpoint`, otherwise falls
-    /// back to [`AiService::resolve_provider`].
+    /// When `config.task_routes` explicitly configures a provider for `tier`,
+    /// that route is authoritative and never silently substitutes a different
+    /// provider (preventing e.g. a local-only task route from leaking diffs to
+    /// a cloud default provider). When no override exists for `tier`, delegates
+    /// to [`AiService::resolve_provider`].
     pub async fn resolve_provider_for_tier(
         &self,
         tier: AiTaskTier,
@@ -1131,25 +1143,58 @@ impl AiService {
                     tracing::debug!("Lazy model load for tier {:?} skipped: {}", tier, e);
                 }
             }
-            if crate::services::security::guard_endpoint(&self.endpoint_for(pt)).is_ok() {
-                if let Some(provider) = self.providers.get(&pt) {
-                    if provider.is_available().await {
-                        let model = route
-                            .model
-                            .clone()
-                            .filter(|m| !m.trim().is_empty())
-                            .or_else(|| {
-                                self.config.providers.get(&pt).and_then(|s| s.model.clone())
-                            });
-                        return Ok((provider.as_ref(), pt, model));
-                    }
+            if !self.provider_network_allowed(pt) {
+                return Err(format!(
+                    "{} is at {}, which your security settings do not allow reaching. \
+                     Turn off offline mode or allowlist its host in Settings > Security, \
+                     or change the task route in Settings.",
+                    pt.display_name(),
+                    self.endpoint_for(pt)
+                ));
+            }
+            if let Some(provider) = self.providers.get(&pt) {
+                if provider.is_available().await {
+                    let model = route
+                        .model
+                        .clone()
+                        .filter(|m| !m.trim().is_empty())
+                        .or_else(|| {
+                            self.config.providers.get(&pt).and_then(|s| s.model.clone())
+                        });
+                    return Ok((provider.as_ref(), pt, model));
                 }
             }
+
+            let hint = match pt {
+                AiProviderType::LocalInference => {
+                    "Please download and load a model in Settings > Local AI, or change this task route in Settings."
+                }
+                _ if pt.requires_api_key() => {
+                    "Please check its API key in Settings, or change this task route in Settings."
+                }
+                _ => {
+                    "Please make sure it is running, or change this task route in Settings."
+                }
+            };
+            return Err(format!(
+                "{} (routed for this task) is not available. {}",
+                pt.display_name(),
+                hint
+            ));
         }
 
         let (provider, pt) = self.resolve_provider().await?;
         let model = self.config.providers.get(&pt).and_then(|s| s.model.clone());
         Ok((provider, pt, model))
+    }
+
+    /// Endpoint that a request for `tier` will target, preferring any explicit
+    /// per-task route over the global `active_provider`.
+    pub fn endpoint_for_tier(&self, tier: AiTaskTier) -> Option<String> {
+        if let Some(route) = self.config.task_routes.get(&tier) {
+            return Some(self.endpoint_for(route.provider));
+        }
+        self.active_provider_endpoint()
     }
 
     /// Return privacy & routing badge information for the active route (or for
@@ -1198,14 +1243,14 @@ impl AiService {
         Ok(())
     }
 
-    /// Test if a provider is available
+    /// Test if a provider is available and its credentials are valid
     pub async fn test_provider(&self, provider_type: AiProviderType) -> Result<bool, String> {
         let provider = self
             .providers
             .get(&provider_type)
             .ok_or_else(|| format!("Provider {:?} not found", provider_type))?;
 
-        Ok(provider.is_available().await)
+        provider.verify_connection().await
     }
 
     /// Generate a commit message using the active (or `FastText` tier) provider
@@ -2041,7 +2086,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_task_route_override_and_fallback() {
+    async fn test_task_route_override_and_refusal() {
         let _policy = no_policy();
         let dir = tempfile::tempdir().unwrap();
         let mut service = test_service(&dir);
@@ -2055,7 +2100,7 @@ mod tests {
                 AiTaskTier::FastText,
                 Some(AiTaskRoute {
                     provider: AiProviderType::GoogleGemini,
-                    model: Some("gemini-2.5-flash".to_string()),
+                    model: Some("gemini-4-neon".to_string()),
                 }),
             )
             .unwrap();
@@ -2065,30 +2110,99 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pt_fast, AiProviderType::GoogleGemini);
-        assert_eq!(model_fast.as_deref(), Some("gemini-2.5-flash"));
+        assert_eq!(model_fast.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(
+            service.endpoint_for_tier(AiTaskTier::FastText).as_deref(),
+            Some(AiProviderType::GoogleGemini.default_endpoint())
+        );
 
-        // CodeReview has no override, so it falls back to active provider (Anthropic)
+        // CodeReview has no override, so it uses active provider (Anthropic)
         let (_, pt_review, _) = service
             .resolve_provider_for_tier(AiTaskTier::CodeReview)
             .await
             .unwrap();
         assert_eq!(pt_review, AiProviderType::Anthropic);
+        assert_eq!(
+            service.endpoint_for_tier(AiTaskTier::CodeReview).as_deref(),
+            Some(AiProviderType::Anthropic.default_endpoint())
+        );
 
-        // If the routed provider for ReasoningMerge is unavailable, it falls back to active provider
+        // An explicitly routed provider that is unavailable MUST refuse rather
+        // than silently falling back to the global default (especially preventing
+        // local-only task routes from silently leaking diffs to a cloud provider).
         service
             .set_task_route(
                 AiTaskTier::ReasoningMerge,
                 Some(AiTaskRoute {
-                    provider: AiProviderType::OpenAi, // no API key configured
+                    provider: AiProviderType::LocalInference,
                     model: None,
                 }),
             )
             .unwrap();
-        let (_, pt_merge, _) = service
+        let err = match service
             .resolve_provider_for_tier(AiTaskTier::ReasoningMerge)
             .await
+        {
+            Ok((_, pt, _)) => panic!("expected refusal, got {:?}", pt),
+            Err(e) => e,
+        };
+        assert!(err.contains("Local AI (Embedded)"));
+        assert!(err.contains("Settings > Local AI"));
+
+        // API-key provider routed for a tier without a key refuses with key hint
+        service
+            .set_task_route(
+                AiTaskTier::ReasoningMerge,
+                Some(AiTaskRoute {
+                    provider: AiProviderType::OpenAi,
+                    model: None,
+                }),
+            )
             .unwrap();
-        assert_eq!(pt_merge, AiProviderType::Anthropic);
+        let api_err = match service
+            .resolve_provider_for_tier(AiTaskTier::ReasoningMerge)
+            .await
+        {
+            Ok((_, pt, _)) => panic!("expected refusal, got {:?}", pt),
+            Err(e) => e,
+        };
+        assert!(api_err.contains("OpenAI"));
+        assert!(api_err.contains("API key"));
+
+        // Local server provider (Ollama) routed for a tier when unreachable refuses with running hint
+        service
+            .set_endpoint(AiProviderType::Ollama, Some("http://127.0.0.1:1".to_string()))
+            .unwrap();
+        service
+            .set_task_route(
+                AiTaskTier::ReasoningMerge,
+                Some(AiTaskRoute {
+                    provider: AiProviderType::Ollama,
+                    model: None,
+                }),
+            )
+            .unwrap();
+        let local_err = match service
+            .resolve_provider_for_tier(AiTaskTier::ReasoningMerge)
+            .await
+        {
+            Ok((_, pt, _)) => panic!("expected refusal, got {:?}", pt),
+            Err(e) => e,
+        };
+        assert!(local_err.contains("Ollama"));
+        assert!(local_err.contains("running"));
+
+        // Cloud task route blocked by offline mode refuses with security explanation
+        drop(_policy);
+        let _offline = crate::services::security::test_support::offline();
+        let blocked_err = match service
+            .resolve_provider_for_tier(AiTaskTier::FastText)
+            .await
+        {
+            Ok((_, pt, _)) => panic!("expected security refusal, got {:?}", pt),
+            Err(e) => e,
+        };
+        assert!(blocked_err.contains("security settings"));
     }
 
     #[tokio::test]

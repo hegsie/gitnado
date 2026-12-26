@@ -4815,5 +4815,28 @@ describe('gn-merge-editor', () => {
 
       expect((el as unknown as { hasMergeTool: boolean }).hasMergeTool).to.be.false;
     });
+
+    it('re-checks merge tool availability when settings-changed fires while mounted', async () => {
+      setupDefaultMocks();
+      const baseMock = mockInvoke;
+      let configured = false;
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'get_merge_tool_config') {
+          return configured ? { toolName: 'meld', toolCmd: null } : { toolName: null, toolCmd: null };
+        }
+        return baseMock(command, args);
+      };
+
+      const el = await renderEditor();
+      el.repositoryPath = REPO_PATH;
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 10));
+      expect((el as unknown as { hasMergeTool: boolean }).hasMergeTool).to.be.false;
+
+      configured = true;
+      window.dispatchEvent(new CustomEvent('settings-changed'));
+      await new Promise((r) => setTimeout(r, 10));
+      expect((el as unknown as { hasMergeTool: boolean }).hasMergeTool).to.be.true;
+    });
   });
 });

@@ -3282,4 +3282,25 @@ describe('gn-diff-view', () => {
       expect(findCommands('stage_hunk').length).to.equal(0);
     });
   });
+
+  describe('external diff tool refresh on settings-changed', () => {
+    it('re-checks diff tool availability when settings-changed fires while mounted', async () => {
+      let configured = false;
+      mockInvoke = async (command: string) => {
+        if (command === 'get_diff_tool') {
+          return configured ? { tool: 'meld', cmd: null } : { tool: null, cmd: null };
+        }
+        return null;
+      };
+      const el = await fixture<GnDiffView>(html`<gn-diff-view .repositoryPath=${REPO_PATH}></gn-diff-view>`);
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 10));
+      expect((el as unknown as { hasDiffTool: boolean }).hasDiffTool).to.be.false;
+
+      configured = true;
+      window.dispatchEvent(new CustomEvent('settings-changed'));
+      await new Promise((r) => setTimeout(r, 10));
+      expect((el as unknown as { hasDiffTool: boolean }).hasDiffTool).to.be.true;
+    });
+  });
 });
