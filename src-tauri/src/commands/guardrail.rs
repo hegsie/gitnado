@@ -843,11 +843,13 @@ mod tests {
                 .unwrap()
                 .peel_to_commit()
                 .unwrap();
-            std::fs::write(t.path.join(weird_name), AWS).unwrap();
-            let mut index = repo.index().unwrap();
-            index.add_path(std::path::Path::new(weird_name)).unwrap();
-            index.write().unwrap();
-            let tree_id = index.write_tree().unwrap();
+            // Build the merge tree directly via git2's TreeBuilder so filenames
+            // containing `:` and trailing spaces work on Windows NTFS as well.
+            let blob_id = repo.blob(AWS.as_bytes()).unwrap();
+            let main_tree = main_commit.tree().unwrap();
+            let mut builder = repo.treebuilder(Some(&main_tree)).unwrap();
+            builder.insert(weird_name, blob_id, 0o100644).unwrap();
+            let tree_id = builder.write().unwrap();
             let tree = repo.find_tree(tree_id).unwrap();
             let sig = git2::Signature::now("Test", "test@example.com").unwrap();
             repo.commit(
