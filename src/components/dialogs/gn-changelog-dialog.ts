@@ -213,10 +213,10 @@ export class GnChangelogDialog extends LitElement {
    * the reason so the warning can say which provider needs attention.
    */
   private async refreshAiAvailability(): Promise<void> {
-    this.aiAvailable = await aiService.isAiAvailable();
+    this.aiAvailable = await aiService.isAiAvailable('fast_text');
     this.aiUnavailableReason = this.aiAvailable
       ? ''
-      : ((await aiService.getAiUnavailableReason())?.reason ?? '');
+      : ((await aiService.getAiUnavailableReason('fast_text'))?.reason ?? '');
   }
 
   /** True while the AI call is in flight, for the host's tab-close sweep. */

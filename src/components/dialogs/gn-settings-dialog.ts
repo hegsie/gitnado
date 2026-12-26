@@ -762,6 +762,7 @@ export class GnSettingsDialog extends LitElement {
     this.applySearchFilter();
     if (changedProperties.has('active') && this.active) {
       void this.loadLocalAiData();
+      void this.loadAiProviders();
       void this.shadowRoot
         ?.querySelector<GnAiRoutingLedger>('gn-ai-routing-ledger')
         ?.refreshAll();
@@ -993,6 +994,7 @@ export class GnSettingsDialog extends LitElement {
   private async handleProviderSelect(providerType: AiProviderType): Promise<void> {
     this.aiError = null;
     this.savingProvider = true;
+    this.aiProvidersLoadToken++;
     try {
       const result = await aiService.setAiProvider(providerType);
       if (result.success) {
@@ -1825,7 +1827,9 @@ export class GnSettingsDialog extends LitElement {
       this.availableModels.some((m) => m.id === modelId) ||
       this.downloadedModels.some((m) => m.id === modelId);
     if (isReady && (!knownModel || this.isModelLoaded(modelId, liveLoadedName))) {
-      const unloadResult = await localAiService.unloadModel();
+      // Suppress intermediate `ai-settings-changed` so listeners like commit-panel
+      // do not probe `is_ai_available` and lazily reload the file before delete finishes.
+      const unloadResult = await localAiService.unloadModel({ notify: false });
       if (!unloadResult.success) {
         this.localAiError = unloadResult.error?.message || msg('Failed to unload model');
         return;
@@ -1843,6 +1847,7 @@ export class GnSettingsDialog extends LitElement {
       this.localAiError = result.error?.message || msg('Failed to delete model');
       if (unloaded) {
         await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
+        window.dispatchEvent(new CustomEvent('ai-settings-changed'));
       }
     }
   }

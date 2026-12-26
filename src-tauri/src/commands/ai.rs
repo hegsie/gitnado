@@ -199,10 +199,16 @@ pub async fn generate_commit_message(
 /// Check if AI is available (a provider is configured and reachable, or a
 /// local model is downloaded and will be loaded on the first request)
 #[command]
-pub async fn is_ai_available(state: State<'_, AiState>) -> Result<bool> {
+pub async fn is_ai_available(
+    state: State<'_, AiState>,
+    tier: Option<AiTaskTier>,
+) -> Result<bool> {
     let service = state.read().await;
-    let result = service.has_available_provider().await;
-    tracing::debug!("is_ai_available check: {}", result);
+    let result = match tier {
+        Some(t) => service.has_available_provider_for_tier(t).await,
+        None => service.has_available_provider().await,
+    };
+    tracing::debug!("is_ai_available check (tier={:?}): {}", tier, result);
     Ok(result)
 }
 
@@ -212,15 +218,25 @@ pub async fn is_ai_available(state: State<'_, AiState>) -> Result<bool> {
 /// say which provider is unavailable, because a provider chosen in Settings is
 /// never substituted with another one.
 #[command]
-pub async fn ai_unavailable_reason(state: State<'_, AiState>) -> Result<Option<AiUnavailable>> {
+pub async fn ai_unavailable_reason(
+    state: State<'_, AiState>,
+    tier: Option<AiTaskTier>,
+) -> Result<Option<AiUnavailable>> {
     let service = state.read().await;
-    Ok(service
-        .unavailable_reason()
-        .await
-        .map(|reason| AiUnavailable {
-            reason,
-            provider_selected: service.get_config().active_provider.is_some(),
-        }))
+    let (reason, provider_selected) = match tier {
+        Some(t) => (
+            service.unavailable_reason_for_tier(t).await,
+            service.has_provider_selected_for_tier(t),
+        ),
+        None => (
+            service.unavailable_reason().await,
+            service.get_config().active_provider.is_some(),
+        ),
+    };
+    Ok(reason.map(|reason| AiUnavailable {
+        reason,
+        provider_selected,
+    }))
 }
 
 /// Suggest a conflict resolution using AI

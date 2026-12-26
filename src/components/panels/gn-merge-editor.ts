@@ -597,12 +597,12 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
   };
 
   private async refreshAiAvailability(): Promise<void> {
-    this.aiAvailable = await aiService.isAiAvailable();
+    this.aiAvailable = await aiService.isAiAvailable('reasoning_merge');
     if (this.aiAvailable) {
       this.aiBlockedReason = '';
       return;
     }
-    const unavailable = await aiService.getAiUnavailableReason();
+    const unavailable = await aiService.getAiUnavailableReason('reasoning_merge');
     this.aiBlockedReason = unavailable?.providerSelected ? unavailable.reason : '';
   }
 

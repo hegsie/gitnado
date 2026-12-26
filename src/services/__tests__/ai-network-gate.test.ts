@@ -519,6 +519,70 @@ describe('AI provider network gate', () => {
     expect(reason?.providerSelected).to.equal(true);
   });
 
+  it('evaluates tier-aware availability and notifies listeners on setAiTaskRoute', async () => {
+    const prevInvoke = (globalThis as unknown as {
+      __TAURI_INTERNALS__: { invoke: (c: string, a?: Record<string, unknown>) => Promise<unknown> };
+    }).__TAURI_INTERNALS__.invoke;
+    const seenArgs: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    let failRouteSave = false;
+    (globalThis as unknown as {
+      __TAURI_INTERNALS__: { invoke: (c: string, a?: Record<string, unknown>) => Promise<unknown> };
+    }).__TAURI_INTERNALS__.invoke = async (command: string, args?: Record<string, unknown>) => {
+      seenArgs.push({ cmd: command, args });
+      if (command === 'get_ai_task_routes') {
+        return {
+          fast_text: { provider: 'local_inference', model: null },
+          reasoning_merge: { provider: 'open_ai', model: null },
+        };
+      }
+      if (command === 'is_ai_available') return true;
+      if (command === 'ai_unavailable_reason') return null;
+      if (command === 'set_ai_task_route') {
+        if (failRouteSave) throw { code: 'ERR', message: 'save failed' };
+        return null;
+      }
+      return prevInvoke(command, args);
+    };
+
+    try {
+      // Global cloud provider blocked offline, but local fast_text route stays available
+      settingsStore.setState({ offlineMode: true });
+      activeProvider = 'open_ai';
+      expect(await aiService.isAiAvailable('fast_text')).to.equal(true);
+      expect(await aiService.getAiUnavailableReason('fast_text')).to.be.null;
+      expect(seenArgs.some((c) => c.cmd === 'is_ai_available' && c.args?.tier === 'fast_text')).to.be.true;
+      expect(seenArgs.some((c) => c.cmd === 'ai_unavailable_reason' && c.args?.tier === 'fast_text')).to.be.true;
+
+      // Global local provider allowed offline, but cloud reasoning_merge route is blocked
+      activeProvider = 'local_inference';
+      expect(await aiService.isAiAvailable('reasoning_merge')).to.equal(false);
+      const blockedReason = await aiService.getAiUnavailableReason('reasoning_merge');
+      expect(blockedReason?.providerSelected).to.equal(true);
+      expect(blockedReason?.reason).to.contain('Offline mode');
+
+      // setAiTaskRoute dispatches ai-settings-changed on success and not on error
+      let changedEvents = 0;
+      const onChanged = () => { changedEvents++; };
+      window.addEventListener('ai-settings-changed', onChanged);
+      try {
+        const ok = await aiService.setAiTaskRoute('fast_text', { provider: 'local_inference', model: null });
+        expect(ok.success).to.equal(true);
+        expect(changedEvents).to.equal(1);
+
+        failRouteSave = true;
+        const bad = await aiService.setAiTaskRoute('fast_text', null);
+        expect(bad.success).to.equal(false);
+        expect(changedEvents).to.equal(1);
+      } finally {
+        window.removeEventListener('ai-settings-changed', onChanged);
+      }
+    } finally {
+      (globalThis as unknown as {
+        __TAURI_INTERNALS__: { invoke: (c: string, a?: Record<string, unknown>) => Promise<unknown> };
+      }).__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
+  });
+
   it('classifies every provider as cloud or local exactly once', () => {
     const all: AiProviderType[] = [...CLOUD_PROVIDERS, ...LOCAL_PROVIDERS];
     expect(all.filter((p) => aiService.isCloudAiProvider(p))).to.deep.equal(CLOUD_PROVIDERS);

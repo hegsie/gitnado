@@ -401,6 +401,78 @@ describe('app-shell settings tab integration', () => {
       } finally {
         svg.remove();
       }
+
+      // Opening Settings while commandPalette is open dismisses palette and focuses Settings search
+      dialogs.open('commandPalette');
+      await el.updateComplete;
+      (el as any).openSettings();
+      await el.updateComplete;
+      await Promise.resolve();
+      expect(dialogs.isOpen('commandPalette')).to.be.false;
+      const settingsEl = el.shadowRoot!.querySelector('gn-settings-dialog')!;
+      expect(settingsEl.shadowRoot!.activeElement).to.equal(
+        settingsEl.shadowRoot!.querySelector('#settings-search-input'),
+      );
+      (el as any).handleCloseSettings();
+      await el.updateComplete;
+
+      // Another open modal dialog prevents openSettings from stealing focus away from it
+      const fakeModal = document.createElement('gn-modal');
+      fakeModal.setAttribute('open', '');
+      document.body.appendChild(fakeModal);
+      try {
+        triggerBtn.focus();
+        (el as any).openSettings();
+        await el.updateComplete;
+        await Promise.resolve();
+        expect(document.activeElement).to.equal(triggerBtn);
+      } finally {
+        fakeModal.remove();
+        (el as any).handleCloseSettings();
+        await el.updateComplete;
+      }
+
+      // Keyboard cycling & selectTab into Settings focus search; closing inactive Settings tab does NOT steal focus
+      repositoryStore.getState().addRepository(mockRepo('/repo/gamma', 'gamma'));
+      await el.updateComplete;
+      triggerBtn.focus();
+      (el as any).openSettings();
+      await el.updateComplete;
+      await Promise.resolve();
+
+      // Switching back to repo via toolbar @select-repository clears saved focus
+      el.shadowRoot!.querySelector('gn-toolbar')!.dispatchEvent(new CustomEvent('select-repository'));
+      await el.updateComplete;
+      expect((el as any).settingsActive).to.be.false;
+
+      // Cycling to Settings focuses search
+      triggerBtn.focus();
+      (el as any).cycleRepositoryTab(1);
+      await el.updateComplete;
+      await Promise.resolve();
+      expect((el as any).settingsActive).to.be.true;
+      const settingsAfterCycle = el.shadowRoot!.querySelector('gn-settings-dialog')!;
+      expect(settingsAfterCycle.shadowRoot!.activeElement).to.equal(
+        settingsAfterCycle.shadowRoot!.querySelector('#settings-search-input'),
+      );
+
+      // Cycling back to repo clears saved focus, then closing inactive Settings tab does NOT restore triggerBtn
+      (el as any).cycleRepositoryTab(1);
+      await el.updateComplete;
+      expect((el as any).settingsActive).to.be.false;
+
+      const otherBtn = document.createElement('button');
+      document.body.appendChild(otherBtn);
+      try {
+        otherBtn.focus();
+        (el as any).handleCloseSettings();
+        await el.updateComplete;
+        await Promise.resolve();
+        expect(document.activeElement).to.equal(otherBtn);
+      } finally {
+        otherBtn.remove();
+      }
+      repositoryStore.getState().removeRepository('/repo/gamma');
     } finally {
       triggerBtn.remove();
     }

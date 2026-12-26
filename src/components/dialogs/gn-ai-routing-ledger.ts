@@ -366,7 +366,8 @@ export class GnAiRoutingLedger extends LitElement {
     }
 
     const provider = normalized as AiProviderType;
-    const existingModel = this.taskRoutes[tier]?.model ?? null;
+    const existing = this.taskRoutes[tier];
+    const existingModel = existing?.provider === provider ? (existing.model ?? null) : null;
     const route: AiTaskRoute = { provider, model: existingModel };
     const res = await aiService.setAiTaskRoute(tier, route);
     if (res.success) {

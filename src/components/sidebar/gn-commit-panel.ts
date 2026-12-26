@@ -1207,13 +1207,13 @@ export class GnCommitPanel extends LitElement {
 
   private async checkAiAvailability(): Promise<void> {
     try {
-      this.aiAvailable = await aiService.isAiAvailable();
+      this.aiAvailable = await aiService.isAiAvailable('fast_text');
       // A selected provider is never substituted, so "unavailable" usually means
       // that one provider is unreachable rather than nothing being configured.
       // Carry the reason so the tooltip can say which provider needs attention.
       this.aiUnavailableReason = this.aiAvailable
         ? ''
-        : ((await aiService.getAiUnavailableReason())?.reason ?? '');
+        : ((await aiService.getAiUnavailableReason('fast_text'))?.reason ?? '');
       console.log('[gn-commit-panel] checkAiAvailability:', this.aiAvailable);
     } catch {
       this.aiAvailable = false;

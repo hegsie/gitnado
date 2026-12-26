@@ -798,16 +798,18 @@ impl AiService {
         tier: AiTaskTier,
         route: Option<AiTaskRoute>,
     ) -> Result<(), String> {
-        self.ensure_config_save_allowed()?;
+        let mut candidate = self.config.clone();
         match route {
             Some(r) => {
-                self.config.task_routes.insert(tier, r);
+                candidate.task_routes.insert(tier, r);
             }
             None => {
-                self.config.task_routes.remove(&tier);
+                candidate.task_routes.remove(&tier);
             }
         }
-        self.save_config()
+        self.persist_config(&candidate)?;
+        self.config = candidate;
+        Ok(())
     }
 
     /// Return all recorded AI activity ledger entries (newest first).
@@ -889,9 +891,11 @@ impl AiService {
 
     /// Set the active provider
     pub fn set_active_provider(&mut self, provider_type: AiProviderType) -> Result<(), String> {
-        self.ensure_config_save_allowed()?;
-        self.config.active_provider = Some(provider_type);
-        self.save_config()
+        let mut candidate = self.config.clone();
+        candidate.active_provider = Some(provider_type);
+        self.persist_config(&candidate)?;
+        self.config = candidate;
+        Ok(())
     }
 
     /// Set API key for a provider
@@ -906,6 +910,18 @@ impl AiService {
         let api_key = api_key.filter(|k| !k.trim().is_empty());
         let has_key = api_key.is_some();
 
+        // Build and persist config candidate before committing live state,
+        // keeping the keyring write first so keyring failures touch nothing.
+        let mut candidate = self.config.clone();
+        candidate.key_errors.remove(&provider_type);
+        let settings = candidate.providers.entry(provider_type).or_default();
+        settings.api_key = api_key.clone();
+
+        // Auto-select this provider if none is active and a key was provided
+        if has_key && candidate.active_provider.is_none() {
+            candidate.active_provider = Some(provider_type);
+        }
+
         // Keyring first: if it fails, nothing changes and the error is surfaced.
         let account = api_key_account(provider_type);
         match &api_key {
@@ -914,18 +930,11 @@ impl AiService {
         }
         .map_err(|e| format!("Failed to update the API key in the OS keyring: {}", e))?;
 
-        self.config.key_errors.remove(&provider_type);
-        let settings = self.config.providers.entry(provider_type).or_default();
-        settings.api_key = api_key;
-
-        // Auto-select this provider if none is active and a key was provided
-        if has_key && self.config.active_provider.is_none() {
-            self.config.active_provider = Some(provider_type);
-        }
-
+        self.persist_config(&candidate)?;
+        self.config = candidate;
         // Reinitialize providers to pick up new key
         self.init_providers();
-        self.save_config()
+        Ok(())
     }
 
     /// Set the model for a provider
@@ -934,10 +943,11 @@ impl AiService {
         provider_type: AiProviderType,
         model: Option<String>,
     ) -> Result<(), String> {
-        self.ensure_config_save_allowed()?;
-        let settings = self.config.providers.entry(provider_type).or_default();
-        settings.model = model;
-        self.save_config()
+        let mut candidate = self.config.clone();
+        candidate.providers.entry(provider_type).or_default().model = model;
+        self.persist_config(&candidate)?;
+        self.config = candidate;
+        Ok(())
     }
 
     /// Set custom endpoint for a provider
@@ -946,13 +956,17 @@ impl AiService {
         provider_type: AiProviderType,
         endpoint: Option<String>,
     ) -> Result<(), String> {
-        self.ensure_config_save_allowed()?;
-        let settings = self.config.providers.entry(provider_type).or_default();
-        settings.endpoint = endpoint;
-
+        let mut candidate = self.config.clone();
+        candidate
+            .providers
+            .entry(provider_type)
+            .or_default()
+            .endpoint = endpoint;
+        self.persist_config(&candidate)?;
+        self.config = candidate;
         // Reinitialize providers to use new endpoint
         self.init_providers();
-        self.save_config()
+        Ok(())
     }
 
     /// Set the shared local AI state reference for lazy model loading.
@@ -1112,6 +1126,12 @@ impl AiService {
     /// Whether an AI request for `tier` would succeed right now.
     pub async fn has_available_provider_for_tier(&self, tier: AiTaskTier) -> bool {
         self.unavailable_reason_for_tier(tier).await.is_none()
+    }
+
+    /// Whether a provider has been explicitly chosen for `tier` (either via a
+    /// per-task route or via the global active provider).
+    pub fn has_provider_selected_for_tier(&self, tier: AiTaskTier) -> bool {
+        self.config.task_routes.contains_key(&tier) || self.config.active_provider.is_some()
     }
 
     /// Clone a handle to a registered provider so callers can run slow network
@@ -1328,10 +1348,10 @@ impl AiService {
         })
     }
 
-    /// Save configuration to disk
-    fn save_config(&self) -> Result<(), String> {
+    /// Save a candidate configuration to disk without mutating live state on error
+    fn persist_config(&self, config: &AiConfig) -> Result<(), String> {
         self.ensure_config_save_allowed()?;
-        self.config.save(&self.config_dir)
+        config.save(&self.config_dir)
     }
 
     fn ensure_config_save_allowed(&self) -> Result<(), String> {
@@ -2747,6 +2767,79 @@ mod tests {
 
             let raw = std::fs::read_to_string(dir.path().join("ai_config.json")).unwrap();
             assert_eq!(raw, legacy);
+        }
+
+        #[test]
+        fn config_setters_do_not_mutate_memory_when_disk_save_fails() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(MemorySecretStore::default());
+            let mut service = store_service(&dir, &store);
+            service.set_active_provider(AiProviderType::Ollama).unwrap();
+            service
+                .set_model(AiProviderType::Ollama, Some("llama3.2".to_string()))
+                .unwrap();
+
+            // Point config_dir at an existing regular file so save() fails on write.
+            let blocking_file = dir.path().join("not-a-directory");
+            std::fs::write(&blocking_file, "blocker").unwrap();
+            service.config_dir = blocking_file;
+
+            assert!(service.set_active_provider(AiProviderType::OpenAi).is_err());
+            assert_eq!(service.config.active_provider, Some(AiProviderType::Ollama));
+
+            assert!(service
+                .set_model(AiProviderType::Ollama, Some("other-model".to_string()))
+                .is_err());
+            assert_eq!(
+                service.config.providers[&AiProviderType::Ollama]
+                    .model
+                    .as_deref(),
+                Some("llama3.2")
+            );
+
+            assert!(service
+                .set_endpoint(
+                    AiProviderType::Ollama,
+                    Some("http://127.0.0.1:9999".to_string())
+                )
+                .is_err());
+            assert!(service.config.providers[&AiProviderType::Ollama]
+                .endpoint
+                .is_none());
+
+            assert!(service
+                .set_task_route(
+                    AiTaskTier::FastText,
+                    Some(AiTaskRoute {
+                        provider: AiProviderType::OpenAi,
+                        model: Some("gpt-5.4-mini".to_string()),
+                    })
+                )
+                .is_err());
+            assert!(service.config.task_routes.is_empty());
+        }
+
+        #[test]
+        fn has_provider_selected_for_tier_tracks_task_routes_and_global_provider() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(MemorySecretStore::default());
+            let mut service = store_service(&dir, &store);
+            assert!(!service.has_provider_selected_for_tier(AiTaskTier::FastText));
+
+            service
+                .set_task_route(
+                    AiTaskTier::FastText,
+                    Some(AiTaskRoute {
+                        provider: AiProviderType::LocalInference,
+                        model: None,
+                    }),
+                )
+                .unwrap();
+            assert!(service.has_provider_selected_for_tier(AiTaskTier::FastText));
+            assert!(!service.has_provider_selected_for_tier(AiTaskTier::ReasoningMerge));
+
+            service.set_active_provider(AiProviderType::OpenAi).unwrap();
+            assert!(service.has_provider_selected_for_tier(AiTaskTier::ReasoningMerge));
         }
     }
 }

@@ -1314,9 +1314,9 @@ export class AppShell extends LitElement {
     if (total < 2) return;
     const current = this.settingsActive ? count : state.activeIndex;
     const next = (current + offset + total) % total;
-    if (next === count) this.settingsActive = true;
+    if (next === count) this.openSettings();
     else {
-      this.settingsActive = false;
+      this.activateRepositoryCenterPane();
       state.setActiveIndex(next);
     }
   }
@@ -1821,7 +1821,7 @@ export class AppShell extends LitElement {
     dialogs.reset();
     this.unsubscribeDialogs = dialogStore.subscribe((state, previous) => {
       if (state.openDialogs.settings && !previous.openDialogs.settings) this.settingsActive = true;
-      if (!state.openDialogs.settings) this.settingsActive = false;
+      if (!state.openDialogs.settings) this.activateRepositoryCenterPane();
       this.dialogVersion++;
     });
 
@@ -1834,8 +1834,8 @@ export class AppShell extends LitElement {
       const repoChanged = this.activeRepository?.repository.path !== newActiveRepo?.repository.path;
       const repoWasClosed = state.openRepositories.length < previous.openRepositories.length;
       this.activeRepository = newActiveRepo;
-      if (repoChanged && newActiveRepo && !repoWasClosed) this.settingsActive = false;
-      if (!newActiveRepo && dialogs.isOpen('settings')) this.settingsActive = true;
+      if (repoChanged && newActiveRepo && !repoWasClosed) this.activateRepositoryCenterPane();
+      if (!newActiveRepo && dialogs.isOpen('settings')) this.openSettings();
 
       // Repository-scoped menu items must be greyed out the moment the last
       // tab closes, and live again the moment one opens.
@@ -2305,9 +2305,9 @@ export class AppShell extends LitElement {
       selectTab: (index) => {
         const state = repositoryStore.getState();
         if (dialogs.isOpen('settings') && index === state.openRepositories.length) {
-          this.settingsActive = true;
+          this.openSettings();
         } else if (index >= 0 && index < state.openRepositories.length) {
-          this.settingsActive = false;
+          this.activateRepositoryCenterPane();
           state.setActiveIndex(index);
         }
       },
@@ -3795,13 +3795,18 @@ export class AppShell extends LitElement {
   };
 
   openSettings(): void {
+    const dismissedPalette = dialogs.isOpen('commandPalette');
+    if (dismissedPalette) {
+      this.commandPaletteRequestId++;
+      dialogs.close('commandPalette');
+    }
     if (!this.settingsActive) {
-      this.previousFocusBeforeSettings = this.getDeepActiveElement();
+      this.previousFocusBeforeSettings = dismissedPalette ? null : this.getDeepActiveElement();
     }
     this.settingsActive = true;
     dialogs.open('settings');
     void this.updateComplete.then(() => {
-      if (!this.settingsActive) return;
+      if (!this.settingsActive || this.hasModalDialogOpen()) return;
       const settingsDialog = this.shadowRoot?.querySelector('gn-settings-dialog') as
         | (HTMLElement & { focusSearch?: () => void })
         | null;
@@ -5231,11 +5236,12 @@ export class AppShell extends LitElement {
   }
 
   private handleCloseSettings(): void {
+    const wasActive = this.settingsActive;
     this.settingsActive = false;
     dialogs.close('settings');
     const restore = this.previousFocusBeforeSettings;
     this.previousFocusBeforeSettings = null;
-    if (restore?.isConnected) {
+    if (wasActive && restore?.isConnected) {
       void this.updateComplete.then(() => {
         if (!this.settingsActive && restore.isConnected) {
           restore.focus();
@@ -6394,7 +6400,7 @@ export class AppShell extends LitElement {
         .settingsLabel=${msg('Settings')}
         @open-settings=${this.handleOpenSettings}
         @close-settings=${this.handleCloseSettings}
-        @select-repository=${() => { this.settingsActive = false; }}
+        @select-repository=${() => { this.activateRepositoryCenterPane(); }}
         @open-shortcuts=${() => { dialogs.open('shortcuts'); }}
         @open-command-palette=${() => {
             // Through openCommandPalette, like Ctrl+P. Setting the flag alone

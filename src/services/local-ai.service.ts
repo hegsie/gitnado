@@ -244,9 +244,9 @@ export async function loadModel(modelId: string): Promise<CommandResult<void>> {
 /**
  * Unload the current local model from memory
  */
-export async function unloadModel(): Promise<CommandResult<void>> {
+export async function unloadModel(options?: { notify?: boolean }): Promise<CommandResult<void>> {
   const result = await invokeCommand<void>('unload_model');
-  if (result.success) {
+  if (result.success && options?.notify !== false) {
     window.dispatchEvent(new CustomEvent('ai-settings-changed'));
   }
   return result;

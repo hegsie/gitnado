@@ -268,6 +268,19 @@ describe('gn-ai-routing-ledger', () => {
       expect(el.shadowRoot!.querySelector('#privacy-guarantee-badge')!.textContent!.trim()).to.equal(
         'Cloud Routing',
       );
+
+      // Switching a tier's provider clears an incompatible model override from the prior provider
+      await el.handleTierProviderChange('fast_text', 'open_ai');
+      await el.handleTierModelChange('fast_text', 'gpt-5.4-mini');
+      expect(el.taskRoutes.fast_text).to.deep.equal({ provider: 'open_ai', model: 'gpt-5.4-mini' });
+
+      // Re-selecting the same provider preserves its model override
+      await el.handleTierProviderChange('fast_text', 'open_ai');
+      expect(el.taskRoutes.fast_text).to.deep.equal({ provider: 'open_ai', model: 'gpt-5.4-mini' });
+
+      // Switching to a different provider clears the previous provider's model override
+      await el.handleTierProviderChange('fast_text', 'anthropic');
+      expect(el.taskRoutes.fast_text).to.deep.equal({ provider: 'anthropic', model: null });
     } finally {
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
         .__TAURI_INTERNALS__.invoke = prevInvoke;

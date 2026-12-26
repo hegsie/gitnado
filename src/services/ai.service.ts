@@ -733,9 +733,9 @@ export async function findReflogEntry(
  * a button that exists only to fail. Blocked reads as unavailable, and
  * `getAiUnavailableReason` says why.
  */
-export async function isAiAvailable(): Promise<boolean> {
-  if (await checkAiNetworkAllowed()) return false;
-  const result = await invokeCommand<boolean>('is_ai_available');
+export async function isAiAvailable(tier?: AiTaskTier): Promise<boolean> {
+  if (await checkAiNetworkAllowed(undefined, tier)) return false;
+  const result = await invokeCommand<boolean>('is_ai_available', tier ? { tier } : undefined);
   return result.success && result.data === true;
 }
 
@@ -759,15 +759,18 @@ export interface AiUnavailable {
  * Settings may simply be unreachable — and since a selected provider is never
  * substituted, the UI has to name it rather than claim nothing is configured.
  */
-export async function getAiUnavailableReason(): Promise<AiUnavailable | null> {
-  const blocked = await checkAiNetworkAllowed();
+export async function getAiUnavailableReason(tier?: AiTaskTier): Promise<AiUnavailable | null> {
+  const blocked = await checkAiNetworkAllowed(undefined, tier);
   if (blocked) {
     // `providerSelected: true` keeps the AI affordances visible-but-disabled
     // rather than hidden: they worked a moment ago and the user needs to see
     // which setting stopped them.
     return { reason: blocked.error?.message ?? 'Blocked by security settings', providerSelected: true };
   }
-  const result = await invokeCommand<AiUnavailable | null>('ai_unavailable_reason');
+  const result = await invokeCommand<AiUnavailable | null>(
+    'ai_unavailable_reason',
+    tier ? { tier } : undefined,
+  );
   return result.success ? (result.data ?? null) : null;
 }
 
@@ -883,7 +886,11 @@ export async function setAiTaskRoute(
   tier: AiTaskTier,
   route: AiTaskRoute | null,
 ): Promise<CommandResult<void>> {
-  return invokeCommand<void>('set_ai_task_route', { tier, route });
+  const result = await invokeCommand<void>('set_ai_task_route', { tier, route });
+  if (result.success) {
+    window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+  }
+  return result;
 }
 
 /**

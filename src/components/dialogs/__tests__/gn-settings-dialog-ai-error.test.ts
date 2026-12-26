@@ -407,9 +407,16 @@ describe('gn-settings-dialog AI error reset', () => {
     let loadedName: string | null = null;
     let unloadCalls = 0;
     let statusCalls = 0;
+    let providerCalls = 0;
     let failLiveStatus = false;
+    let failDelete = false;
+    const sequence: string[] = [];
     (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
       async (command: string, args?: unknown) => {
+        if (command === 'get_ai_providers') {
+          providerCalls++;
+          return prevInvoke(command, args);
+        }
         if (command === 'get_available_models') {
           return [
             {
@@ -442,16 +449,24 @@ describe('gn-settings-dialog AI error reset', () => {
           return loadedName;
         }
         if (command === 'unload_model') {
+          sequence.push('unload_model');
           unloadCalls++;
           modelStatus = 'unloaded';
           loadedName = null;
           return null;
         }
         if (command === 'delete_model') {
+          sequence.push('delete_model');
+          if (failDelete) throw { code: 'ERR', message: 'disk busy' };
           return null;
         }
         return prevInvoke(command, args);
       };
+
+    const onAiSettingsChanged = () => {
+      sequence.push('ai-settings-changed');
+    };
+    window.addEventListener('ai-settings-changed', onAiSettingsChanged);
 
     try {
       const el = await createComponent();
@@ -466,9 +481,12 @@ describe('gn-settings-dialog AI error reset', () => {
       modelStatus = 'ready';
       loadedName = 'Gemma 3 4B Instruct Q4_K_M';
       const callsBefore = statusCalls;
+      const providersBefore = providerCalls;
       internal.active = true;
       await el.updateComplete;
-      await waitUntil(() => statusCalls > callsBefore && internal.localModelStatus === 'ready');
+      await waitUntil(
+        () => statusCalls > callsBefore && providerCalls > providersBefore && internal.localModelStatus === 'ready',
+      );
       await el.updateComplete;
 
       // Migrated Gemma still renders Loaded + Unload button despite differing registry displayName
@@ -477,16 +495,27 @@ describe('gn-settings-dialog AI error reset', () => {
       );
       expect(unloadBtn, 'migrated legacy Gemma should render Unload button').to.exist;
 
-      // Delete unloads the migrated model even when its displayName differs from availableModels
+      // Delete unloads silently before deleting so no intermediate ai-settings-changed triggers a lazy reload
+      sequence.length = 0;
       await internal.handleDeleteModel('gemma-3-4b-q4km');
       expect(unloadCalls).to.equal(1);
+      expect(sequence).to.deep.equal(['unload_model', 'delete_model', 'ai-settings-changed']);
+
+      // Failed delete after unload still announces ai-settings-changed after delete finishes
+      sequence.length = 0;
+      modelStatus = 'ready';
+      loadedName = 'Gemma 3 4B (Q4_K_M)';
+      failDelete = true;
+      await internal.handleDeleteModel('gemma-3-4b-q4km');
+      expect(sequence).to.deep.equal(['unload_model', 'delete_model', 'ai-settings-changed']);
+      failDelete = false;
 
       // Live fallback branch when get_model_status/get_loaded_model_name fail during delete
       internal.localModelStatus = 'ready';
       internal.loadedModelName = 'Gemma 3 4B (Q4_K_M)';
       failLiveStatus = true;
       await internal.handleDeleteModel('gemma-3-4b-q4km');
-      expect(unloadCalls).to.equal(2);
+      expect(unloadCalls).to.equal(3);
 
       // Ready status with null loadedModelName treats known model as not loaded (skips unload)
       failLiveStatus = false;
@@ -494,8 +523,9 @@ describe('gn-settings-dialog AI error reset', () => {
       loadedName = null;
       internal.loadedModelName = null;
       await internal.handleDeleteModel('gemma-3-4b-q4km');
-      expect(unloadCalls).to.equal(2);
+      expect(unloadCalls).to.equal(3);
     } finally {
+      window.removeEventListener('ai-settings-changed', onAiSettingsChanged);
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
     }
   });
