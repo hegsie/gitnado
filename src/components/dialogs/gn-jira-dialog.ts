@@ -24,6 +24,7 @@ import type {
 } from '../../services/git.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import { pushOverlay, removeOverlay, isTopOverlay } from '../../utils/overlay-stack.ts';
+import { tryAcquireRefOp, releaseRefOp } from '../../utils/ref-lock.ts';
 
 type JiraTab = 'issues' | 'settings';
 
@@ -423,12 +424,14 @@ export class GnJiraDialog extends LitElement {
   }
 
   private async handleTestConnection(): Promise<void> {
+    const targetRepo = this.repositoryPath;
     this.error = null;
     this.success = null;
     this.loading = true;
     try {
       const config = this.buildConfigFromForm();
-      const result = await testJiraConnection(this.repositoryPath, config);
+      const result = await testJiraConnection(targetRepo, config);
+      if (this.repositoryPath !== targetRepo) return;
       if (result.success && result.data !== false) {
         this.success = 'Successfully connected to Jira';
         showToast(this.success, 'success');
@@ -437,11 +440,14 @@ export class GnJiraDialog extends LitElement {
         showToast(this.error, 'error');
       }
     } finally {
-      this.loading = false;
+      if (this.repositoryPath === targetRepo) {
+        this.loading = false;
+      }
     }
   }
 
   private async handleSaveConfig(): Promise<void> {
+    const targetRepo = this.repositoryPath;
     this.error = null;
     this.success = null;
     const config = this.buildConfigFromForm();
@@ -453,7 +459,8 @@ export class GnJiraDialog extends LitElement {
 
     this.loading = true;
     try {
-      const result = await saveJiraConfig(this.repositoryPath, config);
+      const result = await saveJiraConfig(targetRepo, config);
+      if (this.repositoryPath !== targetRepo) return;
       if (result.success) {
         this.hasSavedConfig = true;
         this.success = 'Jira configuration saved';
@@ -470,16 +477,20 @@ export class GnJiraDialog extends LitElement {
         showToast(this.error, 'error');
       }
     } finally {
-      this.loading = false;
+      if (this.repositoryPath === targetRepo) {
+        this.loading = false;
+      }
     }
   }
 
   private async handleDeleteConfig(): Promise<void> {
+    const targetRepo = this.repositoryPath;
     this.error = null;
     this.success = null;
     this.loading = true;
     try {
-      const result = await deleteJiraConfig(this.repositoryPath);
+      const result = await deleteJiraConfig(targetRepo);
+      if (this.repositoryPath !== targetRepo) return;
       if (result.success) {
         this.baseUrl = '';
         this.email = '';
@@ -502,7 +513,9 @@ export class GnJiraDialog extends LitElement {
         showToast(this.error, 'error');
       }
     } finally {
-      this.loading = false;
+      if (this.repositoryPath === targetRepo) {
+        this.loading = false;
+      }
     }
   }
 
@@ -541,6 +554,13 @@ export class GnJiraDialog extends LitElement {
   }
 
   private async handleCreateBranch(issue: JiraIssue): Promise<void> {
+    const targetRepo = this.repositoryPath;
+    if (!targetRepo) return;
+    if (!tryAcquireRefOp(targetRepo)) {
+      this.error = 'Another branch or working-tree operation is already in progress';
+      showToast(this.error, 'warning');
+      return;
+    }
     this.error = null;
     this.success = null;
     const branchName = generateBranchFromIssue({
@@ -551,10 +571,11 @@ export class GnJiraDialog extends LitElement {
 
     this.loading = true;
     try {
-      const result = await gitService.createBranch(this.repositoryPath, {
+      const result = await gitService.createBranch(targetRepo, {
         name: branchName,
         checkout: true,
       });
+      if (this.repositoryPath !== targetRepo) return;
       if (result.success) {
         this.success = `Created branch ${branchName}`;
         showToast(this.success, 'success');
@@ -570,7 +591,10 @@ export class GnJiraDialog extends LitElement {
         showToast(this.error, 'error');
       }
     } finally {
-      this.loading = false;
+      releaseRefOp(targetRepo);
+      if (this.repositoryPath === targetRepo) {
+        this.loading = false;
+      }
     }
   }
 
@@ -606,16 +630,18 @@ export class GnJiraDialog extends LitElement {
     issueKey: string,
     transitionId: string,
   ): Promise<void> {
-    if (!transitionId) return;
+    if (!transitionId || !this.repositoryPath) return;
+    const targetRepo = this.repositoryPath;
     this.error = null;
     this.success = null;
     this.loading = true;
     try {
       const result = await transitionJiraIssue(
-        this.repositoryPath,
+        targetRepo,
         issueKey,
         transitionId,
       );
+      if (this.repositoryPath !== targetRepo) return;
       if (result.success) {
         this.success = `Transitioned ${issueKey}`;
         showToast(this.success, 'success');
@@ -625,7 +651,9 @@ export class GnJiraDialog extends LitElement {
         showToast(this.error, 'error');
       }
     } finally {
-      this.loading = false;
+      if (this.repositoryPath === targetRepo) {
+        this.loading = false;
+      }
     }
   }
 
@@ -702,6 +730,7 @@ export class GnJiraDialog extends LitElement {
                             <select
                               class="transition-select"
                               aria-label="Transition ${issue.key}"
+                              ?disabled=${this.loading}
                               @change=${(e: Event) => {
                                 const val = (e.target as HTMLSelectElement).value;
                                 void this.handleTransitionIssue(issue.key, val);

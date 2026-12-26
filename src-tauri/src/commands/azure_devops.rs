@@ -70,6 +70,7 @@ pub struct AdoPullRequest {
     pub is_draft: bool,
     pub url: String,
     pub repository_id: String,
+    pub head_sha: Option<String>,
 }
 
 /// Create pull request input
@@ -219,11 +220,17 @@ const PULL_REQUESTS_DEFAULT_TOP: u32 = 100;
 /// server-side default page size, so the list was silently truncated with no
 /// number the UI could disclose. Sending `$top` makes the cap ours and lets the
 /// dialog say how many it is showing.
-fn ado_pr_query_params(status: Option<&str>, top: u32) -> String {
-    match ado_pr_status_param(status) {
+fn ado_pr_query_params(status: Option<&str>, top: u32, skip: Option<u32>) -> String {
+    let mut base = match ado_pr_status_param(status) {
         Some(status_param) => format!("$top={}&{}", top, status_param),
         None => format!("$top={}", top),
+    };
+    if let Some(s) = skip {
+        if s > 0 {
+            base.push_str(&format!("&$skip={}", s));
+        }
     }
+    base
 }
 
 // ============================================================================
@@ -424,6 +431,14 @@ pub async fn get_ado_pull_request(
         #[serde(rename = "isDraft")]
         is_draft: Option<bool>,
         repository: ApiRepository,
+        #[serde(rename = "lastMergeSourceCommit", default)]
+        last_merge_source_commit: Option<ApiCommitRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommitRef {
+        #[serde(rename = "commitId")]
+        commit_id: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -466,6 +481,7 @@ pub async fn get_ado_pull_request(
             organization, project, repository, pr.pull_request_id
         ),
         repository_id: pr.repository.id,
+        head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
     })
 }
 
@@ -539,6 +555,7 @@ pub async fn list_ado_pull_requests(
     repository: String,
     status: Option<String>,
     top: Option<u32>,
+    skip: Option<u32>,
     token: Option<String>,
 ) -> Result<Vec<AdoPullRequest>> {
     let token = resolve_ado_token(token)?;
@@ -549,7 +566,7 @@ pub async fn list_ado_pull_requests(
         &organization,
         &project,
         &path,
-        &ado_pr_query_params(status.as_deref(), top),
+        &ado_pr_query_params(status.as_deref(), top, skip),
     );
 
     let client = api_client()?;
@@ -587,6 +604,14 @@ pub async fn list_ado_pull_requests(
         #[serde(rename = "isDraft")]
         is_draft: Option<bool>,
         repository: ApiRepository,
+        #[serde(rename = "lastMergeSourceCommit", default)]
+        last_merge_source_commit: Option<ApiCommitRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommitRef {
+        #[serde(rename = "commitId")]
+        commit_id: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -632,6 +657,7 @@ pub async fn list_ado_pull_requests(
                 organization, project, repository, pr.pull_request_id
             ),
             repository_id: pr.repository.id,
+            head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
         })
         .collect())
 }
@@ -705,6 +731,14 @@ pub async fn create_ado_pull_request(
         #[serde(rename = "isDraft")]
         is_draft: Option<bool>,
         repository: ApiRepository,
+        #[serde(rename = "lastMergeSourceCommit", default)]
+        last_merge_source_commit: Option<ApiCommitRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommitRef {
+        #[serde(rename = "commitId")]
+        commit_id: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -747,6 +781,7 @@ pub async fn create_ado_pull_request(
             organization, project, repository, pr.pull_request_id
         ),
         repository_id: pr.repository.id,
+        head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
     })
 }
 
@@ -2251,19 +2286,27 @@ mod tests {
         // Without $top the Azure DevOps server default silently caps the list,
         // leaving the dialog no number to disclose.
         assert_eq!(
-            ado_pr_query_params(Some("active"), 100),
+            ado_pr_query_params(Some("active"), 100, None),
             "$top=100&searchCriteria.status=active"
         );
         // "All" is a real Azure DevOps status, so it is sent like any other —
         // omitting it would leave the API's `active` default in place and hide
         // completed and abandoned pull requests.
         assert_eq!(
-            ado_pr_query_params(Some("all"), 100),
+            ado_pr_query_params(Some("all"), 100, None),
             "$top=100&searchCriteria.status=all"
         );
         // No filter supplied still gets an explicit page size.
-        assert_eq!(ado_pr_query_params(None, 100), "$top=100");
-        assert_eq!(ado_pr_query_params(None, 5), "$top=5");
+        assert_eq!(ado_pr_query_params(None, 100, None), "$top=100");
+        assert_eq!(ado_pr_query_params(None, 5, None), "$top=5");
+        assert_eq!(
+            ado_pr_query_params(Some("active"), 100, Some(0)),
+            "$top=100&searchCriteria.status=active"
+        );
+        assert_eq!(
+            ado_pr_query_params(Some("active"), 100, Some(100)),
+            "$top=100&searchCriteria.status=active&$skip=100"
+        );
     }
 
     #[test]
@@ -2566,6 +2609,7 @@ mod tests {
             is_draft: false,
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/123".to_string(),
             repository_id: "repo-id".to_string(),
+            head_sha: Some("deadbeef".to_string()),
         };
 
         let json = serde_json::to_string(&pr).unwrap();

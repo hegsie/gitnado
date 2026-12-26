@@ -7,7 +7,6 @@ import { html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import * as gitService from '../../services/git.service.ts';
-import { invokeCommand } from '../../services/tauri-api.ts';
 import { loggers, handleExternalLink } from '../../utils/index.ts';
 import { GnProviderDialogBase, providerDialogBaseStyles, type PrReviewComment } from './gn-provider-dialog-base.ts';
 export type { PrReviewComment };
@@ -1067,12 +1066,12 @@ export class GnGitHubDialog extends GnProviderDialogBase<
     prNumber: number,
     token: string | null | undefined,
   ) {
-    return invokeCommand<PrReviewComment[]>('get_github_pr_comments', {
-      owner: repo.owner,
-      repo: repo.repo,
-      pullNumber: prNumber,
+    return gitService.getGitHubPrComments(
+      repo.owner,
+      repo.repo,
+      prNumber,
       token,
-    });
+    );
   }
 
   protected postPrComment(
@@ -1084,16 +1083,16 @@ export class GnGitHubDialog extends GnProviderDialogBase<
     commitId: string | undefined,
     token: string | null | undefined,
   ) {
-    return invokeCommand<PrReviewComment>('add_github_pr_comment', {
-      owner: repo.owner,
-      repo: repo.repo,
-      pullNumber: prNumber,
+    return gitService.addGitHubPrComment(
+      repo.owner,
+      repo.repo,
+      prNumber,
       body,
       path,
       line,
       commitId,
       token,
-    });
+    );
   }
 
   /** Load workflow runs; see `loadPullRequests` for what `append` means. */

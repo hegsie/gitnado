@@ -147,17 +147,21 @@ export class GnBranchList extends LitElement {
       }
 
       .branch-item {
+        --gn-focus-ring-offset: -2px;
         display: flex;
         align-items: center;
         gap: 6px;
-        min-height: 26px;
-        padding: 2px 10px;
+        min-height: calc(var(--density-row-height, 36px) - 6px);
+        margin: 1px 6px;
+        padding: calc(var(--density-spacing, 8px) / 2) 8px;
+        border-radius: var(--radius-sm);
         cursor: pointer;
         font-size: var(--font-size-sm);
+        transition: background-color var(--transition-fast), color var(--transition-fast);
       }
 
       .branch-item.nested {
-        padding-left: 24px;
+        padding-left: 22px;
       }
 
       .subgroup {
@@ -171,8 +175,10 @@ export class GnBranchList extends LitElement {
         display: flex;
         align-items: center;
         gap: 6px;
-        min-height: 26px;
-        padding: 2px 10px;
+        min-height: calc(var(--density-row-height, 36px) - 8px);
+        margin: 1px 6px;
+        padding: 2px 8px;
+        border-radius: var(--radius-sm);
         cursor: pointer;
         user-select: none;
         font-size: var(--font-size-sm);
@@ -364,20 +370,20 @@ export class GnBranchList extends LitElement {
         color: var(--color-text-secondary);
       }
       .stack-badge {
-        font-size: var(--font-size-xs, 11px);
-        padding: 0 4px;
-        border-radius: var(--radius-sm, 3px);
-        background: var(--color-warning-bg, rgba(210, 153, 34, 0.15));
-        color: var(--color-warning, #d29922);
+        font-size: var(--font-size-xs);
+        padding: 0 5px;
+        border-radius: var(--radius-sm);
+        background: var(--color-warning-bg);
+        color: var(--color-warning);
         white-space: nowrap;
       }
       .stack-badge.warning,
       .stacks-error {
-        color: var(--color-error, #f85149);
+        color: var(--color-error);
       }
       .stacks-error {
         padding: 4px 12px;
-        font-size: var(--font-size-xs, 11px);
+        font-size: var(--font-size-xs);
       }
 
       .context-menu-item {
@@ -429,11 +435,9 @@ export class GnBranchList extends LitElement {
       }
 
       .local-header-title {
-        font-size: 11px;
+        font-size: var(--font-size-xs);
         font-weight: var(--font-weight-semibold);
-        color: var(--color-text-muted);
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
+        color: var(--color-text-tertiary);
         white-space: nowrap;
       }
 
@@ -449,7 +453,7 @@ export class GnBranchList extends LitElement {
         font-size: 11px;
         cursor: pointer;
         border-radius: var(--radius-sm);
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast);
         white-space: nowrap;
       }
 
@@ -660,8 +664,8 @@ export class GnBranchList extends LitElement {
         width: 20px;
         height: 18px;
         padding: 0;
-        border-radius: var(--radius-xs);
-        font-size: 10px;
+        border-radius: var(--radius-sm);
+        font-size: var(--font-size-xs);
         font-family: var(--font-family-mono);
         background: var(--color-bg-tertiary);
         color: var(--color-primary);
@@ -1527,6 +1531,26 @@ export class GnBranchList extends LitElement {
     this.dispatchBranchesChanged(repoPath);
   }
 
+  private handleBranchItemKeydown(e: KeyboardEvent, branch: Branch): void {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      this.handleBranchClick(branch);
+      return;
+    }
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      e.preventDefault();
+      const rect = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+      this.handleContextMenu(
+        new MouseEvent('contextmenu', {
+          clientX: rect ? rect.left + Math.min(24, rect.width / 2) : 8,
+          clientY: rect ? rect.bottom : 8,
+        }),
+        branch,
+      );
+    }
+  }
+
   private handleBranchClick(branch: Branch): void {
     // Navigate to the branch's commit in the graph
     this.dispatchEvent(new CustomEvent('branch-selected', {
@@ -2364,9 +2388,11 @@ export class GnBranchList extends LitElement {
       <li
         class="branch-item ${branch.isHead ? 'active' : ''} ${nested ? 'nested' : ''} ${isDragging ? 'dragging' : ''} ${dropClass} ${staleClass} ${hiddenClass} ${this.contextMenu.visible && this.contextMenu.branch?.name === branch.name ? 'context-target' : ''}"
         role="listitem"
+        tabindex="0"
         draggable=${!branch.isHead && !this.operationInProgress ? 'true' : 'false'}
         @click=${() => this.handleBranchClick(branch)}
         @dblclick=${() => this.handleCheckout(branch)}
+        @keydown=${(e: KeyboardEvent) => this.handleBranchItemKeydown(e, branch)}
         @contextmenu=${(e: MouseEvent) => this.handleContextMenu(e, branch)}
         @dragstart=${(e: DragEvent) => this.handleDragStart(e, branch)}
         @dragend=${() => this.handleDragEnd()}

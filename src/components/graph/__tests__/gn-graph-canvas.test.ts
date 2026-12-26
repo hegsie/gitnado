@@ -26,7 +26,7 @@ let mockInvoke: MockInvoke = () => Promise.resolve(null);
 };
 
 // ── Imports (after Tauri mock) ─────────────────────────────────────────────
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, oneEvent } from '@open-wc/testing';
 import type { Commit, RefsByCommit } from '../../../types/git.types.ts';
 
 // Import the actual component — registers <gn-graph-canvas> custom element
@@ -199,6 +199,17 @@ describe('gn-graph-canvas', () => {
 
   // ── Initial render and loading ───────────────────────────────────────
   describe('initial rendering', () => {
+    it('does not mount the renderer if the tab closes before the first update finishes', async () => {
+      const el = document.createElement('gn-graph-canvas');
+      el.repositoryPath = '/test/closed-during-first-update';
+      document.body.append(el);
+      el.remove();
+      await el.updateComplete;
+      await Promise.resolve();
+      expect((el as unknown as { renderer?: unknown }).renderer).not.to.exist;
+      expect(findCommands('get_commit_history')).to.be.empty;
+    });
+
     it('renders the component and calls get_commit_history on load', async () => {
       const el = await renderCanvas();
 
@@ -960,7 +971,7 @@ describe('gn-graph-canvas', () => {
       }
     });
 
-    it('opens the Columns menu with author/date checkboxes', async () => {
+    it('opens the Columns menu with author, date, and changes checkboxes', async () => {
       const el = await renderCanvas();
 
       const columnsBtn = Array.from(
@@ -976,34 +987,49 @@ describe('gn-graph-canvas', () => {
       // The menu anchors to its own trigger button (measured at open time),
       // not the hardcoded offset shared with the export menu
       expect(menu.style.right).to.match(/px$/);
-      const checkboxes = menu!.querySelectorAll('input[type="checkbox"]');
-      expect(checkboxes.length).to.equal(2);
-      // Off by default
-      for (const cb of checkboxes) {
-        expect((cb as HTMLInputElement).checked).to.be.false;
-      }
+      const checkboxes = Array.from(
+        menu!.querySelectorAll('input[type="checkbox"]')
+      ) as HTMLInputElement[];
+      expect(checkboxes.length).to.equal(3);
+      // Author and Date off by default; Changes (stats) on by default
+      expect(checkboxes[0].checked).to.be.false;
+      expect(checkboxes[1].checked).to.be.false;
+      expect(checkboxes[2].checked).to.be.true;
     });
 
-    it('toggling a column updates the renderer config and persists', async () => {
+    it('toggling a column updates the renderer config, resize handle, and persists', async () => {
       const el = await renderCanvas();
 
       el.toggleOptionalColumn('author');
+      el.toggleOptionalColumn('stats');
       await el.updateComplete;
 
       const renderer = (el as unknown as {
         renderer: { getColumnWidths(): unknown } & { config?: unknown };
       }).renderer;
       const config = (renderer as unknown as {
-        config: { showAuthorColumn: boolean; showDateColumn: boolean };
+        config: {
+          showAuthorColumn: boolean;
+          showDateColumn: boolean;
+          showStatsColumn: boolean;
+        };
       }).config;
       expect(config.showAuthorColumn).to.be.true;
       expect(config.showDateColumn).to.be.false;
+      expect(config.showStatsColumn).to.be.false;
+
+      // Stats resize handle is hidden when Changes column is off
+      const statsHandle = el.shadowRoot!.querySelector(
+        '.resize-handle[title="Resize stats column"]'
+      );
+      expect(statsHandle).to.be.null;
 
       const saved = JSON.parse(localStorage.getItem('gitnado-graph-optional-columns')!);
-      expect(saved).to.deep.equal({ author: true, date: false });
+      expect(saved).to.deep.equal({ author: true, date: false, stats: false });
     });
 
-    it('restores persisted column visibility on connect', async () => {
+    it('restores persisted column visibility on connect and defaults legacy stats to true', async () => {
+      // Legacy persisted payload without the `stats` key
       localStorage.setItem(
         'gitnado-graph-optional-columns',
         JSON.stringify({ author: true, date: true })
@@ -1013,9 +1039,22 @@ describe('gn-graph-canvas', () => {
       const internals = el as unknown as {
         showAuthorColumn: boolean;
         showDateColumn: boolean;
+        showStatsColumn: boolean;
       };
       expect(internals.showAuthorColumn).to.be.true;
       expect(internals.showDateColumn).to.be.true;
+      expect(internals.showStatsColumn).to.be.true;
+    });
+
+    it('restores persisted stats=false on connect', async () => {
+      localStorage.setItem(
+        'gitnado-graph-optional-columns',
+        JSON.stringify({ author: false, date: false, stats: false })
+      );
+      const el = await renderCanvas();
+
+      const internals = el as unknown as { showStatsColumn: boolean };
+      expect(internals.showStatsColumn).to.be.false;
     });
   });
 
@@ -1210,6 +1249,52 @@ describe('gn-graph-canvas', () => {
     });
   });
 
+  describe('density', () => {
+    beforeEach(() => {
+      try {
+        localStorage.removeItem('gitnado-graph-zoom');
+      } catch {
+        // Ignore
+      }
+      settingsStore.getState().setDensity('comfortable');
+    });
+
+    afterEach(() => {
+      settingsStore.getState().setDensity('comfortable');
+    });
+
+    it('derives row height from settingsStore density and updates live', async () => {
+      const el = await renderCanvas();
+      const internals = el as unknown as {
+        ROW_HEIGHT: number;
+        renderer: { config: { rowHeight: number } };
+      };
+
+      expect(internals.ROW_HEIGHT).to.equal(36);
+      expect(internals.renderer.config.rowHeight).to.equal(36);
+
+      settingsStore.getState().setDensity('compact');
+      expect(internals.ROW_HEIGHT).to.equal(28);
+      expect(internals.renderer.config.rowHeight).to.equal(28);
+
+      settingsStore.getState().setDensity('spacious');
+      expect(internals.ROW_HEIGHT).to.equal(44);
+      expect(internals.renderer.config.rowHeight).to.equal(44);
+    });
+
+    it('composes density row height with zoom level', async () => {
+      const el = await renderCanvas();
+      const internals = el as unknown as { ROW_HEIGHT: number };
+
+      settingsStore.getState().setDensity('spacious');
+      el.setZoom(1.5);
+      expect(internals.ROW_HEIGHT).to.equal(Math.round(44 * 1.5));
+
+      settingsStore.getState().setDensity('compact');
+      expect(internals.ROW_HEIGHT).to.equal(Math.round(28 * 1.5));
+    });
+  });
+
   describe('incremental layout append', () => {
     it('keeps rows and colors of loaded commits stable when older commits load', async () => {
       // First page: A -> B -> C, C's parent D arrives in the next page
@@ -1276,6 +1361,60 @@ describe('gn-graph-canvas', () => {
       const appended = internals.sortedNodesByRow[3];
       expect(appended.oid).to.equal(commitD.oid);
       expect(appended.lane).to.equal(0);
+    });
+
+    it('matches cached non-GitHub PR badges onto commits appended by loadMoreCommits', async () => {
+      const olderCommit = makeCommit({
+        oid: 'dddd444444444444444444444444444444444444',
+        shortId: 'dddd444',
+        summary: 'Older feature commit',
+        message: 'Older feature commit',
+        timestamp: 1699999000,
+        parentIds: [],
+      });
+      setupDefaultMocks({ total: 4, moreCommits: [olderCommit] });
+      const el = await renderCanvas();
+
+      const internals = el as unknown as {
+        cachedNonGitHubPrs: {
+          open: Array<{
+            number: number;
+            state?: string;
+            draft?: boolean;
+            url: string;
+            headSha?: string | null;
+            sourceBranch?: string;
+          }>;
+          merged: Array<{
+            number: number;
+            state?: string;
+            draft?: boolean;
+            url: string;
+            headSha?: string | null;
+            sourceBranch?: string;
+          }>;
+        } | null;
+        rebuildNonGitHubPullRequests(): void;
+        pullRequestsByCommit: Record<string, unknown[]>;
+        loadMoreCommits(): Promise<void>;
+      };
+      internals.cachedNonGitHubPrs = {
+        open: [],
+        merged: [
+          {
+            number: 77,
+            state: 'merged',
+            url: 'https://gitlab.example.com/group/repo/-/merge_requests/77',
+            headSha: olderCommit.oid,
+          },
+        ],
+      };
+      internals.rebuildNonGitHubPullRequests();
+      expect(internals.pullRequestsByCommit[olderCommit.oid]).to.be.undefined;
+
+      await internals.loadMoreCommits();
+      await el.updateComplete;
+      expect(internals.pullRequestsByCommit[olderCommit.oid]).to.have.length(1);
     });
   });
 
@@ -1616,13 +1755,179 @@ describe('gn-graph-canvas', () => {
       }).pullRequestsByCommit;
       expect(Object.keys(prs)).to.have.length(0);
     });
+
+    it('loads pull request badges for non-GitHub providers (GitLab/Bitbucket/Azure DevOps)', async () => {
+      mockInvoke = async (command: string) => {
+        switch (command) {
+          case 'get_commit_history':
+            return defaultCommits;
+          case 'get_refs_by_commit':
+            return defaultRefs;
+          case 'detect_github_repo':
+            return null;
+          case 'detect_ado_repo':
+            return { organization: 'sefe', project: 'proj', repository: 'repo', remoteName: 'origin' };
+          case 'get_keyring_token':
+            return 'ado-token';
+          case 'list_ado_pull_requests':
+            return [
+              {
+                pullRequestId: 88,
+                title: 'Feature PR',
+                sourceRefName: 'refs/heads/feature',
+                targetRefName: 'refs/heads/main',
+                isDraft: false,
+                url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/88',
+                createdBy: { displayName: 'Dev' },
+              },
+            ];
+          default:
+            return null;
+        }
+      };
+
+      const el = await fixture<GnGraphCanvas>(
+        html`<gn-graph-canvas .repositoryPath=${'/test/ado-repo'}></gn-graph-canvas>`,
+      );
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 200));
+
+      const prs = (el as unknown as {
+        pullRequestsByCommit: Record<string, Array<{ number: number }>>;
+      }).pullRequestsByCommit;
+      expect(prs[commit2.oid]).to.not.be.undefined;
+      expect(prs[commit2.oid][0].number).to.equal(88);
+    });
+
+    it('matches merged non-GitHub PRs by full or abbreviated headSha without branch fallback', async () => {
+      mockInvoke = async (command: string, args?: unknown) => {
+        const argMap = args as Record<string, unknown> | undefined;
+        switch (command) {
+          case 'get_commit_history':
+            return defaultCommits;
+          case 'get_refs_by_commit':
+            return defaultRefs;
+          case 'detect_github_repo':
+            return null;
+          case 'detect_ado_repo':
+            return { organization: 'sefe', project: 'proj', repository: 'repo', remoteName: 'origin' };
+          case 'get_keyring_token':
+            return 'ado-token';
+          case 'list_ado_pull_requests':
+            if (argMap?.status === 'completed') {
+              return [
+                {
+                  pullRequestId: 91,
+                  title: 'Merged with 12-char hash',
+                  sourceRefName: 'refs/heads/main',
+                  targetRefName: 'refs/heads/main',
+                  isDraft: false,
+                  url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/91',
+                  createdBy: { displayName: 'Dev' },
+                  headSha: commit1.oid.slice(0, 12),
+                },
+                {
+                  pullRequestId: 92,
+                  title: 'Merged without hash',
+                  sourceRefName: 'refs/heads/main',
+                  targetRefName: 'refs/heads/main',
+                  isDraft: false,
+                  url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/92',
+                  createdBy: { displayName: 'Dev' },
+                  headSha: null,
+                },
+              ];
+            }
+            return [];
+          default:
+            return null;
+        }
+      };
+
+      const el = await fixture<GnGraphCanvas>(
+        html`<gn-graph-canvas .repositoryPath=${'/test/ado-merged-repo'}></gn-graph-canvas>`,
+      );
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 200));
+
+      const prs = (el as unknown as {
+        pullRequestsByCommit: Record<string, Array<{ number: number; state: string }>>;
+      }).pullRequestsByCommit;
+      // PR #91 matched commit1 via abbreviated 12-char headSha
+      expect(prs[commit1.oid]).to.have.length(1);
+      expect(prs[commit1.oid][0].number).to.equal(91);
+      expect(prs[commit1.oid][0].state).to.equal('merged');
+      // PR #92 had no headSha and must NOT fall back to mutable 'main' branch (commit3)
+      expect(prs[commit3.oid]).to.be.undefined;
+    });
+
+    it('still renders commits when structured filter search fails during semantic search', async () => {
+      const notices: Array<{ message: string; type: string }> = [];
+      mockInvoke = async (command: string) => {
+        switch (command) {
+          case 'get_commit_history':
+            return defaultCommits;
+          case 'get_refs_by_commit':
+            return defaultRefs;
+          case 'semantic_search':
+            return [{ oid: commit2.oid, distance: 0.1, summary: commit2.summary }];
+          case 'search_commits':
+            throw new Error('invalid pathspec');
+          default:
+            return null;
+        }
+      };
+
+      const el = await fixture<GnGraphCanvas>(
+        html`<gn-graph-canvas
+          .repositoryPath=${'/test/semantic-filter-fail'}
+          .searchFilter=${{ query: 'auth', filePath: '[bad', searchMode: 'semantic' }}
+        ></gn-graph-canvas>`,
+      );
+      el.addEventListener('graph-notice', (e) => {
+        notices.push((e as CustomEvent<{ message: string; type: string }>).detail);
+      });
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 200));
+
+      const internals = el as unknown as {
+        commits: Array<{ oid: string }>;
+        matchedCommitOids: Set<string>;
+      };
+      // Commits must still be populated rather than aborting loadCommits() early
+      expect(internals.commits).to.have.length(3);
+      expect(internals.matchedCommitOids.size).to.equal(0);
+    });
   });
 
   describe('minimap', () => {
-    it('shows the minimap by default and toggles it via the toolbar', async () => {
+    it('restores the previous viewport when going back after a minimap drag', async () => {
+      clearGraphCacheForTests();
+      localStorage.setItem('gitnado-graph-minimap', 'true');
+      setupDefaultMocks({ commits: makeMoreCommits(100, 1) });
+      const el = await renderCanvas();
+      el.style.height = '228px';
+      await new Promise(requestAnimationFrame);
+      const minimap = el.shadowRoot!.querySelector<HTMLCanvasElement>('.minimap-canvas')!;
+      const graph = el as unknown as {
+        scrollState: { getScroll(): { scrollTop: number } };
+        getMinimapCssSize(): { height: number };
+      };
+      const before = graph.scrollState.getScroll().scrollTop;
+      const { top } = minimap.getBoundingClientRect();
+      const { height } = graph.getMinimapCssSize();
+      minimap.dispatchEvent(new MouseEvent('mousedown', { clientY: top + height / 2 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientY: top + height * 0.75 }));
+      document.dispatchEvent(new MouseEvent('mouseup'));
+      expect(graph.scrollState.getScroll().scrollTop).to.be.greaterThan(before);
+      el.historyCommand('back');
+      expect(graph.scrollState.getScroll().scrollTop).to.equal(before);
+    });
+
+    it('hides the minimap by default and toggles it via the toolbar', async () => {
       const el = await renderCanvas();
 
-      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.not.be.null;
+      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.be.null;
 
       const mapBtn = Array.from(
         el.shadowRoot!.querySelectorAll('.toolbar-btn')
@@ -1632,24 +1937,25 @@ describe('gn-graph-canvas', () => {
       mapBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 20));
-      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.be.null;
-      expect(localStorage.getItem('gitnado-graph-minimap')).to.equal('false');
+      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.not.be.null;
+      expect(localStorage.getItem('gitnado-graph-minimap')).to.equal('true');
 
       mapBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 20));
-      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.not.be.null;
-      expect(localStorage.getItem('gitnado-graph-minimap')).to.equal('true');
+      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.be.null;
+      expect(localStorage.getItem('gitnado-graph-minimap')).to.equal('false');
     });
 
     it('restores the persisted minimap preference on connect', async () => {
-      localStorage.setItem('gitnado-graph-minimap', 'false');
+      localStorage.setItem('gitnado-graph-minimap', 'true');
       const el = await renderCanvas();
 
-      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.be.null;
+      expect(el.shadowRoot!.querySelector('.minimap-canvas')).to.not.be.null;
     });
 
     it('maps minimap clicks to proportional scroll positions', async () => {
+      localStorage.setItem('gitnado-graph-minimap', 'true');
       setupDefaultMocks({ total: 500 });
       const el = await renderCanvas();
 
@@ -1659,6 +1965,7 @@ describe('gn-graph-canvas', () => {
       (el as unknown as { resizeMinimap(): void }).resizeMinimap();
 
       const internals = el as unknown as {
+        ROW_HEIGHT: number;
         minimapYToScrollTop(y: number): number;
         getMinimapCssSize(): { width: number; height: number };
         virtualScroll: { getContentSize(): { height: number } };
@@ -1668,7 +1975,7 @@ describe('gn-graph-canvas', () => {
       expect(cssHeight).to.be.greaterThan(0);
 
       const contentHeight = internals.virtualScroll.getContentSize().height;
-      expect(contentHeight).to.equal(500 * 22 + 40);
+      expect(contentHeight).to.equal(500 * internals.ROW_HEIGHT + 40);
       const viewportHeight = internals.containerEl.clientHeight;
 
       // Clicking the middle centers the viewport around the midpoint
@@ -1681,6 +1988,7 @@ describe('gn-graph-canvas', () => {
     });
 
     it('scales the minimap backing store by devicePixelRatio', async () => {
+      localStorage.setItem('gitnado-graph-minimap', 'true');
       setupDefaultMocks();
       const el = await renderCanvas();
 
@@ -1705,8 +2013,9 @@ describe('gn-graph-canvas', () => {
       const el = await renderCanvas();
 
       const content = el.shadowRoot!.querySelector('.scroll-content') as HTMLDivElement;
-      // 500 virtual rows at 22px + 2x20px padding
-      expect(content.style.height).to.equal(`${500 * 22 + 40}px`);
+      const { ROW_HEIGHT } = el as unknown as { ROW_HEIGHT: number };
+      // 500 virtual rows at ROW_HEIGHT + 2x20px padding
+      expect(content.style.height).to.equal(`${500 * ROW_HEIGHT + 40}px`);
     });
 
     it('keeps the loaded height once everything is loaded', async () => {
@@ -1714,7 +2023,8 @@ describe('gn-graph-canvas', () => {
       const el = await renderCanvas();
 
       const content = el.shadowRoot!.querySelector('.scroll-content') as HTMLDivElement;
-      expect(content.style.height).to.equal(`${3 * 22 + 40}px`);
+      const { ROW_HEIGHT } = el as unknown as { ROW_HEIGHT: number };
+      expect(content.style.height).to.equal(`${3 * ROW_HEIGHT + 40}px`);
     });
 
     it('uses the filtered row count while a branch filter is active', async () => {
@@ -1726,9 +2036,9 @@ describe('gn-graph-canvas', () => {
       await el.updateComplete;
 
       const content = el.shadowRoot!.querySelector('.scroll-content') as HTMLDivElement;
-      const internals = el as unknown as { sortedNodesByRow: unknown[] };
+      const internals = el as unknown as { sortedNodesByRow: unknown[]; ROW_HEIGHT: number };
       expect(content.style.height).to.equal(
-        `${internals.sortedNodesByRow.length * 22 + 40}px`
+        `${internals.sortedNodesByRow.length * internals.ROW_HEIGHT + 40}px`
       );
     });
 
@@ -1801,9 +2111,10 @@ describe('gn-graph-canvas', () => {
 
       // Scroll deep into the unloaded region — the catch-up loader kicks in
       const internals = el as unknown as {
+        ROW_HEIGHT: number;
         scrollState: { setScroll(top: number, left: number): void };
       };
-      internals.scrollState.setScroll(400 * 22, 0);
+      internals.scrollState.setScroll(400 * internals.ROW_HEIGHT, 0);
       await new Promise((r) => setTimeout(r, 100));
 
       const catchUpLoads = findCommands('get_commit_history').filter(
@@ -2496,6 +2807,29 @@ describe('gn-graph-canvas', () => {
       return notices;
     }
 
+    it('publishes only semantic hits within the structured filters for the new revision', async () => {
+      setupSemanticMocks({
+        semantic: [commit1, commit2].map(({ oid, summary }) => ({ oid, summary, distance: 0.1 })),
+        keyword: [commit2, commit3],
+      });
+      const el = await renderCanvas();
+      await applySemanticQuery(el, 'auth');
+      const previous = matchedOids(el);
+      expect([...previous]).to.deep.equal([commit1.oid, commit2.oid]);
+      const changed = oneEvent(el, 'graph-commits-changed');
+      el.searchFilter = {
+        ...el.searchFilter!,
+        author: 'Test Author',
+        filePath: 'src/auth.ts',
+        branch: 'feature',
+        dateFrom: '2026-01-01',
+        dateTo: '2026-02-01',
+      };
+      await changed;
+      expect([...matchedOids(el)]).to.deep.equal([commit2.oid]);
+      expect([...previous]).to.deep.equal([commit1.oid, commit2.oid]);
+    });
+
     it('falls back to keyword search when semantic search fails', async () => {
       setupSemanticMocks({ semantic: 'throw', keyword: [commit2] });
       const el = await renderCanvas();
@@ -3101,6 +3435,96 @@ describe('gn-graph-canvas SVG export node sizing', () => {
       expect(notices).to.have.lengthOf(1);
       expect(notices[0].type).to.equal('error');
       expect(notices[0].message).to.include('Failed to copy SHA');
+    });
+  });
+
+  describe('non-GitHub pull request badges', () => {
+    it('attaches open and merged PR badges for non-GitHub providers after commits and refs are loaded', async () => {
+      clearGraphCacheForTests();
+      setupDefaultMocks({
+        refs: {
+          [commit1.oid]: [{ name: 'refs/heads/feat-open', shorthand: 'feat-open', refType: 'localBranch', isHead: false }],
+          [commit2.oid]: [{ name: 'refs/remotes/origin/feat-merged', shorthand: 'origin/feat-merged', refType: 'remoteBranch', isHead: false }],
+        },
+      });
+      const el = await renderCanvas(10);
+
+      const { unifiedProfileStore } = await import('../../../stores/unified-profile.store.ts');
+      unifiedProfileStore.setState({
+        accounts: [
+          {
+            id: 'gl-1',
+            name: 'GitLab',
+            integrationType: 'gitlab',
+            isDefault: true,
+            cachedUser: null,
+            urlPatterns: [],
+            color: null,
+            config: { type: 'gitlab', instanceUrl: 'https://gitlab.com' },
+          },
+        ],
+        profiles: [],
+      });
+
+      const { invalidateProviderDetection } = await import('../../../services/pull-request.service.ts');
+      invalidateProviderDetection(REPO_PATH);
+
+      mockInvoke = async (command: string, raw?: unknown) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command === 'detect_gitlab_repo') {
+          return { instanceUrl: 'https://gitlab.com', projectPath: 'group/proj', remoteName: 'origin' };
+        }
+        if (command === 'get_keyring_token') {
+          return args.key === 'gitlab_token_gl-1' ? 'gl-token' : null;
+        }
+        if (command === 'list_gitlab_merge_requests') {
+          if (args.state === 'opened') {
+            return [{
+              iid: 101,
+              title: 'Open MR',
+              sourceBranch: 'feat-open',
+              targetBranch: 'main',
+              draft: true,
+              webUrl: 'https://gitlab.com/group/proj/-/merge_requests/101',
+              author: { username: 'alice' },
+              mergeStatus: 'can_be_merged',
+            }];
+          }
+          if (args.state === 'merged') {
+            return [{
+              iid: 102,
+              title: 'Merged MR',
+              sourceBranch: 'feat-merged',
+              targetBranch: 'main',
+              draft: false,
+              webUrl: 'https://gitlab.com/group/proj/-/merge_requests/102',
+              author: { username: 'bob' },
+              mergeStatus: 'can_be_merged',
+            }];
+          }
+        }
+        return null;
+      };
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await (el as any).loadNonGitHubPullRequests(REPO_PATH);
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const prsByCommit = (el as any).pullRequestsByCommit;
+        expect(prsByCommit[commit1.oid]).to.deep.equal([
+          {
+            number: 101,
+            state: 'open',
+            draft: true,
+            url: 'https://gitlab.com/group/proj/-/merge_requests/101',
+          },
+        ]);
+        // Merged PRs without headSha must not badge mutable branch tips
+        expect(prsByCommit[commit2.oid]).to.be.undefined;
+      } finally {
+        invalidateProviderDetection(REPO_PATH);
+      }
     });
   });
 });

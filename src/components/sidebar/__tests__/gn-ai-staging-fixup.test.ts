@@ -273,4 +273,38 @@ describe('gn-ai-staging-modal & ai-staging.service (#619, #620)', () => {
       'Guard against empty input before reading first token',
     );
   });
+
+  it('invokes backend once per openWithMode/switchMode and discards stale in-flight tab responses', async () => {
+    const el = await fixture<GnAiStagingModal>(html`
+      <gn-ai-staging-modal
+        .open=${false}
+        .repositoryPath=${REPO_PATH}
+      ></gn-ai-staging-modal>
+    `);
+    invokeHistory.length = 0;
+
+    await el.openWithMode('hunk-split');
+    await el.updateComplete;
+    expect(invokeHistory.filter((c) => c.command === 'suggest_hunk_splits').length).to.equal(1);
+
+    let resolveSlowHunkSplit: (v: unknown) => void = () => {};
+    const prevInvoke = mockInvoke;
+    mockInvoke = (command: string, args?: unknown) => {
+      if (command === 'suggest_hunk_splits') {
+        return new Promise((resolve) => {
+          resolveSlowHunkSplit = resolve;
+        });
+      }
+      return prevInvoke(command, args);
+    };
+
+    const slowLoad = el.loadCurrentMode();
+    await (el as unknown as { switchMode: (m: 'fixup') => Promise<void> }).switchMode('fixup');
+    resolveSlowHunkSplit([]);
+    await slowLoad;
+    await el.updateComplete;
+
+    expect(el.mode).to.equal('fixup');
+    expect(el.shadowRoot!.querySelectorAll('.fixup-target-card').length).to.equal(2);
+  });
 });

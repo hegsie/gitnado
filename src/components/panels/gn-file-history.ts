@@ -224,6 +224,74 @@ export class GnFileHistory extends LitElement {
         border-radius: var(--radius-sm);
       }
 
+      .filter-bar {
+        display: flex;
+        align-items: center;
+        gap: var(--spacing-xs);
+        padding: var(--spacing-xs) var(--spacing-md);
+        background: var(--color-bg-secondary);
+        border-bottom: 1px solid var(--color-border);
+        flex-shrink: 0;
+      }
+
+      .filter-input {
+        flex: 1;
+        min-width: 0;
+        padding: 4px 8px;
+        font-size: var(--font-size-xs);
+        background: var(--color-bg-primary);
+        color: var(--color-text-primary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        outline: none;
+      }
+
+      .filter-input:focus {
+        border-color: var(--color-primary);
+      }
+
+      .filter-clear-btn {
+        border: none;
+        background: transparent;
+        color: var(--color-text-muted);
+        cursor: pointer;
+        font-size: var(--font-size-xs);
+        padding: 2px 6px;
+        border-radius: var(--radius-xs);
+      }
+
+      .filter-clear-btn:hover {
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
+      }
+
+      .load-more-row {
+        display: flex;
+        justify-content: center;
+        padding: var(--spacing-sm) var(--spacing-md);
+      }
+
+      .load-more-btn {
+        padding: var(--spacing-xs) var(--spacing-md);
+        font-size: var(--font-size-xs);
+        background: var(--color-bg-tertiary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        color: var(--color-text-secondary);
+        cursor: pointer;
+        transition: all var(--transition-fast);
+      }
+
+      .load-more-btn:hover:not(:disabled) {
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
+      }
+
+      .load-more-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
       /* Context menu */
       .context-menu {
         position: fixed;
@@ -273,11 +341,32 @@ export class GnFileHistory extends LitElement {
 
   @state() private entries: FileHistoryEntry[] = [];
   @state() private loading = false;
+  @state() private loadingMore = false;
+  @state() private loadMoreError: string | null = null;
+  @state() private limit = 100;
+  @state() private filterQuery = '';
   @state() private error: string | null = null;
   @state() private selectedCommit: string | null = null;
   @state() private contextMenu: HistoryContextMenuState = { visible: false, x: 0, y: 0, entry: null };
 
   private loadSeq = 0;
+
+  private get filteredEntries(): FileHistoryEntry[] {
+    const q = this.filterQuery.trim().toLowerCase();
+    if (!q) return this.entries;
+    return this.entries.filter((entry) => {
+      const c = entry.commit;
+      return (
+        c.summary.toLowerCase().includes(q) ||
+        c.message.toLowerCase().includes(q) ||
+        c.author.name.toLowerCase().includes(q) ||
+        c.author.email.toLowerCase().includes(q) ||
+        c.oid.toLowerCase().includes(q) ||
+        c.shortId.toLowerCase().includes(q) ||
+        (entry.pathAtCommit?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }
 
   private handleDocumentClick = (): void => {
     if (this.contextMenu.visible) {
@@ -285,24 +374,100 @@ export class GnFileHistory extends LitElement {
     }
   };
 
+  private handleKeydown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      if (this.contextMenu.visible) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.contextMenu = { ...this.contextMenu, visible: false };
+        return;
+      }
+      if (this.filterQuery) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.filterQuery = '';
+        return;
+      }
+    }
+
+    const inInput = e.composedPath().some(
+      (node) => node instanceof HTMLElement && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA')
+    );
+
+    const list = this.filteredEntries;
+    if (list.length === 0) return;
+
+    if (e.key === 'ArrowDown' || (!inInput && e.key === 'j')) {
+      e.preventDefault();
+      const idx = list.findIndex((item) => item.commit.oid === this.selectedCommit);
+      const nextIdx = idx < list.length - 1 ? idx + 1 : 0;
+      this.handleCommitClick(list[nextIdx]);
+      return;
+    }
+
+    if (e.key === 'ArrowUp' || (!inInput && e.key === 'k')) {
+      e.preventDefault();
+      const idx = list.findIndex((item) => item.commit.oid === this.selectedCommit);
+      const prevIdx = idx > 0 ? idx - 1 : list.length - 1;
+      this.handleCommitClick(list[prevIdx]);
+      return;
+    }
+
+    if (inInput) return;
+
+    const onInteractive = e.composedPath().some(
+      (node) =>
+        node instanceof HTMLElement &&
+        (node.tagName === 'BUTTON' || node.tagName === 'A' || node.getAttribute('role') === 'button')
+    );
+
+    const active = list.find((item) => item.commit.oid === this.selectedCommit) ?? list[0];
+    if (e.key === 'Enter' && !onInteractive && active) {
+      e.preventDefault();
+      this.handleViewDiff(e, active);
+      return;
+    }
+
+    if (e.key === 'b' && active) {
+      e.preventDefault();
+      this.dispatchEvent(
+        new CustomEvent('show-blame', {
+          detail: { filePath: active.pathAtCommit, commitOid: active.commit.oid },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  };
+
   connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener('click', this.handleDocumentClick);
+    this.addEventListener('keydown', this.handleKeydown);
+    if (!this.hasAttribute('tabindex')) {
+      this.setAttribute('tabindex', '0');
+    }
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener('click', this.handleDocumentClick);
+    this.removeEventListener('keydown', this.handleKeydown);
   }
 
   async updated(changedProps: Map<string, unknown>): Promise<void> {
     if (changedProps.has('filePath') || changedProps.has('repositoryPath')) {
       if (this.filePath && this.repositoryPath) {
+        this.limit = 100;
+        this.filterQuery = '';
         await this.loadHistory();
       } else {
         this.loadSeq++;
         this.entries = [];
         this.selectedCommit = null;
+        this.filterQuery = '';
+        this.limit = 100;
+        this.loadingMore = false;
         this.contextMenu = { ...this.contextMenu, visible: false };
         this.error = null;
         this.loading = false;
@@ -310,39 +475,62 @@ export class GnFileHistory extends LitElement {
     }
   }
 
-  private async loadHistory(): Promise<void> {
+  private async loadHistory(append = false, requestedLimit = this.limit): Promise<void> {
     const seq = ++this.loadSeq;
     const repoPath = this.repositoryPath;
     const filePath = this.filePath;
-    this.loading = true;
-    this.error = null;
-    this.entries = [];
-    this.selectedCommit = null;
-    this.contextMenu = { ...this.contextMenu, visible: false };
+    if (append) {
+      this.loadingMore = true;
+      this.loadMoreError = null;
+    } else {
+      this.loading = true;
+      this.error = null;
+      this.loadMoreError = null;
+      this.entries = [];
+      this.selectedCommit = null;
+      this.contextMenu = { ...this.contextMenu, visible: false };
+    }
 
     try {
       const result = await gitService.getFileHistory(
         repoPath,
         filePath,
-        100,
+        requestedLimit,
         true
       );
       if (seq !== this.loadSeq) return;
 
       if (result.success && result.data) {
+        this.limit = requestedLimit;
         this.entries = result.data;
       } else if (!result.success) {
-        this.error = result.error?.message ?? 'Failed to load file history';
+        const message = result.error?.message ?? 'Failed to load file history';
+        if (append) {
+          this.loadMoreError = message;
+        } else {
+          this.error = message;
+        }
       }
     } catch (err) {
       if (seq !== this.loadSeq) return;
-      this.error = err instanceof Error ? err.message : 'Failed to load file history';
+      const message = err instanceof Error ? err.message : 'Failed to load file history';
+      if (append) {
+        this.loadMoreError = message;
+      } else {
+        this.error = message;
+      }
       console.error('Failed to load file history:', err);
     } finally {
       if (seq === this.loadSeq) {
         this.loading = false;
+        this.loadingMore = false;
       }
     }
+  }
+
+  private async handleLoadMore(): Promise<void> {
+    if (this.loading || this.loadingMore) return;
+    await this.loadHistory(true, this.limit + 100);
   }
 
   private handleClose(): void {
@@ -397,7 +585,9 @@ export class GnFileHistory extends LitElement {
   private handleContextMenuOpen(e: MouseEvent, entry: FileHistoryEntry): void {
     e.preventDefault();
     e.stopPropagation();
-    this.contextMenu = { visible: true, x: e.clientX, y: e.clientY, entry };
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 220));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 200));
+    this.contextMenu = { visible: true, x, y, entry };
   }
 
   private handleContextViewDiff(): void {
@@ -470,6 +660,9 @@ export class GnFileHistory extends LitElement {
   }
 
   render() {
+    const filtered = this.filteredEntries;
+    const hasMore = this.entries.length >= this.limit;
+
     return html`
       <div class="header">
         <div class="header-left">
@@ -484,7 +677,11 @@ export class GnFileHistory extends LitElement {
           </div>
         </div>
         ${!this.loading ? html`
-          <span class="commit-count">${this.entries.length} commits</span>
+          <span class="commit-count">
+            ${this.filterQuery.trim()
+              ? `${filtered.length} / ${this.entries.length} commits`
+              : `${this.entries.length} commits`}
+          </span>
         ` : nothing}
         <button class="close-btn" @click=${this.handleClose} title="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -493,6 +690,35 @@ export class GnFileHistory extends LitElement {
           </svg>
         </button>
       </div>
+
+      ${!this.loading && !this.error && this.entries.length > 0
+        ? html`
+            <div class="filter-bar">
+              <input
+                class="filter-input"
+                type="text"
+                placeholder="Filter by message, author, SHA, or path..."
+                .value=${this.filterQuery}
+                @input=${(e: Event) => {
+                  this.filterQuery = (e.target as HTMLInputElement).value;
+                }}
+              />
+              ${this.filterQuery
+                ? html`
+                    <button
+                      class="filter-clear-btn"
+                      @click=${() => {
+                        this.filterQuery = '';
+                      }}
+                      title="Clear filter"
+                    >
+                      Clear
+                    </button>
+                  `
+                : nothing}
+            </div>
+          `
+        : nothing}
 
       <div class="content">
         ${this.loading
@@ -503,7 +729,9 @@ export class GnFileHistory extends LitElement {
             ? html`<div class="empty">No history found for this file</div>`
             : html`
                 <div class="commit-list">
-                  ${this.entries.map(entry => html`
+                  ${filtered.length === 0
+                    ? html`<div class="empty">No commits match "${this.filterQuery}"</div>`
+                    : filtered.map(entry => html`
                     <div
                       class="commit-item ${this.selectedCommit === entry.commit.oid ? 'selected' : ''}"
                       @click=${() => this.handleCommitClick(entry)}
@@ -541,6 +769,26 @@ export class GnFileHistory extends LitElement {
                       </div>
                     </div>
                   `)}
+                  ${hasMore || this.loadMoreError
+                    ? html`
+                        <div class="load-more-row">
+                          ${this.loadMoreError
+                            ? html`<div class="error">${this.loadMoreError}</div>`
+                            : nothing}
+                          <button
+                            class="load-more-btn"
+                            ?disabled=${this.loadingMore}
+                            @click=${this.handleLoadMore}
+                          >
+                            ${this.loadingMore
+                              ? 'Loading...'
+                              : this.loadMoreError
+                                ? 'Retry loading more'
+                                : 'Load more commits'}
+                          </button>
+                        </div>
+                      `
+                    : nothing}
                 </div>
               `}
       </div>

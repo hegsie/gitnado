@@ -24,6 +24,7 @@ export class GnLeftPanel extends LitElement {
         flex-direction: column;
         height: 100%;
         overflow: hidden;
+        background: var(--color-bg-secondary);
       }
 
       .section {
@@ -36,17 +37,16 @@ export class GnLeftPanel extends LitElement {
         display: flex;
         align-items: center;
         gap: 6px;
-        height: 28px;
-        padding: 0 10px;
+        height: calc(var(--density-row-height, 36px) - 4px);
+        padding: 0 12px;
         font-size: var(--font-size-xs);
         font-weight: var(--font-weight-semibold);
-        letter-spacing: 0.02em;
-        color: var(--color-text-secondary);
-        background: var(--color-bg-tertiary);
-        border-bottom: 1px solid var(--color-border);
+        color: var(--color-text-tertiary);
+        background: transparent;
         user-select: none;
         cursor: pointer;
         flex-shrink: 0;
+        transition: color var(--transition-fast), background var(--transition-fast);
       }
 
       .section-header:hover {
@@ -74,12 +74,13 @@ export class GnLeftPanel extends LitElement {
       }
 
       .section-header .count {
-        font-size: 10px;
-        color: var(--color-text-muted);
-        background: var(--color-bg-secondary);
-        padding: 1px 6px;
+        font-size: var(--font-size-xs);
+        font-variant-numeric: tabular-nums;
+        color: var(--color-text-secondary);
+        background: var(--color-bg-tertiary);
+        padding: 0 6px;
         border-radius: var(--radius-full);
-        font-weight: var(--font-weight-normal);
+        font-weight: var(--font-weight-medium);
       }
 
       .section-action {
@@ -96,10 +97,11 @@ export class GnLeftPanel extends LitElement {
         cursor: pointer;
         flex-shrink: 0;
         opacity: 0.65;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
       }
 
-      .section-header:hover .section-action {
+      .section-header:hover .section-action,
+      .section-header:focus-within .section-action {
         opacity: 1;
       }
 
@@ -112,6 +114,7 @@ export class GnLeftPanel extends LitElement {
         flex: 1;
         overflow-y: auto;
         overflow-x: hidden;
+        overscroll-behavior: contain;
       }
 
       .branches-section {
@@ -202,7 +205,14 @@ export class GnLeftPanel extends LitElement {
     return html`
       <!-- Branches Section -->
       <section class="section branches-section ${branchesExpanded ? '' : 'collapsed'}">
-        <header class="section-header" @click=${() => this.toggleSection('branches')}>
+        <header
+          class="section-header"
+          role="button"
+          tabindex="0"
+          aria-expanded=${branchesExpanded ? 'true' : 'false'}
+          @click=${() => this.toggleSection('branches')}
+          @keydown=${(e: KeyboardEvent) => this.handleSectionHeaderKeydown(e, 'branches')}
+        >
           ${this.renderChevron(branchesExpanded)}
           <span class="title">Branches</span>
         </header>
@@ -217,16 +227,24 @@ export class GnLeftPanel extends LitElement {
 
       <!-- Worktrees Section -->
       <section class="section refs-section ${worktreesExpanded ? '' : 'collapsed'}">
-        <header class="section-header" @click=${() => this.toggleSection('worktrees')}>
+        <header
+          class="section-header"
+          role="button"
+          tabindex="0"
+          aria-expanded=${worktreesExpanded ? 'true' : 'false'}
+          @click=${() => this.toggleSection('worktrees')}
+          @keydown=${(e: KeyboardEvent) => this.handleSectionHeaderKeydown(e, 'worktrees')}
+        >
           ${this.renderChevron(worktreesExpanded)}
           <span class="title">Worktrees</span>
           ${this.worktreeCount > 0 ? html`<span class="count">${this.worktreeCount}</span>` : ''}
           <button
             class="section-action"
             title="Manage worktrees"
+            aria-label="Manage worktrees"
             @click=${this.handleManageWorktrees}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19"></line>
               <line x1="5" y1="12" x2="19" y2="12"></line>
             </svg>
@@ -250,7 +268,14 @@ export class GnLeftPanel extends LitElement {
            ONE template position, as above, because swapping literals on the
            count rebuilt <gn-stash-list> and anything stateful inside it. -->
       <section class="section refs-section ${stashesExpanded ? '' : 'collapsed'}">
-        <header class="section-header" @click=${() => this.toggleSection('stashes')}>
+        <header
+          class="section-header"
+          role="button"
+          tabindex="0"
+          aria-expanded=${stashesExpanded ? 'true' : 'false'}
+          @click=${() => this.toggleSection('stashes')}
+          @keydown=${(e: KeyboardEvent) => this.handleSectionHeaderKeydown(e, 'stashes')}
+        >
           ${this.renderChevron(stashesExpanded)}
           <span class="title">Stashes</span>
           ${this.stashCount > 0 ? html`<span class="count">${this.stashCount}</span>` : ''}
@@ -268,16 +293,24 @@ export class GnLeftPanel extends LitElement {
 
       <!-- Tags Section - always show header for discoverability -->
       <section class="section refs-section ${tagsExpanded ? '' : 'collapsed'}">
-        <header class="section-header" @click=${() => this.toggleSection('tags')}>
+        <header
+          class="section-header"
+          role="button"
+          tabindex="0"
+          aria-expanded=${tagsExpanded ? 'true' : 'false'}
+          @click=${() => this.toggleSection('tags')}
+          @keydown=${(e: KeyboardEvent) => this.handleSectionHeaderKeydown(e, 'tags')}
+        >
           ${this.renderChevron(tagsExpanded)}
           <span class="title">Tags</span>
           ${this.tagCount > 0 ? html`<span class="count">${this.tagCount}</span>` : ''}
           <button
             class="section-action"
             title="Create tag"
+            aria-label="Create tag"
             @click=${this.handleCreateTag}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19"></line>
               <line x1="5" y1="12" x2="19" y2="12"></line>
             </svg>
@@ -310,7 +343,14 @@ export class GnLeftPanel extends LitElement {
            is fetched at app start. It keeps its own per-repository cache, so
            collapsing and re-expanding costs no further API calls. -->
       <section class="section refs-section ${pullRequestsExpanded ? '' : 'collapsed'}">
-        <header class="section-header" @click=${() => this.toggleSection('pull-requests')}>
+        <header
+          class="section-header"
+          role="button"
+          tabindex="0"
+          aria-expanded=${pullRequestsExpanded ? 'true' : 'false'}
+          @click=${() => this.toggleSection('pull-requests')}
+          @keydown=${(e: KeyboardEvent) => this.handleSectionHeaderKeydown(e, 'pull-requests')}
+        >
           ${this.renderChevron(pullRequestsExpanded)}
           <span class="title">Pull Requests</span>
           ${this.pullRequestCount > 0 ? html`<span class="count">${this.pullRequestCount}</span>` : ''}
@@ -321,7 +361,7 @@ export class GnLeftPanel extends LitElement {
               aria-label="Refresh pull requests"
               @click=${this.handleRefreshPullRequests}
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <polyline points="23 4 23 10 17 10"></polyline>
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
               </svg>
@@ -339,7 +379,14 @@ export class GnLeftPanel extends LitElement {
 
       <!-- Git Flow Section -->
       <section class="section refs-section ${gitflowExpanded ? '' : 'collapsed'}">
-        <header class="section-header" @click=${() => this.toggleSection('gitflow')}>
+        <header
+          class="section-header"
+          role="button"
+          tabindex="0"
+          aria-expanded=${gitflowExpanded ? 'true' : 'false'}
+          @click=${() => this.toggleSection('gitflow')}
+          @keydown=${(e: KeyboardEvent) => this.handleSectionHeaderKeydown(e, 'gitflow')}
+        >
           ${this.renderChevron(gitflowExpanded)}
           <span class="title">Git Flow</span>
         </header>
@@ -423,6 +470,14 @@ export class GnLeftPanel extends LitElement {
     'pull-requests',
     'gitflow',
   ] as const;
+
+  private handleSectionHeaderKeydown(e: KeyboardEvent, section: string): void {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      this.toggleSection(section);
+    }
+  }
 
   private toggleSection(section: string): void {
     const newExpanded = new Set(this.expandedSections);
