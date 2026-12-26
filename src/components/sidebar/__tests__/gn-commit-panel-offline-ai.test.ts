@@ -207,14 +207,23 @@ describe('gn-commit-panel offline mode AI', () => {
 
     // Concurrent checkAiAvailability calls: older slower probe must not clobber newer result
     const staleResolvers: Array<(v: unknown) => void> = [];
+    let bothStaleCaptured!: () => void;
+    const staleCapturedPromise = new Promise<void>((resolve) => {
+      bothStaleCaptured = resolve;
+    });
     let stalePhase = true;
     let resolveStaleReason!: (v: unknown) => void;
+    let staleReasonCaptured!: () => void;
+    const staleReasonCapturedPromise = new Promise<void>((resolve) => {
+      staleReasonCaptured = resolve;
+    });
     let delayReasonOnce = false;
     mockInvoke = async (command: string, args?: unknown) => {
       if (command === 'is_ai_available') {
         if (stalePhase) {
           return new Promise((resolve) => {
             staleResolvers.push(resolve);
+            if (staleResolvers.length === 2) bothStaleCaptured();
           });
         }
         return true;
@@ -223,11 +232,14 @@ describe('gn-commit-panel offline mode AI', () => {
         delayReasonOnce = false;
         return new Promise((resolve) => {
           resolveStaleReason = resolve;
+          staleReasonCaptured();
         });
       }
       return prevMock(command, args);
     };
     const oldCheck = (el as any).checkAiAvailability();
+    await staleCapturedPromise;
+    expect(staleResolvers.length).to.equal(2);
     stalePhase = false;
     const newCheck = (el as any).checkAiAvailability();
     await newCheck;
@@ -247,12 +259,13 @@ describe('gn-commit-panel offline mode AI', () => {
         delayReasonOnce = false;
         return new Promise((resolve) => {
           resolveStaleReason = resolve;
+          staleReasonCaptured();
         });
       }
       return prevMock(command, args);
     };
     const staleReasonCheck = (el as any).checkAiAvailability();
-    await new Promise((r) => setTimeout(r, 0));
+    await staleReasonCapturedPromise;
     fastResult = true;
     await (el as any).checkAiAvailability();
     resolveStaleReason({ reason: 'stale reason', providerName: null });
@@ -260,23 +273,41 @@ describe('gn-commit-panel offline mode AI', () => {
     expect((el as any).aiUnavailableReason).to.equal('');
 
     // Startup polling keeps running when fast_text is ready but code_review is not yet ready,
-    // and stops once both tiers become available
+    // stops once both tiers become available, and never reschedules after disconnect
     const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
     const scheduled: Array<() => void> = [];
     (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((fn: () => void) => {
       scheduled.push(fn);
       return scheduled.length as unknown as ReturnType<typeof setTimeout>;
     }) as typeof setTimeout;
+    (globalThis as unknown as { clearTimeout: typeof clearTimeout }).clearTimeout = (() => {}) as typeof clearTimeout;
     try {
       let codeReviewReady = false;
+      let holdPollProbe = false;
+      let releasePollProbe!: (v: unknown) => void;
+      let pollProbeStarted!: () => void;
+      const pollProbeStartedPromise = new Promise<void>((resolve) => {
+        pollProbeStarted = resolve;
+      });
       mockInvoke = async (command: string, args?: unknown) => {
         if (command === 'is_ai_available') {
           const tier = (args as { tier?: string } | undefined)?.tier;
+          if (holdPollProbe && tier === 'code_review') {
+            holdPollProbe = false;
+            return new Promise((resolve) => {
+              releasePollProbe = resolve;
+              pollProbeStarted();
+            });
+          }
           return tier === 'code_review' ? codeReviewReady : true;
         }
         return prevMock(command, args);
       };
+      // Calling startAiAvailabilityPolling twice clears the prior retry timer
       (el as any).startAiAvailabilityPolling();
+      (el as any).startAiAvailabilityPolling();
+      const stalePreDisconnectCb = scheduled.shift()!;
       expect(scheduled.length).to.equal(1);
       await scheduled.shift()!();
       // Still polling because code_review is false
@@ -285,8 +316,48 @@ describe('gn-commit-panel offline mode AI', () => {
       await scheduled.shift()!();
       // Stopped polling once both fast_text and code_review are true
       expect(scheduled.length).to.equal(0);
+
+      // Disconnecting while a poll check is in flight must not schedule another retry
+      codeReviewReady = false;
+      holdPollProbe = true;
+      (el as any).startAiAvailabilityPolling();
+      const inFlightPollPromise = scheduled.shift()!();
+      await pollProbeStartedPromise;
+      el.remove();
+      releasePollProbe(false);
+      await inFlightPollPromise;
+      expect(scheduled.length).to.equal(0);
+
+      // Stale pre-disconnect callback is also a no-op once disconnected
+      await stalePreDisconnectCb();
+      expect(scheduled.length).to.equal(0);
+
+      // Disconnecting while connectedCallback() awaits initial probes must not install listeners
+      let releaseEarlyInit!: (v: unknown) => void;
+      let earlyInitCaptured!: () => void;
+      const earlyInitPromise = new Promise<void>((resolve) => {
+        earlyInitCaptured = resolve;
+      });
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'is_ai_available') {
+          return new Promise((resolve) => {
+            releaseEarlyInit = resolve;
+            earlyInitCaptured();
+          });
+        }
+        return prevMock(command, args);
+      };
+      const detachedPanel = document.createElement('gn-commit-panel') as Panel;
+      (detachedPanel as any).repositoryPath = REPO_PATH;
+      document.body.appendChild(detachedPanel);
+      await earlyInitPromise;
+      detachedPanel.remove();
+      releaseEarlyInit(false);
+      await new Promise((r) => origSetTimeout(r, 10));
+      expect(scheduled.length).to.equal(0);
     } finally {
       (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = origSetTimeout;
+      (globalThis as unknown as { clearTimeout: typeof clearTimeout }).clearTimeout = origClearTimeout;
     }
   });
 });

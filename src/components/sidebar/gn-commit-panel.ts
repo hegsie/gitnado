@@ -997,9 +997,11 @@ export class GnCommitPanel extends LitElement {
   private unsubscribeStore?: () => void;
   private aiRetryTimer?: ReturnType<typeof setTimeout>;
   private modelCompleteUnlisten?: UnlistenFn;
+  private connectionEpoch = 0;
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
+    const epoch = ++this.connectionEpoch;
     this.loadCommitHistory();
     await this.loadTemplates();
     await this.loadConventionalTypes();
@@ -1007,6 +1009,7 @@ export class GnCommitPanel extends LitElement {
     await this.loadCommitRules();
     await this.checkAiAvailability();
     await this.loadAuthorName();
+    if (epoch !== this.connectionEpoch) return;
     // "Always sign off" seeds a fresh draft; it never overrides a choice the
     // user made on the draft in front of them, and it cannot arm a sign-off
     // this repository has no identity to write (the identity load above has
@@ -1061,6 +1064,7 @@ export class GnCommitPanel extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.connectionEpoch++;
     document.removeEventListener('click', this._onDocumentClick);
     window.removeEventListener('trigger-amend', this.boundHandleTriggerAmend);
     window.removeEventListener('ai-settings-changed', this.boundHandleAiSettingsChanged);
@@ -1068,7 +1072,10 @@ export class GnCommitPanel extends LitElement {
     window.removeEventListener('git-identity-changed', this.boundHandleIdentityChanged);
     safeUnlisten(this.modelCompleteUnlisten);
     this.modelCompleteUnlisten = undefined;
-    if (this.aiRetryTimer) clearTimeout(this.aiRetryTimer);
+    if (this.aiRetryTimer) {
+      clearTimeout(this.aiRetryTimer);
+      this.aiRetryTimer = undefined;
+    }
     this.unsubscribeStore?.();
   }
 
@@ -1147,13 +1154,21 @@ export class GnCommitPanel extends LitElement {
 
   /** Poll for AI availability until it becomes available or we give up. */
   private startAiAvailabilityPolling(): void {
+    if (this.aiRetryTimer) {
+      clearTimeout(this.aiRetryTimer);
+      this.aiRetryTimer = undefined;
+    }
+    const epoch = this.connectionEpoch;
     let attempts = 0;
     const maxAttempts = 12; // ~60 seconds total (5s × 12)
     console.log('[gn-commit-panel] Starting AI availability polling');
     const poll = async () => {
+      this.aiRetryTimer = undefined;
+      if (epoch !== this.connectionEpoch) return;
       attempts++;
       console.log(`[gn-commit-panel] Poll attempt ${attempts}/${maxAttempts}`);
       await this.checkAiAvailability();
+      if (epoch !== this.connectionEpoch) return;
       if (this.aiAvailable && this.codeReviewAiAvailable) {
         console.log('[gn-commit-panel] AI became available!');
         return;

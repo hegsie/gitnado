@@ -686,6 +686,7 @@ export class GnSettingsDialog extends LitElement {
   private aiProvidersLoadToken = 0;
   private providerSelectionEpoch = 0;
   private localLoadingPollTimer: ReturnType<typeof setInterval> | null = null;
+  private localLoadingRefreshInFlight = false;
   private localAiLoadToken = 0;
   private providerTestTokens: Partial<Record<AiProviderType, number>> = {};
   @state() private savingProvider = false;
@@ -1877,7 +1878,8 @@ export class GnSettingsDialog extends LitElement {
       this.isConnected &&
       this.active &&
       this.localModelStatus === 'loading' &&
-      this.loadingModelId === null;
+      this.loadingModelId === null &&
+      !this.localLoadingRefreshInFlight;
     if (!shouldPoll) {
       this.stopLocalLoadingPoll();
       return;
@@ -1889,11 +1891,18 @@ export class GnSettingsDialog extends LitElement {
   }
 
   private async pollLocalModelLoadingStatus(): Promise<void> {
+    if (this.localLoadingRefreshInFlight) return;
     const statusResult = await localAiService.getModelStatus();
-    if (!this.isConnected || !statusResult.success) return;
+    if (!this.isConnected || !statusResult.success || this.localLoadingRefreshInFlight) return;
     if (statusResult.data !== 'loading') {
+      this.localLoadingRefreshInFlight = true;
       this.stopLocalLoadingPoll();
-      await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
+      try {
+        await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
+      } finally {
+        this.localLoadingRefreshInFlight = false;
+        this.syncLocalLoadingPoll();
+      }
     }
   }
 

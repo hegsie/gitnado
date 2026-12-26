@@ -781,6 +781,10 @@ describe('gn-settings-dialog AI error reset', () => {
       const prevForPoll = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
         .__TAURI_INTERNALS__.invoke;
       let polledStatus: string | Error = 'loading';
+      let deferLocalModelsOnce = false;
+      let resolveDeferredModels: (() => void) | null = null;
+      let deferStatusOnce = false;
+      let resolveDeferredStatus: (() => void) | null = null;
       const origSetInterval = globalThis.setInterval;
       const origClearInterval = globalThis.clearInterval;
       let intervalCb: () => void = () => {};
@@ -794,8 +798,20 @@ describe('gn-settings-dialog AI error reset', () => {
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
         async (command: string, args?: unknown) => {
           if (command === 'get_model_status') {
+            if (deferStatusOnce) {
+              deferStatusOnce = false;
+              await new Promise<void>((resolve) => {
+                resolveDeferredStatus = resolve;
+              });
+            }
             if (polledStatus instanceof Error) throw polledStatus;
             return polledStatus;
+          }
+          if (command === 'get_downloaded_models' && deferLocalModelsOnce) {
+            deferLocalModelsOnce = false;
+            await new Promise<void>((resolve) => {
+              resolveDeferredModels = resolve;
+            });
           }
           return prevForPoll(command, args);
         };
@@ -822,9 +838,45 @@ describe('gn-settings-dialog AI error reset', () => {
         await new Promise((r) => setTimeout(r, 0));
         expect(pollInternal.localLoadingPollTimer).to.equal(firstTimer);
 
-        // Transitioning to 'ready' stops the timer and refreshes local AI state
+        // Transitioning to 'ready' stops the timer and must NOT restart polling
+        // while loadLocalAiData() is still slower than loadAiProviders()
         polledStatus = 'ready';
+        deferStatusOnce = true;
+        let modelsEntered!: () => void;
+        const modelsEnteredPromise = new Promise<void>((resolve) => {
+          modelsEntered = resolve;
+        });
+        const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+          .__TAURI_INTERNALS__.invoke;
+        (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+          async (command: string, args?: unknown) => {
+            if (command === 'get_downloaded_models' && deferLocalModelsOnce) {
+              deferLocalModelsOnce = false;
+              return new Promise((resolve) => {
+                resolveDeferredModels = () => {
+                  void prevForPoll(command, args).then(resolve);
+                };
+                modelsEntered();
+              });
+            }
+            return prevInvoke(command, args);
+          };
+        const overlappingProbe = pollInternal.pollLocalModelLoadingStatus();
+        deferLocalModelsOnce = true;
+        const finishPoll = pollInternal.pollLocalModelLoadingStatus();
+        await modelsEnteredPromise;
+        await el.updateComplete;
+        // Polling must stay suppressed while terminal refresh is in flight
+        pollInternal.syncLocalLoadingPoll();
+        expect(pollInternal.localLoadingPollTimer).to.equal(null);
+        // Overlapping poll calls during refresh (both new and pre-existing in-flight) are no-ops
         await pollInternal.pollLocalModelLoadingStatus();
+        (resolveDeferredStatus as (() => void) | null)?.();
+        await overlappingProbe;
+        expect(pollInternal.localLoadingPollTimer).to.equal(null);
+
+        (resolveDeferredModels as (() => void) | null)?.();
+        await finishPoll;
         expect(pollInternal.localLoadingPollTimer).to.equal(null);
         expect(pollInternal.localModelStatus).to.equal('ready');
       } finally {
