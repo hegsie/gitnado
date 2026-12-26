@@ -1023,13 +1023,27 @@ fn parse_unified_patch(patch: &str) -> Result<Vec<ParsedFilePatch<'_>>> {
             })?;
             let (old_start, old_count) = parse_hunk_range(old_token, '-')?;
             let (new_start, new_count) = parse_hunk_range(new_token, '+')?;
+            let max_patch_lines = patch.len().saturating_add(1);
+            if old_count > max_patch_lines || new_count > max_patch_lines {
+                return Err(crate::error::GitnadoError::OperationFailed(
+                    "Malformed patch: hunk line count exceeds patch length".to_string(),
+                ));
+            }
+            if old_start.checked_add(old_count).is_none()
+                || new_start.checked_add(new_count).is_none()
+            {
+                return Err(crate::error::GitnadoError::OperationFailed(
+                    "Malformed hunk header: line range overflow".to_string(),
+                ));
+            }
 
             // Consume exact old_count / new_count hunk body lines so body lines
             // starting with "--- " or "+++ " are never mistaken for file headers.
-            let mut expected_old: Vec<&str> = Vec::with_capacity(old_count);
-            let mut expected_new: Vec<&str> = Vec::with_capacity(new_count);
-            let mut old_context_new_idx: Vec<Option<usize>> = Vec::with_capacity(old_count);
-            let mut new_is_addition: Vec<bool> = Vec::with_capacity(new_count);
+            let mut expected_old: Vec<&str> = Vec::with_capacity(old_count.min(1024));
+            let mut expected_new: Vec<&str> = Vec::with_capacity(new_count.min(1024));
+            let mut old_context_new_idx: Vec<Option<usize>> =
+                Vec::with_capacity(old_count.min(1024));
+            let mut new_is_addition: Vec<bool> = Vec::with_capacity(new_count.min(1024));
             let mut change_runs: Vec<(usize, usize, usize, usize)> = Vec::new();
             let mut active_run: Option<(usize, usize, usize, usize)> = None;
             let mut old_seen = 0usize;
@@ -1410,10 +1424,14 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         } else {
             &[]
         };
+        let index_is_lf = if !non_final_index_lines.is_empty() {
+            non_final_index_lines.iter().all(|l| !l.ends_with(b"\r"))
+        } else {
+            !index_lines.is_empty() && index_lines.iter().all(|l| !l.ends_with(b"\r"))
+        };
         let worktree_uses_crlf = !non_final_wt_lines.is_empty()
             && non_final_wt_lines.iter().all(|l| l.ends_with(b"\r"))
-            && !index_lines.is_empty()
-            && index_lines.iter().all(|l| !l.ends_with(b"\r"));
+            && index_is_lf;
         let wt_converts_crlf_to_lf = !non_final_wt_lines.is_empty()
             && non_final_wt_lines.iter().all(|l| !l.ends_with(b"\r"))
             && !non_final_index_lines.is_empty()
@@ -1523,25 +1541,38 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
 
         // Apply verified hunks directly in descending working-tree offset order
         // so earlier indices stay valid and no offset-matching can ever occur.
-        let mut sorted_hunks: Vec<&ParsedWorktreeHunk<'_>> = fp.hunks.iter().collect();
-        sorted_hunks.sort_by_key(|b| std::cmp::Reverse(b.new_start));
+        let mut sorted_hunks: Vec<(&ParsedWorktreeHunk<'_>, usize, usize)> = fp
+            .hunks
+            .iter()
+            .map(|h| {
+                let (splice_start, splice_end) = if h.new_count == 0 {
+                    (h.new_start, h.new_start)
+                } else {
+                    let s = h.new_start - 1;
+                    (s, s + h.new_count)
+                };
+                (h, splice_start, splice_end)
+            })
+            .collect();
+        sorted_hunks.sort_by_key(|&(_, splice_start, splice_end)| {
+            std::cmp::Reverse((splice_start, splice_end))
+        });
 
         let mut last_start = usize::MAX;
+        let mut last_was_zero_len = false;
         let mut trailing_newline = orig_trailing_newline;
 
-        for hunk in sorted_hunks {
-            let (splice_start, splice_end) = if hunk.new_count == 0 {
-                (hunk.new_start, hunk.new_start)
-            } else {
-                let s = hunk.new_start - 1;
-                (s, s + hunk.new_count)
-            };
-            if splice_end > last_start {
+        for (hunk, splice_start, splice_end) in sorted_hunks {
+            let is_zero_len = splice_start == splice_end;
+            if splice_end > last_start
+                || (is_zero_len && last_was_zero_len && splice_start == last_start)
+            {
                 return Err(crate::error::GitnadoError::OperationFailed(
                     "Malformed patch: overlapping hunk ranges".to_string(),
                 ));
             }
             last_start = splice_start;
+            last_was_zero_len = is_zero_len;
 
             let touches_eof = splice_end == orig_line_count;
             let last_line_is_context = matches!(
@@ -4199,6 +4230,53 @@ mod tests {
             std::fs::read(repo.path.join("del_eof_mixed.txt")).unwrap(),
             b"p\na\r\nb\r\n",
             "mixed-EOL index must restore predecessor CRLF separator on zero-context EOF deletion"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_duplicate_zero_context_hunks_and_huge_counts() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("dup.txt", "a\nb\nc\n")]);
+        std::fs::write(repo.path.join("dup.txt"), "a\nc\n").unwrap();
+
+        let dup_patch = "--- a/dup.txt\n+++ b/dup.txt\n@@ -2 +1,0 @@\n-b\n@@ -2 +1,0 @@\n-b\n";
+        assert!(
+            discard_hunk(repo.path_str(), dup_patch.to_string())
+                .await
+                .is_err(),
+            "must reject duplicate zero-context deletion hunks at the same splice position"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("dup.txt")).unwrap(),
+            "a\nc\n"
+        );
+
+        let huge_count_patch = format!(
+            "--- a/dup.txt\n+++ b/dup.txt\n@@ -1,{} +1,1 @@\n-a\n+a\n",
+            usize::MAX
+        );
+        assert!(
+            discard_hunk(repo.path_str(), huge_count_patch)
+                .await
+                .is_err(),
+            "must cleanly reject huge hunk counts without panicking"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_crlf_worktree_with_terminal_cr_in_unterminated_lf_index() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("term_cr.txt", "a\nb\nc\r")]);
+        std::fs::write(repo.path.join("term_cr.txt"), "a\r\nB\r\nc\r").unwrap();
+
+        let patch = "--- a/term_cr.txt\n+++ b/term_cr.txt\n@@ -1,3 +1,3 @@\n a\r\n-b\n+B\r\n c\r\n\\ No newline at end of file\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("term_cr.txt")).unwrap(),
+            b"a\r\nb\r\nc\r",
+            "literal trailing CR on unterminated final index line must not disable CRLF worktree detection"
         );
     }
 }
