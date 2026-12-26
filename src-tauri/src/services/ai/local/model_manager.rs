@@ -479,7 +479,10 @@ impl ModelManager {
     pub async fn cancel_download(&self, model_id: &str) -> Result<(), String> {
         let canonical = super::model_registry::canonical_model_id(model_id);
         let downloading = self.downloading.read().await;
-        if let Some(flag) = downloading.get(canonical).or_else(|| downloading.get(model_id)) {
+        if let Some(flag) = downloading
+            .get(canonical)
+            .or_else(|| downloading.get(model_id))
+        {
             flag.store(true, Ordering::Relaxed);
             Ok(())
         } else {

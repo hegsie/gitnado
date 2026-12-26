@@ -970,7 +970,10 @@ mod tests {
         assert!(format_prompt("gemma3", "sys", "usr").contains("<start_of_turn>model\n"));
         assert!(format_prompt("llama", "sys", "usr").contains("<|start_header_id|>assistant"));
         assert!(format_prompt("phi", "sys", "usr").contains("<|assistant|>"));
-        assert_eq!(format_prompt("mistral", "sys", "usr"), "[INST] sys\n\nusr [/INST]");
+        assert_eq!(
+            format_prompt("mistral", "sys", "usr"),
+            "[INST] sys\n\nusr [/INST]"
+        );
         assert_eq!(format_prompt("other", "sys", "usr"), "sys\n\nusr");
     }
 
@@ -980,10 +983,7 @@ mod tests {
             strip_think_blocks("<think>\nstep 1\n</think>\nAdds validation"),
             "Adds validation"
         );
-        assert_eq!(
-            strip_think_blocks("<think>unclosed reasoning"),
-            ""
-        );
+        assert_eq!(strip_think_blocks("<think>unclosed reasoning"), "");
         assert_eq!(
             clean_bullet_text("<think>\nreasoning\n</think>\nAdds validation"),
             "Adds validation"
@@ -997,12 +997,13 @@ mod tests {
     #[tokio::test]
     async fn test_generate_commit_message_strips_qwen35_think_block() {
         let provider = LocalInferenceProvider::new();
-        let engine = MockEngine::new("<think>\nAnalyzing diff...\n</think>\nAdds request validation")
-            .with_meta(LoadedModelMeta {
-                tier: ModelTier::Pro,
-                architecture: "qwen35".to_string(),
-                context_length: 8192,
-            });
+        let engine =
+            MockEngine::new("<think>\nAnalyzing diff...\n</think>\nAdds request validation")
+                .with_meta(LoadedModelMeta {
+                    tier: ModelTier::Pro,
+                    architecture: "qwen35".to_string(),
+                    context_length: 8192,
+                });
         provider.set_engine(Box::new(engine)).await;
 
         let diff = "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,1 +1,2 @@\n+validate();";

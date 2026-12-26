@@ -199,10 +199,7 @@ pub async fn generate_commit_message(
 /// Check if AI is available (a provider is configured and reachable, or a
 /// local model is downloaded and will be loaded on the first request)
 #[command]
-pub async fn is_ai_available(
-    state: State<'_, AiState>,
-    tier: Option<AiTaskTier>,
-) -> Result<bool> {
+pub async fn is_ai_available(state: State<'_, AiState>, tier: Option<AiTaskTier>) -> Result<bool> {
     let service = state.read().await;
     let result = match tier {
         Some(t) => service.has_available_provider_for_tier(t).await,

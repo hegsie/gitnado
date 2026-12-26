@@ -392,7 +392,9 @@ mod tests {
         let raw_req = ok_req.await.unwrap();
         assert!(raw_req.starts_with("GET /v1beta/models "));
         assert!(!raw_req.contains("key=AIza-valid"));
-        assert!(raw_req.to_ascii_lowercase().contains("x-goog-api-key: aiza-valid"));
+        assert!(raw_req
+            .to_ascii_lowercase()
+            .contains("x-goog-api-key: aiza-valid"));
 
         for status in ["400 Bad Request", "401 Unauthorized", "403 Forbidden"] {
             let (url, _) = spawn_status_server(status, "").await;
@@ -486,11 +488,15 @@ mod tests {
         assert_eq!(multibyte.normalized_base_url(), "日本語テスト");
 
         let spoofed = GeminiProvider::new("http://localhost.example.com".to_string(), None);
-        assert!(spoofed.models_url().starts_with("https://localhost.example.com/"));
+        assert!(spoofed
+            .models_url()
+            .starts_with("https://localhost.example.com/"));
 
         // Uppercase scheme and leading whitespace must still upgrade to HTTPS
-        let uppercase =
-            GeminiProvider::new("  HTTP://generativelanguage.googleapis.com/ ".to_string(), None);
+        let uppercase = GeminiProvider::new(
+            "  HTTP://generativelanguage.googleapis.com/ ".to_string(),
+            None,
+        );
         assert_eq!(
             uppercase.models_url(),
             "https://generativelanguage.googleapis.com/v1beta/models"
@@ -513,6 +519,10 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("AIza-gen-secret")
         );
-        assert!(built.headers().get("x-goog-api-key").unwrap().is_sensitive());
+        assert!(built
+            .headers()
+            .get("x-goog-api-key")
+            .unwrap()
+            .is_sensitive());
     }
 }

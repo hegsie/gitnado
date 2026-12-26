@@ -28,7 +28,10 @@ const TOKEN_EXPIRY_MARGIN_SECS: u64 = 60;
 pub fn uses_github_token_exchange(endpoint: &str) -> bool {
     reqwest::Url::parse(endpoint.trim())
         .ok()
-        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.githubcopilot.com")))
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.eq_ignore_ascii_case("api.githubcopilot.com"))
+        })
         .unwrap_or(false)
 }
 
@@ -210,7 +213,9 @@ impl GithubCopilotProvider {
             .await
             .map_err(|e| format!("Failed to parse GitHub Copilot token response: {}", e))?;
         if payload.token.trim().is_empty() {
-            return Err("GitHub Copilot token exchange returned an empty session token".to_string());
+            return Err(
+                "GitHub Copilot token exchange returned an empty session token".to_string(),
+            );
         }
 
         *cache = Some(CachedCopilotToken {
@@ -274,7 +279,10 @@ impl GithubCopilotProvider {
                 .map_err(|e| format!("Failed to parse GitHub Copilot response: {}", e));
         }
 
-        Err("GitHub Copilot API returned 401 Unauthorized after refreshing session token".to_string())
+        Err(
+            "GitHub Copilot API returned 401 Unauthorized after refreshing session token"
+                .to_string(),
+        )
     }
 }
 
@@ -508,8 +516,12 @@ mod tests {
         assert!(!COPILOT_MODELS.contains(&"o1-preview"));
         assert!(!COPILOT_MODELS.contains(&"o1-mini"));
         assert!(uses_github_token_exchange("https://api.githubcopilot.com"));
-        assert!(uses_github_token_exchange("https://API.GITHUBCOPILOT.COM/v1"));
-        assert!(!uses_github_token_exchange("https://proxy.corp.internal/v1"));
+        assert!(uses_github_token_exchange(
+            "https://API.GITHUBCOPILOT.COM/v1"
+        ));
+        assert!(!uses_github_token_exchange(
+            "https://proxy.corp.internal/v1"
+        ));
     }
 
     #[tokio::test]
@@ -551,8 +563,7 @@ mod tests {
         let loc: &'static str =
             Box::leak(format!("Location: http://{}/steal\r\n", sink_addr).into_boxed_str());
         let (redir_url, _) = spawn_status_server("307 Temporary Redirect", loc).await;
-        let redir_provider =
-            GithubCopilotProvider::new(redir_url, Some("ghp_secret".to_string()));
+        let redir_provider = GithubCopilotProvider::new(redir_url, Some("ghp_secret".to_string()));
         assert!(redir_provider.verify_connection().await.is_err());
         sink_task.abort();
         assert!(!sink_hit.load(std::sync::atomic::Ordering::SeqCst));
@@ -702,7 +713,10 @@ mod tests {
         );
         assert!(exp_provider.verify_connection().await.unwrap());
         assert!(exp_provider.verify_connection().await.unwrap());
-        assert_eq!(exp_exchange_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            exp_exchange_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
         {
             let reqs = seen_tokens.lock().await;
             assert!(reqs[0].to_ascii_lowercase().contains("bearer tid=exp_1"));
@@ -717,7 +731,8 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = retry_exchange.accept().await {
                 let _ = super::super::read_http_request_head(&mut socket).await;
-                let n = retry_exchange_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let n =
+                    retry_exchange_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 let exp = GithubCopilotProvider::now_secs() + 1800;
                 let body = format!(r#"{{"token":"tid=retry_{n}","expires_at":{exp}}}"#);
                 let resp = format!(
@@ -747,7 +762,10 @@ mod tests {
                 } else if lower.contains("bearer tid=retry_2") {
                     ("401 Unauthorized", "stale chat token")
                 } else {
-                    ("200 OK", r#"{"choices":[{"message":{"content":"retried ok"}}]}"#)
+                    (
+                        "200 OK",
+                        r#"{"choices":[{"message":{"content":"retried ok"}}]}"#,
+                    )
                 };
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -768,7 +786,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(chat_out, "retried ok");
-        assert_eq!(retry_exchange_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(
+            retry_exchange_calls.load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
         assert_eq!(retry_gw_calls.load(std::sync::atomic::Ordering::SeqCst), 4);
 
         // 3. Repeated 401 on gateway does NOT loop: exchanges twice total (initial + 1 forced refresh)
@@ -779,7 +800,9 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = always401_exchange.accept().await {
                 let _ = super::super::read_http_request_head(&mut socket).await;
-                let n = always401_exchange_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let n = always401_exchange_calls_bg
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    + 1;
                 let exp = GithubCopilotProvider::now_secs() + 1800;
                 let body = format!(r#"{{"token":"tid=bad_{n}","expires_at":{exp}}}"#);
                 let resp = format!(
@@ -798,22 +821,41 @@ mod tests {
             while let Ok((mut socket, _)) = always401_gw.accept().await {
                 let _ = super::super::read_http_request_head(&mut socket).await;
                 always401_gw_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let resp =
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 let _ = socket.write_all(resp.as_bytes()).await;
             }
         });
         let always401_provider = GithubCopilotProvider::new_with_token_exchange(
             format!("http://{}", always401_gw_addr),
-            format!("http://{}/copilot_internal/v2/token", always401_exchange_addr),
+            format!(
+                "http://{}/copilot_internal/v2/token",
+                always401_exchange_addr
+            ),
             Some("ghu_always401".to_string()),
         );
         assert!(!always401_provider.verify_connection().await.unwrap());
-        assert_eq!(always401_exchange_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert_eq!(always401_gw_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert!(always401_provider.generate_text("sys", "usr", None, Some(64)).await.is_err());
+        assert_eq!(
+            always401_exchange_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+        assert_eq!(
+            always401_gw_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+        assert!(always401_provider
+            .generate_text("sys", "usr", None, Some(64))
+            .await
+            .is_err());
         // Cached tid=bad_2 hit 401 -> 1 forced refresh -> tid=bad_3 hit 401 -> stopped (3 total exchanges, 4 total gateway calls)
-        assert_eq!(always401_exchange_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
-        assert_eq!(always401_gw_calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(
+            always401_exchange_calls.load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
+        assert_eq!(
+            always401_gw_calls.load(std::sync::atomic::Ordering::SeqCst),
+            4
+        );
     }
 
     #[test]

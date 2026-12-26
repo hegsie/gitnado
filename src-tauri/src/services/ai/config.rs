@@ -150,17 +150,11 @@ fn migrate_retired_model(provider: AiProviderType, model: &str) -> Option<&'stat
     let retired = match provider {
         AiProviderType::Anthropic => matches!(
             model,
-            "claude-haiku-4-5"
-                | "claude-sonnet-4-20250514"
-                | "claude-sonnet-5"
-                | "claude-opus-4-8"
+            "claude-haiku-4-5" | "claude-sonnet-4-20250514" | "claude-sonnet-5" | "claude-opus-4-8"
         ),
         AiProviderType::GoogleGemini => matches!(
             model,
-            "gemini-2.0-flash"
-                | "gemini-2.0-flash-lite"
-                | "gemini-1.5-pro"
-                | "gemini-1.5-flash"
+            "gemini-2.0-flash" | "gemini-2.0-flash-lite" | "gemini-1.5-pro" | "gemini-1.5-flash"
         ),
         AiProviderType::GithubCopilot => matches!(
             model,
@@ -352,15 +346,21 @@ pub(crate) mod tests {
         let store = MemorySecretStore::default();
         let loaded = AiConfig::load_with(config_dir, &store).unwrap();
         assert_eq!(
-            loaded.providers[&AiProviderType::Anthropic].model.as_deref(),
+            loaded.providers[&AiProviderType::Anthropic]
+                .model
+                .as_deref(),
             Some(AiProviderType::Anthropic.default_model())
         );
         assert_eq!(
-            loaded.providers[&AiProviderType::GoogleGemini].model.as_deref(),
+            loaded.providers[&AiProviderType::GoogleGemini]
+                .model
+                .as_deref(),
             Some(AiProviderType::GoogleGemini.default_model())
         );
         assert_eq!(
-            loaded.providers[&AiProviderType::GithubCopilot].model.as_deref(),
+            loaded.providers[&AiProviderType::GithubCopilot]
+                .model
+                .as_deref(),
             Some(AiProviderType::GithubCopilot.default_model())
         );
         assert_eq!(
@@ -380,7 +380,9 @@ pub(crate) mod tests {
             Some(AiProviderType::Anthropic.default_model())
         );
         assert_eq!(
-            loaded.task_routes[&AiTaskTier::ReasoningMerge].model.as_deref(),
+            loaded.task_routes[&AiTaskTier::ReasoningMerge]
+                .model
+                .as_deref(),
             Some(AiProviderType::GithubCopilot.default_model())
         );
     }
@@ -689,7 +691,13 @@ pub(crate) mod tests {
         assert!(gh.endpoint.is_none());
         assert_eq!(gh.model.as_deref(), Some("gpt-6-luna"));
 
-        for old_model in ["gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-4o", "o1-mini"] {
+        for old_model in [
+            "gpt-5.4",
+            "gpt-5.4-mini",
+            "gpt-5.4-nano",
+            "gpt-4o",
+            "o1-mini",
+        ] {
             assert_eq!(
                 migrate_retired_model(AiProviderType::GithubCopilot, old_model),
                 Some("gpt-6-luna")

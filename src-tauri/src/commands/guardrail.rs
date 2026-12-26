@@ -589,7 +589,12 @@ mod tests {
         t.checkout_branch("remote_work");
         let remote_oid = t.create_commit("already pushed remote commit", &[("remote.env", AWS)]);
         t.repo()
-            .reference("refs/remotes/origin/main", remote_oid, true, "update remote")
+            .reference(
+                "refs/remotes/origin/main",
+                remote_oid,
+                true,
+                "update remote",
+            )
             .unwrap();
 
         // Local main has an unrelated commit and cleanly merges origin/main
@@ -810,7 +815,10 @@ mod tests {
             unquote_git_path(r#""a\tb\nc\"d\\e\303\251""#),
             Some("a\tb\nc\"d\\eé".to_string())
         );
-        assert_eq!(unquote_git_path(r#""\a\b\f\r\v""#), Some("\x07\x08\x0c\r\x0b".to_string()));
+        assert_eq!(
+            unquote_git_path(r#""\a\b\f\r\v""#),
+            Some("\x07\x08\x0c\r\x0b".to_string())
+        );
         // Invalid octal (>255), invalid escape, truncated escape, and non-UTF-8 fail closed
         assert_eq!(unquote_git_path(r#""\400""#), None);
         assert_eq!(unquote_git_path(r#""\x""#), None);
@@ -875,7 +883,12 @@ mod tests {
             &[(".gitattributes", "* -diff\n"), ("remote.env", AWS)],
         );
         t.repo()
-            .reference("refs/remotes/origin/main", remote_oid, true, "update remote")
+            .reference(
+                "refs/remotes/origin/main",
+                remote_oid,
+                true,
+                "update remote",
+            )
             .unwrap();
 
         t.checkout_branch("main");

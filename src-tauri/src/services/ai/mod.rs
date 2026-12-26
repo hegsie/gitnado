@@ -1146,7 +1146,10 @@ impl AiService {
             {
                 return None;
             }
-            return self.resolve_provider_for_tier_inner(tier, false).await.err();
+            return self
+                .resolve_provider_for_tier_inner(tier, false)
+                .await
+                .err();
         }
         self.unavailable_reason().await
     }
@@ -1321,9 +1324,7 @@ impl AiService {
                         .model
                         .clone()
                         .filter(|m| !m.trim().is_empty())
-                        .or_else(|| {
-                            self.config.providers.get(&pt).and_then(|s| s.model.clone())
-                        });
+                        .or_else(|| self.config.providers.get(&pt).and_then(|s| s.model.clone()));
                     return Ok((provider.as_ref(), pt, model));
                 }
             }
@@ -1799,10 +1800,8 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let mut svc = AiService::new_with_store(
-            dir.path().to_path_buf(),
-            Arc::new(KeyringSecretStore),
-        );
+        let mut svc =
+            AiService::new_with_store(dir.path().to_path_buf(), Arc::new(KeyringSecretStore));
         svc.providers.insert(
             AiProviderType::OpenAi,
             Arc::new(BlockingVerifyProvider {
@@ -1824,11 +1823,8 @@ mod tests {
         entered.notified().await;
 
         // While verify_connection() is actively awaiting network I/O, AiState::write() must succeed immediately
-        let write_result = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            state.write(),
-        )
-        .await;
+        let write_result =
+            tokio::time::timeout(std::time::Duration::from_millis(200), state.write()).await;
         assert!(
             write_result.is_ok(),
             "AiState write lock must not be blocked while verify_connection() is in flight"
@@ -2479,7 +2475,10 @@ mod tests {
 
         // Local server provider (Ollama) routed for a tier when unreachable refuses with running hint
         service
-            .set_endpoint(AiProviderType::Ollama, Some("http://127.0.0.1:1".to_string()))
+            .set_endpoint(
+                AiProviderType::Ollama,
+                Some("http://127.0.0.1:1".to_string()),
+            )
             .unwrap();
         service
             .set_task_route(
@@ -2511,7 +2510,11 @@ mod tests {
             Err(e) => e,
         };
         assert!(blocked_err.contains("security settings"));
-        assert!(!service.has_available_provider_for_tier(AiTaskTier::FastText).await);
+        assert!(
+            !service
+                .has_available_provider_for_tier(AiTaskTier::FastText)
+                .await
+        );
 
         // Clearing a task route removes it and persists to disk
         assert!(service
@@ -2525,16 +2528,21 @@ mod tests {
 
     #[tokio::test]
     async fn test_copilot_partial_allowlist_blocks_with_network_blocked_and_cites_exchange_host() {
-        let _policy = crate::services::security::test_support::allowlist(&[
-            "api.githubcopilot.com",
-        ]);
+        let _policy =
+            crate::services::security::test_support::allowlist(&["api.githubcopilot.com"]);
         let dir = tempfile::tempdir().unwrap();
         let mut service = test_service(&dir);
-        set_key(&mut service, AiProviderType::GithubCopilot, "gho_test_token");
+        set_key(
+            &mut service,
+            AiProviderType::GithubCopilot,
+            "gho_test_token",
+        );
         service.config.active_provider = Some(AiProviderType::GithubCopilot);
 
         // guard_tier_network must fail with NetworkBlocked citing api.github.com
-        let tier_err = service.guard_tier_network(AiTaskTier::FastText).unwrap_err();
+        let tier_err = service
+            .guard_tier_network(AiTaskTier::FastText)
+            .unwrap_err();
         assert!(
             matches!(tier_err, crate::error::GitnadoError::NetworkBlocked(_)),
             "expected NetworkBlocked, got {:?}",
@@ -3034,9 +3042,11 @@ mod tests {
             );
 
             assert!(service.has_available_provider().await);
-            assert!(service
-                .has_available_provider_for_tier(AiTaskTier::CodeReview)
-                .await);
+            assert!(
+                service
+                    .has_available_provider_for_tier(AiTaskTier::CodeReview)
+                    .await
+            );
             assert!(service.unavailable_reason().await.is_none());
             assert!(service
                 .unavailable_reason_for_tier(AiTaskTier::CodeReview)
@@ -3081,11 +3091,13 @@ mod tests {
             assert!(err.contains("loading"), "{err}");
 
             service.unload_local_model().await;
-            assert!(service
-                .run_while_local_model_not_loading(|| Ok(42))
-                .await
-                .unwrap()
-                == 42);
+            assert!(
+                service
+                    .run_while_local_model_not_loading(|| Ok(42))
+                    .await
+                    .unwrap()
+                    == 42
+            );
         }
 
         #[tokio::test]

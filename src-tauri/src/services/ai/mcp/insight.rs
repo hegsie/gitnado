@@ -439,9 +439,8 @@ mod tests {
         // 1. Partial allowlist permitting api.githubcopilot.com but NOT api.github.com
         //    must be refused upfront by the security gate citing api.github.com.
         {
-            let _policy = crate::services::security::test_support::allowlist(&[
-                "api.githubcopilot.com",
-            ]);
+            let _policy =
+                crate::services::security::test_support::allowlist(&["api.githubcopilot.com"]);
             let mut service = crate::services::ai::AiService::new(dir.path().to_path_buf());
             service
                 .set_active_provider(crate::services::ai::AiProviderType::GithubCopilot)
