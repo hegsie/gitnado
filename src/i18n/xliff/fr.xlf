@@ -259,9 +259,9 @@
 <trans-unit id="s31f20aaa82bf4f8b">
   <source>Offline Mode</source>
   <target>Mode hors ligne</target></trans-unit>
-<trans-unit id="s33757788925c0442">
-  <source>Block every operation that leaves this machine — fetch, pull, push, clone, tag push, remote prune, LFS, submodules, auto-fetch, provider APIs (pull requests, issues, releases, CI), and cloud AI providers (OpenAI, Anthropic, Google Gemini, GitHub Models). Local AI — Ollama, LM Studio and the embedded model — keeps working.</source>
-  <target>Bloquer toute opération qui sort de cette machine — fetch, pull, push, clonage, envoi d'étiquettes, nettoyage des distants, LFS, sous-modules, récupération automatique, API des fournisseurs (pull requests, tickets, versions, CI) et fournisseurs d'IA en ligne (OpenAI, Anthropic, Google Gemini, GitHub Models). L'IA locale — Ollama, LM Studio et le modèle embarqué — continue de fonctionner.</target></trans-unit>
+<trans-unit id="s4cbb5ddd0aa02152">
+  <source>Block every operation that leaves this machine — fetch, pull, push, clone, tag push, remote prune, LFS, submodules, auto-fetch, provider APIs (pull requests, issues, releases, CI), and cloud AI providers (OpenAI, Anthropic, Google Gemini, GitHub Copilot). Local AI — Ollama, LM Studio and the embedded model — keeps working.</source>
+  <target>Bloquer toute opération qui sort de cette machine — fetch, pull, push, clonage, envoi d'étiquettes, nettoyage des distants, LFS, sous-modules, récupération automatique, API des fournisseurs (pull requests, tickets, versions, CI) et fournisseurs d'IA en ligne (OpenAI, Anthropic, Google Gemini, GitHub Copilot). L'IA locale — Ollama, LM Studio et le modèle embarqué — continue de fonctionner.</target></trans-unit>
 <trans-unit id="s5d9e1403ffb4d805">
   <source>Confirm Network Operations</source>
   <target>Confirmer les opérations réseau</target></trans-unit>

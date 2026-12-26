@@ -314,20 +314,7 @@ impl AiProvider for LocalInferenceProvider {
 
             match engine.generate(&prompt, config.condensing_tokens).await {
                 Ok(response) => {
-                    let condensed: Vec<String> = response
-                        .lines()
-                        .map(|l| l.trim())
-                        .filter(|l| l.starts_with('-') || l.starts_with('*'))
-                        .map(|l| {
-                            let s = l
-                                .strip_prefix("- ")
-                                .or_else(|| l.strip_prefix("* "))
-                                .unwrap_or(l)
-                                .trim();
-                            format!("- {s}")
-                        })
-                        .filter(|l| l.len() > 2)
-                        .collect();
+                    let condensed = parse_condensed_bullets(&response);
 
                     // Require at least 3 bullets to accept condensing, otherwise keep originals
                     if condensed.len() >= 3 {
@@ -424,6 +411,26 @@ fn strip_think_blocks(text: &str) -> String {
     }
     out.push_str(remaining);
     out.trim().to_string()
+}
+
+/// Extract normalized markdown bullets from a Pass 2 condensing response after
+/// stripping any `<think>...</think>` reasoning blocks emitted by thinking models.
+fn parse_condensed_bullets(response: &str) -> Vec<String> {
+    let cleaned = strip_think_blocks(response);
+    cleaned
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| l.starts_with('-') || l.starts_with('*'))
+        .map(|l| {
+            let s = l
+                .strip_prefix("- ")
+                .or_else(|| l.strip_prefix("* "))
+                .unwrap_or(l)
+                .trim();
+            format!("- {s}")
+        })
+        .filter(|l| l.len() > 2)
+        .collect()
 }
 
 /// Extract per-file diffs from a unified diff string.
@@ -1595,5 +1602,19 @@ Binary files a/assets/icon.png and b/assets/icon.png differ";
     #[test]
     fn test_clean_bullet_rejects_diff_artifacts() {
         assert_eq!(clean_bullet_text("@@ -668,7 +668,51 @@ struct Foo"), "");
+    }
+
+    #[test]
+    fn test_parse_condensed_bullets_strips_think_blocks() {
+        let raw = "<think>\n- internal thought 1\n- internal thought 2\n</think>\n- Add user authentication\n* Update API routes\n- Add regression tests";
+        let bullets = parse_condensed_bullets(raw);
+        assert_eq!(
+            bullets,
+            vec![
+                "- Add user authentication",
+                "- Update API routes",
+                "- Add regression tests",
+            ]
+        );
     }
 }

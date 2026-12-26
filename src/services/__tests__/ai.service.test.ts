@@ -82,7 +82,7 @@ describe('AI Service Types', () => {
       expect(getProviderDisplayName('lm_studio')).to.equal('LM Studio');
       expect(getProviderDisplayName('open_ai')).to.equal('OpenAI');
       expect(getProviderDisplayName('anthropic')).to.equal('Anthropic Claude');
-      expect(getProviderDisplayName('github_copilot')).to.equal('GitHub Models');
+      expect(getProviderDisplayName('github_copilot')).to.equal('GitHub Copilot');
       expect(getProviderDisplayName('google_gemini')).to.equal('Google Gemini');
       expect(getProviderDisplayName('local_inference')).to.equal('Local AI (Embedded)');
     });

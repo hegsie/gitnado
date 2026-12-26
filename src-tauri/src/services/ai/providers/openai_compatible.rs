@@ -408,4 +408,62 @@ mod tests {
         assert_eq!(result.summary, "feat: add authentication");
         assert!(result.body.is_some());
     }
+
+    #[tokio::test]
+    async fn test_openai_compatible_refuses_redirects_on_get_and_307_post() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sink_addr = sink.local_addr().unwrap();
+        let sink_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sink_hit_clone = sink_hit.clone();
+        let sink_task = tokio::spawn(async move {
+            if sink.accept().await.is_ok() {
+                sink_hit_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+
+        let spawn_redirect = |status: &'static str, target: String| async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Ok((mut socket, _)) = listener.accept().await {
+                    let _ = super::super::read_http_request_head(&mut socket).await;
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nLocation: http://{target}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+            });
+            format!("http://{}", addr)
+        };
+
+        let get_url = spawn_redirect("302 Found", sink_addr.to_string()).await;
+        let get_provider = OpenAiCompatibleProvider::new(
+            AiProviderType::OpenAi,
+            "OpenAI".to_string(),
+            get_url,
+            Some("sk-secret-token".to_string()),
+        );
+        assert!(!get_provider.verify_connection().await.unwrap());
+
+        let post_url = spawn_redirect("307 Temporary Redirect", sink_addr.to_string()).await;
+        let post_provider = OpenAiCompatibleProvider::new(
+            AiProviderType::OpenAi,
+            "OpenAI".to_string(),
+            post_url,
+            Some("sk-secret-token".to_string()),
+        );
+        assert!(post_provider
+            .generate_text("sys", "secret diff body", Some("gpt-5.4-mini"), Some(64))
+            .await
+            .is_err());
+
+        sink_task.abort();
+        assert!(
+            !sink_hit.load(std::sync::atomic::Ordering::SeqCst),
+            "redirect target must never receive Authorization header or 307 POST body"
+        );
+    }
 }

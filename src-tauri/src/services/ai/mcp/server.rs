@@ -1277,12 +1277,27 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join(MCP_CONFIG_FILE))
+            let config_path = dir.path().join(MCP_CONFIG_FILE);
+            let mode = std::fs::metadata(&config_path)
                 .unwrap()
                 .permissions()
                 .mode()
                 & 0o777;
             assert_eq!(mode, 0o600, "mcp_config.json must be owner-only (0600)");
+
+            // Pre-existing permissive file (0644) must be tightened to 0600 on load
+            std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let loaded = McpConfig::load(dir.path()).unwrap();
+            assert_eq!(loaded.auth_token, server.config.auth_token);
+            let repaired_mode = std::fs::metadata(&config_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                repaired_mode, 0o600,
+                "McpConfig::load must tighten permissive 0644 mcp_config.json to 0600"
+            );
         }
     }
 

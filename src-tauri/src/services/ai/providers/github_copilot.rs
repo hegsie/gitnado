@@ -1,7 +1,7 @@
-//! GitHub Models AI provider
+//! GitHub Copilot AI provider
 //!
-//! Uses the GitHub Models API (models.inference.ai.azure.com) which provides
-//! access to various AI models through a GitHub token.
+//! Uses the GitHub Copilot OpenAI-compatible API (`api.githubcopilot.com`, or a
+//! custom OpenAI-compatible gateway URL) authenticated with a GitHub token.
 
 use crate::services::ai::{
     AiProvider, AiProviderType, GeneratedCommitMessage, COMMIT_MESSAGE_PROMPT,
@@ -43,7 +43,7 @@ struct ResponseMessage {
     content: String,
 }
 
-/// GitHub Models available models (curated current selection)
+/// GitHub Copilot available models (curated current selection)
 const COPILOT_MODELS: &[&str] = &[
     "gpt-5.4-mini",
     "gpt-5.4-nano",
@@ -52,7 +52,7 @@ const COPILOT_MODELS: &[&str] = &[
     "gemini-4-neon",
 ];
 
-/// GitHub Models provider implementation
+/// GitHub Copilot provider implementation
 pub struct GithubCopilotProvider {
     endpoint: String,
     api_key: Option<String>,
@@ -60,7 +60,7 @@ pub struct GithubCopilotProvider {
 }
 
 impl GithubCopilotProvider {
-    /// Create a new GitHub Models provider
+    /// Create a new GitHub Copilot provider
     pub fn new(endpoint: String, api_key: Option<String>) -> Self {
         Self {
             endpoint,
@@ -87,11 +87,11 @@ impl AiProvider for GithubCopilotProvider {
     }
 
     fn name(&self) -> &str {
-        "GitHub Models"
+        "GitHub Copilot"
     }
 
     async fn is_available(&self) -> bool {
-        // GitHub Models requires a token
+        // GitHub Copilot requires a token
         self.api_key.is_some()
     }
 
@@ -105,10 +105,12 @@ impl AiProvider for GithubCopilotProvider {
             .client
             .get(self.models_url())
             .header("Authorization", auth_header)
+            .header("Copilot-Integration-Id", "gitnado")
+            .header("Editor-Version", concat!("gitnado/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
-            .map_err(|e| format!("Failed to connect to GitHub Models: {}", e))?;
+            .map_err(|e| format!("Failed to connect to GitHub Copilot: {}", e))?;
 
         if response.status().is_success() {
             Ok(true)
@@ -117,7 +119,7 @@ impl AiProvider for GithubCopilotProvider {
         {
             Ok(false)
         } else {
-            Err(format!("GitHub Models API returned {}", response.status()))
+            Err(format!("GitHub Copilot API returned {}", response.status()))
         }
     }
 
@@ -135,6 +137,7 @@ impl AiProvider for GithubCopilotProvider {
             .api_key
             .as_ref()
             .ok_or("GitHub token not configured. Create a token at github.com/settings/tokens")?;
+        let auth_header = super::sensitive_header(&format!("Bearer {}", api_key))?;
 
         let model_name = model.unwrap_or(AiProviderType::GithubCopilot.default_model());
 
@@ -159,30 +162,32 @@ impl AiProvider for GithubCopilotProvider {
         let response = self
             .client
             .post(self.chat_url())
-            .header("Authorization", format!("Bearer {}", api_key))
+            .header("Authorization", auth_header)
+            .header("Copilot-Integration-Id", "gitnado")
+            .header("Editor-Version", concat!("gitnado/", env!("CARGO_PKG_VERSION")))
             .header("Content-Type", "application/json")
             .json(&request_body)
             .timeout(std::time::Duration::from_secs(60))
             .send()
             .await
-            .map_err(|e| format!("Failed to connect to GitHub Models: {}", e))?;
+            .map_err(|e| format!("Failed to connect to GitHub Copilot: {}", e))?;
 
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(format!("GitHub Models API error ({}): {}", status, body));
+            return Err(format!("GitHub Copilot API error ({}): {}", status, body));
         }
 
         let result: ChatCompletionResponse = response
             .json()
             .await
-            .map_err(|e| format!("Failed to parse GitHub Models response: {}", e))?;
+            .map_err(|e| format!("Failed to parse GitHub Copilot response: {}", e))?;
 
         let content = result
             .choices
             .first()
             .map(|c| c.message.content.clone())
-            .ok_or("No response from GitHub Models")?;
+            .ok_or("No response from GitHub Copilot")?;
 
         // Parse the response
         parse_commit_message(&content)
@@ -199,6 +204,7 @@ impl AiProvider for GithubCopilotProvider {
             .api_key
             .as_ref()
             .ok_or("GitHub token not configured. Create a token at github.com/settings/tokens")?;
+        let auth_header = super::sensitive_header(&format!("Bearer {}", api_key))?;
 
         let model_name = model.unwrap_or(AiProviderType::GithubCopilot.default_model());
 
@@ -223,30 +229,32 @@ impl AiProvider for GithubCopilotProvider {
         let response = self
             .client
             .post(self.chat_url())
-            .header("Authorization", format!("Bearer {}", api_key))
+            .header("Authorization", auth_header)
+            .header("Copilot-Integration-Id", "gitnado")
+            .header("Editor-Version", concat!("gitnado/", env!("CARGO_PKG_VERSION")))
             .header("Content-Type", "application/json")
             .json(&request_body)
             .timeout(std::time::Duration::from_secs(120))
             .send()
             .await
-            .map_err(|e| format!("Failed to connect to GitHub Models: {}", e))?;
+            .map_err(|e| format!("Failed to connect to GitHub Copilot: {}", e))?;
 
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(format!("GitHub Models API error ({}): {}", status, body));
+            return Err(format!("GitHub Copilot API error ({}): {}", status, body));
         }
 
         let result: ChatCompletionResponse = response
             .json()
             .await
-            .map_err(|e| format!("Failed to parse GitHub Models response: {}", e))?;
+            .map_err(|e| format!("Failed to parse GitHub Copilot response: {}", e))?;
 
         result
             .choices
             .first()
             .map(|c| c.message.content.trim().to_string())
-            .ok_or_else(|| "No response from GitHub Models".to_string())
+            .ok_or_else(|| "No response from GitHub Copilot".to_string())
     }
 }
 
@@ -309,7 +317,7 @@ fn parse_commit_message(text: &str) -> Result<GeneratedCommitMessage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     async fn spawn_status_server(
@@ -321,9 +329,8 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let raw_req = super::super::read_http_request_head(&mut socket).await;
+                let _ = tx.send(raw_req);
                 let response = format!(
                     "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
                 );
@@ -346,11 +353,11 @@ mod tests {
     #[tokio::test]
     async fn test_verify_connection_checks_token_against_models_endpoint() {
         let missing = GithubCopilotProvider::new("http://127.0.0.1:1".to_string(), None);
-        assert_eq!(missing.verify_connection().await.unwrap(), false);
+        assert!(!missing.verify_connection().await.unwrap());
 
         let (ok_url, ok_req) = spawn_status_server("200 OK", "").await;
         let ok_provider = GithubCopilotProvider::new(ok_url, Some("ghp_valid".to_string()));
-        assert_eq!(ok_provider.verify_connection().await.unwrap(), true);
+        assert!(ok_provider.verify_connection().await.unwrap());
         let raw_req = ok_req.await.unwrap();
         assert!(raw_req.starts_with("GET /models "));
         assert!(raw_req
@@ -360,7 +367,7 @@ mod tests {
         for status in ["401 Unauthorized", "403 Forbidden"] {
             let (url, _) = spawn_status_server(status, "").await;
             let provider = GithubCopilotProvider::new(url, Some("bad".to_string()));
-            assert_eq!(provider.verify_connection().await.unwrap(), false);
+            assert!(!provider.verify_connection().await.unwrap());
         }
 
         let (err_url, _) = spawn_status_server("500 Internal Server Error", "").await;

@@ -94,7 +94,11 @@ impl GeminiProvider {
             }
             return url.as_str().trim_end_matches('/').to_string();
         }
-        if base.len() >= 7 && base[..7].eq_ignore_ascii_case("http://") {
+        if base
+            .as_bytes()
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"))
+        {
             format!("https://{}", &base[7..])
         } else {
             base.to_string()
@@ -344,7 +348,7 @@ fn parse_commit_message(text: &str) -> Result<GeneratedCommitMessage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     async fn spawn_status_server(
@@ -356,9 +360,8 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let raw_req = super::super::read_http_request_head(&mut socket).await;
+                let _ = tx.send(raw_req);
                 let response = format!(
                     "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
                 );
@@ -381,11 +384,11 @@ mod tests {
     #[tokio::test]
     async fn test_verify_connection_checks_credentials_against_models_endpoint() {
         let missing = GeminiProvider::new("http://127.0.0.1:1".to_string(), None);
-        assert_eq!(missing.verify_connection().await.unwrap(), false);
+        assert!(!missing.verify_connection().await.unwrap());
 
         let (ok_url, ok_req) = spawn_status_server("200 OK", "").await;
         let ok_provider = GeminiProvider::new(ok_url, Some("AIza-valid".to_string()));
-        assert_eq!(ok_provider.verify_connection().await.unwrap(), true);
+        assert!(ok_provider.verify_connection().await.unwrap());
         let raw_req = ok_req.await.unwrap();
         assert!(raw_req.starts_with("GET /v1beta/models "));
         assert!(!raw_req.contains("key=AIza-valid"));
@@ -394,7 +397,7 @@ mod tests {
         for status in ["400 Bad Request", "401 Unauthorized", "403 Forbidden"] {
             let (url, _) = spawn_status_server(status, "").await;
             let provider = GeminiProvider::new(url, Some("bad".to_string()));
-            assert_eq!(provider.verify_connection().await.unwrap(), false);
+            assert!(!provider.verify_connection().await.unwrap());
         }
 
         let (err_url, _) = spawn_status_server("500 Internal Server Error", "").await;
@@ -477,6 +480,10 @@ mod tests {
 
         let loopback = GeminiProvider::new("http://localhost:8080".to_string(), None);
         assert!(loopback.models_url().starts_with("http://localhost:8080/"));
+
+        // Non-URL multi-byte UTF-8 endpoints where byte 7 is mid-character must not panic
+        let multibyte = GeminiProvider::new("日本語テスト".to_string(), None);
+        assert_eq!(multibyte.normalized_base_url(), "日本語テスト");
 
         let spoofed = GeminiProvider::new("http://localhost.example.com".to_string(), None);
         assert!(spoofed.models_url().starts_with("https://localhost.example.com/"));

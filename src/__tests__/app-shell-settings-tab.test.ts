@@ -226,14 +226,67 @@ describe('app-shell settings tab integration', () => {
       (el as any).handleShowFileHistory(new CustomEvent('show-file-history', { detail: { filePath: 'a.txt' } }));
     }, 'handleShowFileHistory');
 
-    assertDeactivates(() => el.revealCommitInGraph('deadbeef'), 'revealCommitInGraph');
+    // revealCommitInGraph & jumpToHeadInGraph wait for center pane to unhide when invoked from Settings
+    const graphEvents: Array<{ fn: string; panelHidden: boolean }> = [];
+    const centerPanel = () => el.shadowRoot!.querySelector<HTMLElement>('main.center-panel:not(.settings-pane)')!;
+    const mockCanvas = {
+      selectCommit: (oid: string) => {
+        graphEvents.push({ fn: `select:${oid}`, panelHidden: Boolean(centerPanel().hidden) });
+        return oid === 'found';
+      },
+      hasLoadedCommit: (oid: string) => oid === 'filtered',
+      jumpToHead: () => {
+        graphEvents.push({ fn: 'jumpToHead', panelHidden: Boolean(centerPanel().hidden) });
+        return false;
+      },
+      getHeadOid: () => 'filtered',
+      getLoadedCommits: () => [],
+      getTagTips: () => [],
+      repositoryPath: '/repo/alpha',
+    };
+    Object.defineProperty(el, 'graphCanvas', { value: mockCanvas, configurable: true });
 
-    const jumpHeadCmd = (el as any).getPaletteCommands().find((c: { id: string }) => c.id === 'graph-jump-head');
-    assertDeactivates(() => jumpHeadCmd.action(), 'graph-jump-head');
-
-    // Keep Settings open in background while closing the last repo: same DOM instance survives & becomes active
     (el as any).openSettings();
     await el.updateComplete;
+    expect(centerPanel().hidden).to.be.true;
+    el.revealCommitInGraph('found');
+    expect((el as any).settingsActive).to.be.false;
+    await el.updateComplete;
+    expect(graphEvents).to.deep.equal([{ fn: 'select:found', panelHidden: false }]);
+
+    // Synchronous path when Settings is already inactive (covers filtered & not-loaded toast branches)
+    el.revealCommitInGraph('filtered');
+    el.revealCommitInGraph('missing');
+
+    const jumpHeadCmd = (el as any).getPaletteCommands().find((c: { id: string }) => c.id === 'graph-jump-head');
+    graphEvents.length = 0;
+    (el as any).openSettings();
+    await el.updateComplete;
+    jumpHeadCmd.action();
+    expect((el as any).settingsActive).to.be.false;
+    await el.updateComplete;
+    expect(graphEvents).to.deep.equal([
+      { fn: 'jumpToHead', panelHidden: false },
+      { fn: 'select:filtered', panelHidden: false },
+    ]);
+
+    // jumpToHeadInGraph synchronous hit & undefined HEAD paths
+    mockCanvas.getHeadOid = () => undefined as unknown as string;
+    el.jumpToHeadInGraph();
+    mockCanvas.jumpToHead = () => true;
+    el.jumpToHeadInGraph();
+
+    // Closing a background repository while Settings is active keeps Settings active
+    repositoryStore.getState().addRepository(mockRepo('/repo/beta', 'beta'));
+    await el.updateComplete;
+    (el as any).openSettings();
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+    repositoryStore.getState().removeRepository('/repo/beta');
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+
+    // Keep Settings open in background while closing the last repo: same DOM instance survives & becomes active
     const settingsInstance = el.shadowRoot!.querySelector('gn-settings-dialog');
     expect(settingsInstance).to.exist;
     (el as any).settingsActive = false;

@@ -46,7 +46,7 @@ const PROVIDER_DEFAULT_ENDPOINTS: Readonly<Record<AiProviderType, string>> = {
   lm_studio: 'http://localhost:1234/v1',
   open_ai: 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
-  github_copilot: 'https://models.inference.ai.azure.com',
+  github_copilot: 'https://api.githubcopilot.com',
   google_gemini: 'https://generativelanguage.googleapis.com',
   local_inference: '',
 };

@@ -10,8 +10,15 @@ let delayOld = false;
 let customToolMode = false;
 let inheritedCustomMode = false;
 let mcpSaveFail: boolean | 'empty' = false;
+let mcpEnabledMock = false;
 let releaseFirstMcpSave: (() => void) | null = null;
 let holdFirstMcpSave = false;
+let mcpStartedPorts: number[] = [];
+let mcpCompletedPorts: number[] = [];
+let mcpInFlight = 0;
+let mcpMaxInFlight = 0;
+let mergeToolWrites: Array<{ path: string; cmd: string }> = [];
+let diffToolWrites: Array<{ path: string; cmd: string }> = [];
 let removeKeyFail: boolean | 'empty' = false;
 let modelErrorMode = false;
 let updateAvailableMode = false;
@@ -48,6 +55,14 @@ let callbackId = 0;
       return Promise.resolve({ tool: null, cmd: null });
     }
     if (command === 'unset_git_config') return Promise.resolve(null);
+    if (command === 'set_merge_tool_config') {
+      mergeToolWrites.push({ path: String(args?.path ?? ''), cmd: String(args?.toolCmd ?? '') });
+      return Promise.resolve(null);
+    }
+    if (command === 'set_diff_tool') {
+      diffToolWrites.push({ path: String(args?.path ?? ''), cmd: String(args?.cmd ?? '') });
+      return Promise.resolve(null);
+    }
     if (command === 'get_available_merge_tools') {
       return Promise.resolve([
         { name: 'meld', displayName: 'Meld', available: true },
@@ -107,16 +122,33 @@ let callbackId = 0;
       return Promise.resolve({ running: false, port: 3001, url: null });
     }
     if (command === 'get_mcp_config') {
-      return Promise.resolve({ enabled: false, port: 3001, authToken: 'tok', allowedOrigins: [] });
+      return Promise.resolve({ enabled: mcpEnabledMock, port: 3001, authToken: 'tok', allowedOrigins: [] });
     }
     if (command === 'set_mcp_config') {
+      const cfg = (args?.config as { port?: number; enabled?: boolean } | undefined) ?? {};
+      const port = Number(cfg.port ?? 0);
+      mcpStartedPorts.push(port);
+      mcpInFlight++;
+      mcpMaxInFlight = Math.max(mcpMaxInFlight, mcpInFlight);
+      const finish = () => {
+        mcpInFlight--;
+        mcpCompletedPorts.push(port);
+      };
       if (holdFirstMcpSave) {
         holdFirstMcpSave = false;
         return new Promise((_resolve, reject) => {
-          releaseFirstMcpSave = () => reject(new Error('stale write failed'));
+          releaseFirstMcpSave = () => {
+            finish();
+            reject(new Error('stale write failed'));
+          };
         });
       }
-      if (mcpSaveFail) return Promise.reject(new Error(mcpSaveFail === 'empty' ? '' : 'disk full'));
+      if (mcpSaveFail) {
+        finish();
+        return Promise.reject(new Error(mcpSaveFail === 'empty' ? '' : 'disk full'));
+      }
+      if (typeof cfg.enabled === 'boolean') mcpEnabledMock = cfg.enabled;
+      finish();
       return Promise.resolve(null);
     }
     if (command === 'check_for_update') {
@@ -513,18 +545,95 @@ describe('settings center-pane behavior and audit fixes', () => {
     portInput.dispatchEvent(new Event('change'));
     await waitUntil(() => (el as unknown as { mcpError: string | null }).mcpError === 'Failed to save MCP port');
 
-    // Overlapping MCP port saves: earlier failure must not roll back a newer queued save
+    // Overlapping MCP port saves: strictly serialized (second does not start until first settles)
+    // and earlier failure must not roll back a newer queued save
     mcpSaveFail = false;
+    mcpStartedPorts = [];
+    mcpCompletedPorts = [];
+    mcpInFlight = 0;
+    mcpMaxInFlight = 0;
     holdFirstMcpSave = true;
     portInput.value = '6060';
     portInput.dispatchEvent(new Event('change'));
     await waitUntil(() => releaseFirstMcpSave !== null);
+    expect(mcpStartedPorts).to.deep.equal([6060]);
 
     portInput.value = '6061';
     portInput.dispatchEvent(new Event('change'));
+    // Second write must still be queued while first write is in flight
+    await Promise.resolve();
+    expect(mcpStartedPorts).to.deep.equal([6060]);
+    expect(mcpMaxInFlight).to.equal(1);
+
     releaseFirstMcpSave!();
     await waitUntil(() => (el as unknown as { mcpPort: number }).mcpPort === 6061 && (el as unknown as { mcpError: string | null }).mcpError === null);
     expect(portInput.value).to.equal('6061');
+    expect(mcpStartedPorts).to.deep.equal([6060, 6061]);
+    expect(mcpCompletedPorts).to.deep.equal([6060, 6061]);
+    expect(mcpMaxInFlight).to.equal(1);
+
+    // Consecutive failing overlapping saves roll back to last persisted port (6061), not unsaved 5333
+    holdFirstMcpSave = true;
+    releaseFirstMcpSave = null;
+    mcpSaveFail = true;
+    portInput.value = '5333';
+    portInput.dispatchEvent(new Event('change'));
+    await waitUntil(() => releaseFirstMcpSave !== null);
+    portInput.value = '5444';
+    portInput.dispatchEvent(new Event('change'));
+    releaseFirstMcpSave!();
+    await waitUntil(() => (el as unknown as { mcpError: string | null }).mcpError === 'disk full');
+    expect((el as unknown as { mcpPort: number }).mcpPort).to.equal(6061);
+    expect(portInput.value).to.equal('6061');
+
+    // Enabling MCP server via toggle persists mcpPort into persistedMcpPort
+    mcpSaveFail = false;
+    await (el as unknown as { handleMcpToggle: () => Promise<void> }).handleMcpToggle();
+    expect((el as unknown as { mcpEnabled: boolean }).mcpEnabled).to.be.true;
+  });
+
+  it('ignores stale external tool command change events after switching repositories', async () => {
+    customToolMode = true;
+    mergeToolWrites = [];
+    diffToolWrites = [];
+    repositoryStore.getState().addRepository(repo('/repo-a'));
+    repositoryStore.getState().addRepository(repo('/repo-b'));
+    repositoryStore.getState().setActiveIndex(0);
+
+    const el = await fixture<GnSettingsDialog>(html`<gn-settings-dialog></gn-settings-dialog>`);
+    await waitUntil(() => el.shadowRoot?.querySelector<HTMLInputElement>('input[aria-label="Merge Tool Command"]')?.dataset.repoPath === '/repo-a');
+
+    const mergeInput = el.shadowRoot!.querySelector<HTMLInputElement>('input[aria-label="Merge Tool Command"]')!;
+    const diffInput = el.shadowRoot!.querySelector<HTMLInputElement>('input[aria-label="Diff Tool Command"]')!;
+
+    // Empty custom commands are ignored without writing
+    mergeInput.value = '';
+    mergeInput.dispatchEvent(new Event('change'));
+    diffInput.value = '';
+    diffInput.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(mergeToolWrites).to.deep.equal([]);
+    expect(diffToolWrites).to.deep.equal([]);
+
+    // While /repo-a is active, saving custom commands writes to /repo-a
+    mergeInput.value = 'repo-a-merge-valid $LOCAL';
+    mergeInput.dispatchEvent(new Event('change'));
+    diffInput.value = 'repo-a-diff-valid $LOCAL';
+    diffInput.dispatchEvent(new Event('change'));
+    await waitUntil(() => mergeToolWrites.length === 1 && diffToolWrites.length === 1);
+    expect(mergeToolWrites).to.deep.equal([{ path: '/repo-a', cmd: 'repo-a-merge-valid $LOCAL' }]);
+    expect(diffToolWrites).to.deep.equal([{ path: '/repo-a', cmd: 'repo-a-diff-valid $LOCAL' }]);
+
+    // Switch active repo to /repo-b BEFORE blur/change fires on /repo-a's inputs
+    repositoryStore.getState().setActiveIndex(1);
+    mergeInput.value = 'repo-a-merge $LOCAL';
+    mergeInput.dispatchEvent(new Event('change'));
+    diffInput.value = 'repo-a-diff $LOCAL';
+    diffInput.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    expect(mergeToolWrites).to.have.lengthOf(1);
+    expect(diffToolWrites).to.have.lengthOf(1);
   });
 
   it('guards whitespace API keys, supports removing a saved key, and displays errored local models', async () => {
@@ -608,6 +717,11 @@ describe('settings center-pane behavior and audit fixes', () => {
       window.removeEventListener('ai-settings-changed', onChanged);
     }
 
+    // Unknown activeProvider falls back to null in getActiveProviderInfo
+    (el as unknown as { activeProvider: string | null }).activeProvider = 'unknown_provider';
+    expect((el as unknown as { getActiveProviderInfo: () => unknown }).getActiveProviderInfo()).to.be.null;
+    (el as unknown as { activeProvider: string | null }).activeProvider = 'open_ai';
+
     // Custom GGUF with status === 'error' shows Missing file badge without Load button
     const localSection = el.shadowRoot!.querySelector('#local-ai')!;
     expect(localSection.textContent).to.include('Model B');
@@ -617,15 +731,24 @@ describe('settings center-pane behavior and audit fixes', () => {
     unloadFail = true;
     await (el as unknown as { handleDeleteModel: (id: string) => Promise<void> }).handleDeleteModel('model-a');
     expect(deletedModels).to.have.lengthOf(0);
-    expect((el as unknown as { aiError: string | null }).aiError).to.equal('engine busy');
+    expect((el as unknown as { localAiError: string | null }).localAiError).to.equal('engine busy');
 
     unloadFail = 'empty';
     await (el as unknown as { handleDeleteModel: (id: string) => Promise<void> }).handleDeleteModel('model-a');
     expect(deletedModels).to.have.lengthOf(0);
-    expect((el as unknown as { aiError: string | null }).aiError).to.equal('Failed to unload model');
+    expect((el as unknown as { localAiError: string | null }).localAiError).to.equal('Failed to unload model');
+
+    // Local AI error renders inside #local-ai and stays visible when filtering for Local AI Engine
+    const search = el.shadowRoot!.querySelector<HTMLInputElement>('#settings-search-input')!;
+    search.value = 'Local AI Engine';
+    search.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector<HTMLElement>('#ai-features')!.hidden).to.be.true;
+    const localStatusRow = el.shadowRoot!.querySelector<HTMLElement>('#local-ai [data-search-status="true"]')!;
+    expect(localStatusRow.hidden).to.be.false;
+    expect(localStatusRow.textContent).to.include('Failed to unload model');
 
     // Search keeps data-search-status error row visible while section matches and hides when unrelated
-    const search = el.shadowRoot!.querySelector<HTMLInputElement>('#settings-search-input')!;
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
     search.value = 'Default Model';
     search.dispatchEvent(new Event('input'));

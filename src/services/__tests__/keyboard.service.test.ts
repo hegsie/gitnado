@@ -739,4 +739,61 @@ describe('modal overlays own the keyboard', () => {
       keyboardService.unregister('test-overlay-mod');
     }
   });
+
+  it('allows Escape from form controls inside gn-settings-dialog and does not hijack Enter/Space on buttons or tabs', () => {
+    let escapeFired = 0;
+    let enterFired = 0;
+    keyboardService.register('test-settings-escape', {
+      key: 'Escape',
+      description: 'Close settings',
+      category: 'Test',
+      action: () => {
+        escapeFired++;
+      },
+    });
+    keyboardService.register('test-global-enter', {
+      key: 'Enter',
+      description: 'Select commit',
+      category: 'Test',
+      action: () => {
+        enterFired++;
+      },
+    });
+
+    const settingsHost = document.createElement('gn-settings-dialog');
+    const select = document.createElement('select');
+    settingsHost.appendChild(select);
+    const button = document.createElement('button');
+    const tab = document.createElement('div');
+    tab.setAttribute('role', 'tab');
+    document.body.append(settingsHost, button, tab);
+
+    try {
+      // Escape inside a <select> within Settings closes Settings
+      select.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      expect(escapeFired).to.equal(1);
+
+      // Composing Escape inside Settings does not fire
+      select.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, composed: true }),
+      );
+      expect(escapeFired).to.equal(1);
+
+      // Enter / Space on native buttons and tabs must not be hijacked by global shortcuts
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      tab.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, composed: true }));
+      expect(enterFired).to.equal(0);
+
+      // Plain Enter on document still fires
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(enterFired).to.equal(1);
+    } finally {
+      settingsHost.remove();
+      button.remove();
+      tab.remove();
+      keyboardService.unregister('test-settings-escape');
+      keyboardService.unregister('test-global-enter');
+    }
+  });
 });

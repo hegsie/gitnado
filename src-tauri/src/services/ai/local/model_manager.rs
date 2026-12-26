@@ -137,7 +137,13 @@ impl ModelManager {
                 status,
             };
             if let Some(existing) = models.iter_mut().find(|m| m.id == canonical_id) {
-                if is_canonical_dir {
+                let replace = match (existing.status, item.status) {
+                    (ModelStatus::Downloaded, ModelStatus::Downloaded) => is_canonical_dir,
+                    (ModelStatus::Downloaded, _) => false,
+                    (_, ModelStatus::Downloaded) => true,
+                    _ => is_canonical_dir,
+                };
+                if replace {
                     *existing = item;
                 }
             } else {
@@ -151,18 +157,31 @@ impl ModelManager {
     fn resolve_model_dir(&self, model_id: &str) -> PathBuf {
         let canonical = super::model_registry::canonical_model_id(model_id);
         let canonical_dir = self.models_dir.join(canonical);
-        if canonical_dir.join("model_meta.json").exists() || canonical_dir.join("model.gguf").exists()
-        {
-            return canonical_dir;
+        let candidates = std::iter::once(canonical_dir.clone()).chain(
+            super::model_registry::legacy_model_ids(canonical)
+                .iter()
+                .map(|legacy| self.models_dir.join(legacy)),
+        );
+        // Prefer a complete download (both metadata and GGUF) across canonical
+        // then legacy directories so a partial/failed canonical dir cannot
+        // shadow a healthy legacy install.
+        for dir in candidates.clone() {
+            if dir.join("model_meta.json").exists() && dir.join("model.gguf").exists() {
+                return dir;
+            }
         }
-        for legacy in super::model_registry::legacy_model_ids(canonical) {
-            let legacy_dir = self.models_dir.join(legacy);
-            if legacy_dir.join("model_meta.json").exists() || legacy_dir.join("model.gguf").exists()
-            {
-                return legacy_dir;
+        for dir in candidates {
+            if dir.join("model_meta.json").exists() || dir.join("model.gguf").exists() {
+                return dir;
             }
         }
         canonical_dir
+    }
+
+    /// Return the canonical target path where a fresh download of `model_id` is written.
+    pub fn get_canonical_model_path(&self, model_id: &str) -> PathBuf {
+        let canonical = super::model_registry::canonical_model_id(model_id);
+        self.models_dir.join(canonical).join("model.gguf")
     }
 
     /// Check if a model has been downloaded.
@@ -458,8 +477,9 @@ impl ModelManager {
 
     /// Cancel an in-progress download.
     pub async fn cancel_download(&self, model_id: &str) -> Result<(), String> {
+        let canonical = super::model_registry::canonical_model_id(model_id);
         let downloading = self.downloading.read().await;
-        if let Some(flag) = downloading.get(model_id) {
+        if let Some(flag) = downloading.get(canonical).or_else(|| downloading.get(model_id)) {
             flag.store(true, Ordering::Relaxed);
             Ok(())
         } else {
@@ -597,6 +617,59 @@ mod tests {
         );
 
         manager.delete_model("gemma-3-4b-q4km").unwrap();
+        assert!(!legacy_dir.exists());
+    }
+
+    #[test]
+    fn test_canonical_and_legacy_coexistence_prefers_complete_dir() {
+        let (manager, tmp) = create_test_manager();
+        let legacy_dir = tmp.path().join("gemma-3-4b-it-q4km");
+        let canonical_dir = tmp.path().join("gemma-3-4b-q4km");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::create_dir_all(&canonical_dir).unwrap();
+
+        // Healthy legacy dir + broken/partial canonical dir (missing model.gguf)
+        std::fs::write(legacy_dir.join("model.gguf"), b"legacy gguf").unwrap();
+        std::fs::write(
+            legacy_dir.join("model_meta.json"),
+            r#"{"id":"gemma-3-4b-it-q4km","displayName":"Gemma 3 Legacy","sizeBytes":11,"sha256":"abc","architecture":"gemma3","contextLength":8192}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            canonical_dir.join("model_meta.json"),
+            r#"{"id":"gemma-3-4b-q4km","displayName":"Gemma 3 Partial","sizeBytes":11,"sha256":"abc","architecture":"gemma3","contextLength":8192}"#,
+        )
+        .unwrap();
+
+        // Healthy legacy must NOT be shadowed by partial canonical dir
+        assert!(manager.is_downloaded("gemma-3-4b-q4km"));
+        assert_eq!(
+            manager.get_model_path("gemma-3-4b-q4km"),
+            legacy_dir.join("model.gguf")
+        );
+        let listed = manager.list_downloaded().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].status, ModelStatus::Downloaded);
+        assert_eq!(listed[0].path, legacy_dir.join("model.gguf"));
+
+        // Once canonical dir is complete too, canonical wins
+        std::fs::write(canonical_dir.join("model.gguf"), b"canonical gguf").unwrap();
+        assert_eq!(
+            manager.get_model_path("gemma-3-4b-q4km"),
+            canonical_dir.join("model.gguf")
+        );
+        assert_eq!(
+            manager.get_canonical_model_path("gemma-3-4b-it-q4km"),
+            canonical_dir.join("model.gguf")
+        );
+        let listed_both = manager.list_downloaded().unwrap();
+        assert_eq!(listed_both.len(), 1);
+        assert_eq!(listed_both[0].status, ModelStatus::Downloaded);
+        assert_eq!(listed_both[0].path, canonical_dir.join("model.gguf"));
+
+        // Deleting removes both canonical and legacy directories
+        manager.delete_model("gemma-3-4b-q4km").unwrap();
+        assert!(!canonical_dir.exists());
         assert!(!legacy_dir.exists());
     }
 

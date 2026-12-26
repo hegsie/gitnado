@@ -65,7 +65,6 @@ pub async fn download_model(
         })?
         .clone();
     let manager = local.model_manager.clone();
-    let model_path = local.model_manager.get_model_path(&model_id);
     drop(local);
 
     // Offline mode / the remote allowlist, checked BEFORE the download is
@@ -82,6 +81,9 @@ pub async fn download_model(
     tokio::spawn(async move {
         match manager.download_model(&entry, app_handle.clone()).await {
             Ok(()) => {
+                // Resolve canonical path AFTER download finishes so a pre-existing
+                // legacy alias directory cannot hijack auto-loading of the fresh file.
+                let model_path = manager.get_canonical_model_path(&entry.id);
                 // Auto-load the model into the inference engine
                 let meta = Some(LoadedModelMeta {
                     tier: entry.tier,

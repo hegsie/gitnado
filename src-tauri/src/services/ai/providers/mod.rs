@@ -36,3 +36,23 @@ pub(crate) fn sensitive_header(value: &str) -> Result<reqwest::header::HeaderVal
     header.set_sensitive(true);
     Ok(header)
 }
+
+#[cfg(test)]
+pub(crate) async fn read_http_request_head(socket: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut received = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 512];
+    loop {
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                received.extend_from_slice(&chunk[..n]);
+                if received.windows(4).any(|w| w == b"\r\n\r\n") || received.len() >= 16384 {
+                    break;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&received).into_owned()
+}

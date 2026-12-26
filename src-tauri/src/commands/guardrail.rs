@@ -46,14 +46,64 @@ fn git(repo: &str, args: &[&str]) -> Result<std::process::Output> {
         .map_err(|e| GitnadoError::OperationFailed(format!("Failed to run git: {e}")))
 }
 
+fn parse_hunk_prefix_cols(line: &str) -> Option<usize> {
+    let at_count = line.bytes().take_while(|&b| b == b'@').count();
+    if at_count >= 2 && line.as_bytes().get(at_count) == Some(&b' ') {
+        Some(at_count - 1)
+    } else {
+        None
+    }
+}
+
 /// Only file headers and added lines, in a shape `detect_secrets` can attribute
 /// to a file (it looks back for the nearest `\n+++ b/` header).
+///
+/// Tracking hunk state distinguishes real outside-hunk `+++ b/...` file headers
+/// from added content lines that begin with `++` (which unified diffs emit as
+/// `+++...`) and combined `--cc` merge hunks (`@@@ ... @@@`) where only lines
+/// whose entire parent-column prefix consists of `+` are newly added by the
+/// merge commit itself.
 fn added_lines_only(patch: &str) -> String {
     let mut out = String::with_capacity(patch.len() / 2);
+    let mut in_hunk = false;
+    let mut prefix_cols = 1usize;
+
     for line in patch.lines() {
-        if line.starts_with("+++ ") || (line.starts_with('+') && !line.starts_with("+++")) {
-            out.push('\n');
-            out.push_str(line);
+        if line.starts_with("diff --git ")
+            || line.starts_with("diff --cc ")
+            || line.starts_with("diff --combined ")
+        {
+            in_hunk = false;
+            prefix_cols = 1;
+            continue;
+        }
+
+        if let Some(cols) = parse_hunk_prefix_cols(line) {
+            in_hunk = true;
+            prefix_cols = cols;
+            continue;
+        }
+
+        if !in_hunk {
+            if line.starts_with("+++ ") {
+                out.push('\n');
+                out.push_str(line);
+            }
+            continue;
+        }
+
+        let bytes = line.as_bytes();
+        if bytes.len() >= prefix_cols && bytes[..prefix_cols].iter().all(|&b| b == b'+') {
+            let content = &line[prefix_cols..];
+            // Separate any content starting with `++` from the leading `+` so
+            // committed lines like `++ b/fake` can never spoof a `\n+++ b/`
+            // file header while remaining fully visible to secret regexes.
+            if content.starts_with("++") {
+                out.push_str("\n+ ");
+            } else {
+                out.push_str("\n+");
+            }
+            out.push_str(content);
         }
     }
     out.push('\n');
@@ -118,7 +168,7 @@ pub fn scan_outgoing_in(repo: &str, branch: &str) -> Result<OutgoingScan> {
             "-p",
             "--text",
             "--no-textconv",
-            "--diff-merges=first-parent",
+            "--cc",
             "--no-color",
             "--no-ext-diff",
             "--format=",
@@ -231,6 +281,98 @@ mod tests {
                 .iter()
                 .any(|f| f.file_path.as_deref() == Some("merged.env")),
             "expected merge commit secret to be detected, got {:?}",
+            scan.findings
+        );
+    }
+
+    #[tokio::test]
+    async fn lines_starting_with_double_plus_cannot_bypass_secret_scan() {
+        let t = pushed_repo();
+        t.create_commit(
+            "add lines starting with ++",
+            &[
+                ("double_plus.txt", "++AKIAABCDEFGHIJKLMNOP\n"),
+                ("double_plus_pw.txt", "++password = \"supersecret123\"\n"),
+                (
+                    "header_spoof.txt",
+                    "++ b/fake.env\n++AKIA1234567890ABCDEF\n",
+                ),
+            ],
+        );
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some("double_plus.txt")),
+            "expected ++AKIA line to be detected, got {:?}",
+            scan.findings
+        );
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some("double_plus_pw.txt")),
+            "expected ++password line to be detected, got {:?}",
+            scan.findings
+        );
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some("header_spoof.txt")),
+            "expected header_spoof.txt attribution to stay intact, got {:?}",
+            scan.findings
+        );
+        assert!(
+            !scan
+                .findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some("fake.env")),
+            "committed ++ b/ line must not spoof file attribution: {:?}",
+            scan.findings
+        );
+    }
+
+    #[tokio::test]
+    async fn clean_merge_of_already_pushed_remote_history_does_not_rescan_remote_secrets() {
+        let t = pushed_repo();
+        // Advance origin/main with a commit that already exists on the remote
+        t.create_branch("remote_work");
+        t.checkout_branch("remote_work");
+        let remote_oid = t.create_commit("already pushed remote commit", &[("remote.env", AWS)]);
+        t.repo()
+            .reference("refs/remotes/origin/main", remote_oid, true, "update remote")
+            .unwrap();
+
+        // Local main has an unrelated commit and cleanly merges origin/main
+        t.checkout_branch("main");
+        t.create_commit("local work", &[("local.txt", "clean\n")]);
+        let repo = t.repo();
+        let main_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let remote_commit = repo.find_commit(remote_oid).unwrap();
+        std::fs::write(t.path.join("remote.env"), AWS).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("remote.env")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "Merge remote-tracking branch 'origin/main'",
+            &tree,
+            &[&main_commit, &remote_commit],
+        )
+        .unwrap();
+
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert!(
+            scan.findings.is_empty(),
+            "clean merge of already-pushed origin/main must not rescan remote.env, got {:?}",
             scan.findings
         );
     }

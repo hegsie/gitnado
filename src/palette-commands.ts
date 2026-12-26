@@ -56,6 +56,7 @@ export interface PaletteCommandHost {
   handleCreateStash(): Promise<void>;
   handleToggleSearch(): void;
   openSettings(): void;
+  jumpToHeadInGraph(): void;
   handleRunGc(aggressive?: boolean): Promise<void>;
   handleRunFsck(): Promise<void>;
   handleRunPrune(): Promise<void>;
@@ -122,18 +123,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       category: 'navigation',
       icon: 'commit',
       action: shell.requiresRepository(() => {
-        shell.activateRepositoryCenterPane();
-        if (shell.graphCanvas?.jumpToHead()) {
-          return;
-        }
-        // Route the miss through the shared reveal helper so the toast
-        // distinguishes loaded-but-filtered from not-loaded
-        const headOid = shell.graphCanvas?.getHeadOid();
-        if (headOid !== undefined) {
-          shell.revealCommitInGraph(headOid);
-        } else {
-          showToast('HEAD commit is not loaded in the graph', 'info', 4000);
-        }
+        shell.jumpToHeadInGraph();
       }),
     },
     {

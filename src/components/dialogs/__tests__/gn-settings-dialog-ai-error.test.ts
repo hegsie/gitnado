@@ -92,13 +92,13 @@ describe('gn-settings-dialog AI error reset', () => {
     expect((el as unknown as { aiError: string | null }).aiError).to.contain('OS keyring');
   });
 
-  it('handleCancelDownload clears a stale aiError', async () => {
+  it('handleCancelDownload clears a stale localAiError', async () => {
     const el = await createComponent();
-    (el as unknown as { aiError: string | null }).aiError = 'stale error';
+    (el as unknown as { localAiError: string | null }).localAiError = 'stale error';
 
     await (el as unknown as { handleCancelDownload: (id: string) => Promise<void> }).handleCancelDownload('m1');
 
-    expect((el as unknown as { aiError: string | null }).aiError).to.be.null;
+    expect((el as unknown as { localAiError: string | null }).localAiError).to.be.null;
   });
 
   it('handleCancelDownload removes the progress entry on success', async () => {
@@ -113,7 +113,7 @@ describe('gn-settings-dialog AI error reset', () => {
     const progress = (el as unknown as { downloadProgress: Record<string, unknown> }).downloadProgress;
     expect('m1' in progress, 'cancelled entry removed').to.be.false;
     expect('m2' in progress, 'other download untouched').to.be.true;
-    expect((el as unknown as { aiError: string | null }).aiError).to.be.null;
+    expect((el as unknown as { localAiError: string | null }).localAiError).to.be.null;
   });
 
   it('handleCancelDownload keeps the progress entry and shows an error when cancel fails', async () => {
@@ -127,24 +127,101 @@ describe('gn-settings-dialog AI error reset', () => {
 
     const progress = (el as unknown as { downloadProgress: Record<string, unknown> }).downloadProgress;
     expect('m1' in progress, 'progress entry retained on failed cancel').to.be.true;
-    expect((el as unknown as { aiError: string | null }).aiError).to.equal('AI operation failed');
+    expect((el as unknown as { localAiError: string | null }).localAiError).to.equal('AI operation failed');
   });
 
-  it('handleDeleteModel clears a stale aiError on success', async () => {
+  it('handleDeleteModel clears a stale localAiError on success', async () => {
     const el = await createComponent();
-    (el as unknown as { aiError: string | null }).aiError = 'stale error';
+    (el as unknown as { localAiError: string | null }).localAiError = 'stale error';
 
     await (el as unknown as { handleDeleteModel: (id: string) => Promise<void> }).handleDeleteModel('m1');
 
-    expect((el as unknown as { aiError: string | null }).aiError).to.be.null;
+    expect((el as unknown as { localAiError: string | null }).localAiError).to.be.null;
   });
 
-  it('handleUnloadModel clears a stale aiError on success', async () => {
+  it('handleUnloadModel clears a stale localAiError on success', async () => {
     const el = await createComponent();
-    (el as unknown as { aiError: string | null }).aiError = 'stale error';
+    (el as unknown as { localAiError: string | null }).localAiError = 'stale error';
 
     await (el as unknown as { handleUnloadModel: () => Promise<void> }).handleUnloadModel();
 
-    expect((el as unknown as { aiError: string | null }).aiError).to.be.null;
+    expect((el as unknown as { localAiError: string | null }).localAiError).to.be.null;
+  });
+
+  it('surfaces localAiError for download, delete, load, unload, and custom import failures', async () => {
+    failingCommands = new Set([
+      'download_model',
+      'delete_model',
+      'load_model',
+      'unload_model',
+      'import_custom_model',
+    ]);
+    const el = await createComponent();
+    const internal = el as unknown as {
+      localAiError: string | null;
+      handleDownloadModel: (id: string) => Promise<void>;
+      handleDeleteModel: (id: string) => Promise<void>;
+      handleLoadModel: (id: string) => Promise<void>;
+      handleUnloadModel: () => Promise<void>;
+      handleImportCustomModel: (path?: string) => Promise<void>;
+    };
+
+    await internal.handleDownloadModel('m1');
+    expect(internal.localAiError).to.equal('AI operation failed');
+
+    await internal.handleDeleteModel('m1');
+    expect(internal.localAiError).to.equal('AI operation failed');
+
+    await internal.handleLoadModel('m1');
+    expect(internal.localAiError).to.equal('AI operation failed');
+
+    await internal.handleUnloadModel();
+    expect(internal.localAiError).to.equal('AI operation failed');
+
+    await internal.handleImportCustomModel('/tmp/model.gguf');
+    expect(internal.localAiError).to.equal('AI operation failed');
+  });
+
+  it('falls back to default messages when local AI commands fail with empty message', async () => {
+    const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+      .__TAURI_INTERNALS__.invoke;
+    const emptyErrCmds = new Set([
+      'download_model',
+      'cancel_model_download',
+      'delete_model',
+      'load_model',
+      'unload_model',
+    ]);
+    (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+      async (command: string, args?: unknown) => {
+        if (emptyErrCmds.has(command)) {
+          throw { code: 'AI_ERROR', message: '' };
+        }
+        return prevInvoke(command, args);
+      };
+    try {
+      const el = await createComponent();
+      const internal = el as unknown as {
+        localAiError: string | null;
+        handleDownloadModel: (id: string) => Promise<void>;
+        handleCancelDownload: (id: string) => Promise<void>;
+        handleDeleteModel: (id: string) => Promise<void>;
+        handleLoadModel: (id: string) => Promise<void>;
+        handleUnloadModel: () => Promise<void>;
+      };
+
+      await internal.handleDownloadModel('m1');
+      expect(internal.localAiError).to.equal('Failed to start download');
+      await internal.handleCancelDownload('m1');
+      expect(internal.localAiError).to.equal('Failed to cancel download');
+      await internal.handleDeleteModel('m1');
+      expect(internal.localAiError).to.equal('Failed to delete model');
+      await internal.handleLoadModel('m1');
+      expect(internal.localAiError).to.equal('Failed to load model');
+      await internal.handleUnloadModel();
+      expect(internal.localAiError).to.equal('Failed to unload model');
+    } finally {
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
   });
 });

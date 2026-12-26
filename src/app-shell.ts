@@ -1829,11 +1829,12 @@ export class AppShell extends LitElement {
     if (initialRepo) {
       this.activeRepository = initialRepo;
     }
-    this.unsubscribe = repositoryStore.subscribe((state) => {
+    this.unsubscribe = repositoryStore.subscribe((state, previous) => {
       const newActiveRepo = state.getActiveRepository();
       const repoChanged = this.activeRepository?.repository.path !== newActiveRepo?.repository.path;
+      const repoWasClosed = state.openRepositories.length < previous.openRepositories.length;
       this.activeRepository = newActiveRepo;
-      if (repoChanged && newActiveRepo) this.settingsActive = false;
+      if (repoChanged && newActiveRepo && !repoWasClosed) this.settingsActive = false;
       if (!newActiveRepo && dialogs.isOpen('settings')) this.settingsActive = true;
 
       // Repository-scoped menu items must be greyed out the moment the last
@@ -6165,13 +6166,7 @@ export class AppShell extends LitElement {
     }
   }
 
-  /**
-   * Select a commit in the graph, telling the user when it isn't loaded
-   * (below the paginated window or hidden by a branch filter) instead of
-   * silently doing nothing. ALL reveal-in-graph flows must go through this.
-   */
-  revealCommitInGraph(oid: string): void {
-    this.activateRepositoryCenterPane();
+  private performRevealCommitInGraph(oid: string): void {
     if (this.graphCanvas?.selectCommit(oid)) {
       return;
     }
@@ -6182,6 +6177,46 @@ export class AppShell extends LitElement {
     } else {
       showToast('Commit is not loaded in the graph yet — scroll further back to load it', 'info', 4000);
     }
+  }
+
+  /**
+   * Select a commit in the graph, telling the user when it isn't loaded
+   * (below the paginated window or hidden by a branch filter) instead of
+   * silently doing nothing. ALL reveal-in-graph flows must go through this.
+   */
+  revealCommitInGraph(oid: string): void {
+    if (this.settingsActive) {
+      this.activateRepositoryCenterPane();
+      void this.updateComplete.then(() => this.performRevealCommitInGraph(oid));
+      return;
+    }
+    this.performRevealCommitInGraph(oid);
+  }
+
+  /**
+   * Jump the commit graph to HEAD, waiting for the center pane to unhide when
+   * invoked while the Settings tab is active so viewport scrolling succeeds.
+   */
+  jumpToHeadInGraph(): void {
+    const run = (): void => {
+      if (this.graphCanvas?.jumpToHead()) {
+        return;
+      }
+      // Route the miss through the shared reveal helper so the toast
+      // distinguishes loaded-but-filtered from not-loaded
+      const headOid = this.graphCanvas?.getHeadOid();
+      if (headOid !== undefined) {
+        this.performRevealCommitInGraph(headOid);
+      } else {
+        showToast('HEAD commit is not loaded in the graph', 'info', 4000);
+      }
+    };
+    if (this.settingsActive) {
+      this.activateRepositoryCenterPane();
+      void this.updateComplete.then(run);
+      return;
+    }
+    run();
   }
 
   private handleNavigateToCommit(

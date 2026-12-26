@@ -618,6 +618,7 @@ export class GnSettingsDialog extends LitElement {
   @state() private aiProviders: AiProviderInfo[] = [];
   @state() private activeProvider: AiProviderType | null = null;
   @state() private aiError: string | null = null;
+  @state() private localAiError: string | null = null;
   @state() private testingProvider: AiProviderType | null = null;
   @state() private providerTestStatus: Record<string, 'untested' | 'success' | 'failed'> = {};
   @state() private apiKeyInputs: Record<string, string> = {};
@@ -640,6 +641,7 @@ export class GnSettingsDialog extends LitElement {
     lastError: null,
   };
   @state() private mcpPort = 3001;
+  private persistedMcpPort = 3001;
   @state() private mcpEnabled = false;
   @state() private mcpToggling = false;
   @state() private mcpError: string | null = null;
@@ -659,6 +661,7 @@ export class GnSettingsDialog extends LitElement {
   private downloadErrorUnlisten: UnlistenFn | null = null;
 
   // External tools settings
+  @state() private externalToolsRepoPath = '';
   @state() private mergeToolName: string | null = null;
   @state() private mergeToolCmd: string | null = null;
   @state() private availableMergeTools: MergeToolInfo[] = [];
@@ -1202,6 +1205,7 @@ export class GnSettingsDialog extends LitElement {
   private async loadExternalToolsConfig(): Promise<void> {
     const token = ++this.externalToolsLoadToken;
     const repo = repositoryStore.getState().getActiveRepository();
+    this.externalToolsRepoPath = repo?.repository.path ?? '';
     this.mergeToolName = null;
     this.mergeToolCmd = null;
     this.diffToolName = null;
@@ -1326,11 +1330,12 @@ export class GnSettingsDialog extends LitElement {
 
   private async handleMergeToolCmdChange(e: Event): Promise<void> {
     const input = e.target as HTMLInputElement;
+    const repo = repositoryStore.getState().getActiveRepository();
+    if (!repo || input.dataset.repoPath !== repo.repository.path) return;
     const token = ++this.mergeToolWriteToken;
     const previousCmd = this.mergeToolCmd;
     this.mergeToolCmd = input.value;
-    const repo = repositoryStore.getState().getActiveRepository();
-    if (!repo || !this.mergeToolCmd) return;
+    if (!this.mergeToolCmd) return;
 
     const result = await gitService.setMergeToolConfig(
       repo.repository.path,
@@ -1432,11 +1437,12 @@ export class GnSettingsDialog extends LitElement {
 
   private async handleDiffToolCmdChange(e: Event): Promise<void> {
     const input = e.target as HTMLInputElement;
+    const repo = repositoryStore.getState().getActiveRepository();
+    if (!repo || input.dataset.repoPath !== repo.repository.path) return;
     const token = ++this.diffToolWriteToken;
     const previousCmd = this.diffToolCmd;
     this.diffToolCmd = input.value;
-    const repo = repositoryStore.getState().getActiveRepository();
-    if (!repo || !this.diffToolCmd) return;
+    if (!this.diffToolCmd) return;
 
     const result = await gitService.setDiffTool(
       repo.repository.path,
@@ -1696,12 +1702,12 @@ export class GnSettingsDialog extends LitElement {
         // The download succeeded but the engine refused the model - the user
         // still has no AI, so say so instead of silently refreshing the list.
         const reason = event.payload.loadError ?? msg('unknown error');
-        this.aiError = msg(str`Loading failed for ${event.payload.modelId}: ${reason}`);
+        this.localAiError = msg(str`Loading failed for ${event.payload.modelId}: ${reason}`);
       }
     });
 
     this.downloadErrorUnlisten = await this.listenOrNull<{ modelId: string; error: string }>('model-download-error', (event) => {
-      this.aiError = msg(str`Download failed for ${event.payload.modelId}: ${event.payload.error}`);
+      this.localAiError = msg(str`Download failed for ${event.payload.modelId}: ${event.payload.error}`);
       // Remove from progress tracking and refresh downloaded models list
       const nextProgress = { ...this.downloadProgress };
       delete nextProgress[event.payload.modelId];
@@ -1711,20 +1717,20 @@ export class GnSettingsDialog extends LitElement {
   }
 
   private async handleDownloadModel(modelId: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     const result = await localAiService.downloadModel(modelId);
     if (!result.success) {
-      this.aiError = result.error?.message ?? msg('Failed to start download');
+      this.localAiError = result.error?.message || msg('Failed to start download');
     }
   }
 
   private async handleCancelDownload(modelId: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     const result = await localAiService.cancelModelDownload(modelId);
     // If the cancel failed, keep the progress entry (the download is still
     // running) and surface the error instead of silently dropping the UI row.
     if (!result.success) {
-      this.aiError = result.error?.message ?? msg('Failed to cancel download');
+      this.localAiError = result.error?.message || msg('Failed to cancel download');
       return;
     }
     const nextProgress = { ...this.downloadProgress };
@@ -1734,7 +1740,7 @@ export class GnSettingsDialog extends LitElement {
   }
 
   private async handleDeleteModel(modelId: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     // Unload first only if this specific model is currently loaded
     const targetModel =
       this.availableModels.find((m) => m.id === modelId) ??
@@ -1745,7 +1751,7 @@ export class GnSettingsDialog extends LitElement {
     ) {
       const unloadResult = await localAiService.unloadModel();
       if (!unloadResult.success) {
-        this.aiError = unloadResult.error?.message || msg('Failed to unload model');
+        this.localAiError = unloadResult.error?.message || msg('Failed to unload model');
         return;
       }
     }
@@ -1757,12 +1763,12 @@ export class GnSettingsDialog extends LitElement {
       // The AI surfaces cache availability and listen only to this event.
       window.dispatchEvent(new CustomEvent('ai-settings-changed'));
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to delete model');
+      this.localAiError = result.error?.message || msg('Failed to delete model');
     }
   }
 
   private async handleLoadModel(modelId: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     this.localModelStatus = 'loading';
     this.loadingModelId = modelId;
     const result = await localAiService.loadModel(modelId);
@@ -1771,24 +1777,24 @@ export class GnSettingsDialog extends LitElement {
       // localAiService.loadModel already announces `ai-settings-changed`.
       await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to load model');
+      this.localAiError = result.error?.message || msg('Failed to load model');
       await this.loadLocalAiData();
     }
   }
 
   private async handleUnloadModel(): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     const result = await localAiService.unloadModel();
     if (result.success) {
       // localAiService.unloadModel already announces `ai-settings-changed`.
       await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to unload model');
+      this.localAiError = result.error?.message || msg('Failed to unload model');
     }
   }
 
   private async handleImportCustomModel(customPath?: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     let selectedPath = customPath;
     if (!selectedPath) {
       const picked = await openDialog({
@@ -1808,7 +1814,7 @@ export class GnSettingsDialog extends LitElement {
       showToast(msg(str`Imported model ${result.data.displayName}`), 'success');
     } else {
       const errMsg = result.error?.message ?? msg('Failed to import model');
-      this.aiError = errMsg;
+      this.localAiError = errMsg;
       showToast(errMsg, 'error');
     }
   }
@@ -1841,6 +1847,7 @@ export class GnSettingsDialog extends LitElement {
     }
     if (configResult.success && configResult.data) {
       this.mcpPort = configResult.data.port;
+      this.persistedMcpPort = configResult.data.port;
       this.mcpEnabled = configResult.data.enabled;
       this.mcpToken = configResult.data.authToken ?? '';
       this.mcpAllowedOrigins = configResult.data.allowedOrigins ?? [];
@@ -1870,6 +1877,7 @@ export class GnSettingsDialog extends LitElement {
         this.mcpToggling = false;
         return;
       }
+      this.persistedMcpPort = this.mcpPort;
       this.mcpEnabled = true;
       const result = await mcpService.startMcpServer();
       if (!result.success) {
@@ -1907,28 +1915,31 @@ export class GnSettingsDialog extends LitElement {
 
   private handleMcpPortChange(e: Event): Promise<void> {
     const input = e.target as HTMLInputElement;
-    const previousPort = this.mcpPort;
-    const nextPort = this.parseBoundedInteger(input.value, 1024, 65535, previousPort);
+    const nextPort = this.parseBoundedInteger(input.value, 1024, 65535, this.mcpPort);
     input.value = String(nextPort);
     this.mcpPort = nextPort;
     const token = ++this.mcpSaveToken;
 
     // Serialize port writes so overlapping edits cannot persist out of order or
-    // let a stale failure roll back a newer successful save.
+    // let a stale failure roll back a newer successful save, and roll back to
+    // the last persisted port rather than an unsaved optimistic value.
     const saveTask = this.mcpSaveQueue.then(async () => {
       const result = await mcpService.setMcpConfig({
         enabled: this.mcpEnabled,
         port: nextPort,
         allowedOrigins: this.mcpAllowedOrigins,
       });
-      if (token !== this.mcpSaveToken) return;
-      if (!result.success) {
-        this.mcpPort = previousPort;
-        input.value = String(previousPort);
-        this.mcpError = result.error?.message || msg('Failed to save MCP port');
+      if (result.success) {
+        this.persistedMcpPort = nextPort;
+        if (token === this.mcpSaveToken) {
+          this.mcpError = null;
+        }
         return;
       }
-      this.mcpError = null;
+      if (token !== this.mcpSaveToken) return;
+      this.mcpPort = this.persistedMcpPort;
+      input.value = String(this.persistedMcpPort);
+      this.mcpError = result.error?.message || msg('Failed to save MCP port');
     });
     this.mcpSaveQueue = saveTask.catch(() => {});
     return saveTask;
@@ -2441,6 +2452,7 @@ export class GnSettingsDialog extends LitElement {
                   <input
                     type="text"
                     aria-label=${msg('Merge Tool Command')}
+                    data-repo-path=${this.externalToolsRepoPath}
                     .value=${this.mergeToolCmd ?? ''}
                     @change=${this.handleMergeToolCmdChange}
                     placeholder=${msg('e.g., /usr/bin/meld $LOCAL $REMOTE $MERGED')}
@@ -2479,6 +2491,7 @@ export class GnSettingsDialog extends LitElement {
                   <input
                     type="text"
                     aria-label=${msg('Diff Tool Command')}
+                    data-repo-path=${this.externalToolsRepoPath}
                     .value=${this.diffToolCmd ?? ''}
                     @change=${this.handleDiffToolCmdChange}
                     placeholder=${msg('e.g., /usr/bin/meld $LOCAL $REMOTE')}
@@ -2596,7 +2609,7 @@ export class GnSettingsDialog extends LitElement {
           ${this.renderToggleRow(
             msg('Offline Mode'),
             msg(
-              'Block every operation that leaves this machine — fetch, pull, push, clone, tag push, remote prune, LFS, submodules, auto-fetch, provider APIs (pull requests, issues, releases, CI), and cloud AI providers (OpenAI, Anthropic, Google Gemini, GitHub Models). Local AI — Ollama, LM Studio and the embedded model — keeps working.'
+              'Block every operation that leaves this machine — fetch, pull, push, clone, tag push, remote prune, LFS, submodules, auto-fetch, provider APIs (pull requests, issues, releases, CI), and cloud AI providers (OpenAI, Anthropic, Google Gemini, GitHub Copilot). Local AI — Ollama, LM Studio and the embedded model — keeps working.'
             ),
             this.offlineMode,
             'offlineMode'
@@ -2850,6 +2863,12 @@ export class GnSettingsDialog extends LitElement {
 
         <div class="settings-section" id="local-ai">
           <div class="section-title">${msg('Local AI Engine')}</div>
+
+          ${this.localAiError ? html`
+            <div class="setting-row" data-search-status="true">
+              <span class="error-text">${this.localAiError}</span>
+            </div>
+          ` : nothing}
 
           ${this.systemCapabilities ? html`
             <div class="setting-row">

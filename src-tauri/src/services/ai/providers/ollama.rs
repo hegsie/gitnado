@@ -255,4 +255,41 @@ mod tests {
         let result = parse_commit_message("");
         assert!(result.is_err());
     }
+
+    #[tokio::test]
+    async fn test_ollama_refuses_redirects() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sink_addr = sink.local_addr().unwrap();
+        let sink_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sink_hit_clone = sink_hit.clone();
+        let sink_task = tokio::spawn(async move {
+            if sink.accept().await.is_ok() {
+                sink_hit_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let _ = super::super::read_http_request_head(&mut socket).await;
+                let response = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    sink_addr
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let provider = OllamaProvider::new(format!("http://{}", addr));
+        assert!(!provider.is_available().await);
+        sink_task.abort();
+        assert!(
+            !sink_hit.load(std::sync::atomic::Ordering::SeqCst),
+            "ollama must never follow redirects"
+        );
+    }
 }

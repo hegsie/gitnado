@@ -290,7 +290,7 @@ fn parse_commit_message(text: &str) -> Result<GeneratedCommitMessage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     async fn spawn_status_server(
@@ -302,9 +302,8 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let raw_req = super::super::read_http_request_head(&mut socket).await;
+                let _ = tx.send(raw_req);
                 let response = format!(
                     "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
                 );
@@ -335,11 +334,11 @@ mod tests {
     #[tokio::test]
     async fn test_verify_connection_checks_credentials_against_models_endpoint() {
         let missing = AnthropicProvider::new("http://127.0.0.1:1".to_string(), None);
-        assert_eq!(missing.verify_connection().await.unwrap(), false);
+        assert!(!missing.verify_connection().await.unwrap());
 
         let (ok_url, ok_req) = spawn_status_server("200 OK", "").await;
         let ok_provider = AnthropicProvider::new(ok_url, Some("sk-ant-valid".to_string()));
-        assert_eq!(ok_provider.verify_connection().await.unwrap(), true);
+        assert!(ok_provider.verify_connection().await.unwrap());
         let raw_req = ok_req.await.unwrap();
         assert!(raw_req.starts_with("GET /v1/models "));
         let lower = raw_req.to_ascii_lowercase();
@@ -348,11 +347,11 @@ mod tests {
 
         let (unauth_url, _) = spawn_status_server("401 Unauthorized", "").await;
         let unauth_provider = AnthropicProvider::new(unauth_url, Some("bad".to_string()));
-        assert_eq!(unauth_provider.verify_connection().await.unwrap(), false);
+        assert!(!unauth_provider.verify_connection().await.unwrap());
 
         let (forbidden_url, _) = spawn_status_server("403 Forbidden", "").await;
         let forbidden_provider = AnthropicProvider::new(forbidden_url, Some("bad".to_string()));
-        assert_eq!(forbidden_provider.verify_connection().await.unwrap(), false);
+        assert!(!forbidden_provider.verify_connection().await.unwrap());
 
         let (err_url, _) = spawn_status_server("500 Internal Server Error", "").await;
         let err_provider = AnthropicProvider::new(err_url, Some("sk-ant-valid".to_string()));

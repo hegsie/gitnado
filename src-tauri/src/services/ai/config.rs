@@ -162,10 +162,24 @@ fn migrate_retired_model(provider: AiProviderType, model: &str) -> Option<&'stat
                 | "gemini-1.5-pro"
                 | "gemini-1.5-flash"
         ),
-        AiProviderType::GithubCopilot => matches!(model, "o1-preview" | "o1-mini"),
+        AiProviderType::GithubCopilot => {
+            matches!(model, "o1-preview" | "o1-mini" | "gpt-4o" | "gpt-4o-mini")
+        }
         _ => false,
     };
     retired.then(|| provider.default_model())
+}
+
+/// Clear saved provider endpoints that point to permanently retired hosts
+/// (such as GitHub Models, retired July 30, 2026) so the provider falls back
+/// to its current default endpoint.
+fn is_retired_endpoint(provider: AiProviderType, endpoint: &str) -> bool {
+    if provider != AiProviderType::GithubCopilot {
+        return false;
+    }
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    trimmed.eq_ignore_ascii_case("https://models.inference.ai.azure.com")
+        || trimmed.eq_ignore_ascii_case("https://models.github.ai")
 }
 
 impl AiConfig {
@@ -195,6 +209,14 @@ impl AiConfig {
         let mut migrated = false;
         let mut migration_error = None;
         for (provider, settings) in config.providers.iter_mut() {
+            if settings
+                .endpoint
+                .as_deref()
+                .is_some_and(|ep| is_retired_endpoint(*provider, ep))
+            {
+                settings.endpoint = None;
+                migrated = true;
+            }
             if let Some(ref model) = settings.model {
                 if let Some(replacement) = migrate_retired_model(*provider, model) {
                     settings.model = Some(replacement.to_string());
@@ -303,12 +325,13 @@ pub(crate) mod tests {
             "providers": {
                 "anthropic": { "enabled": true, "model": "claude-haiku-4-5" },
                 "google_gemini": { "enabled": true, "model": "gemini-2.0-flash" },
-                "github_copilot": { "enabled": true, "model": "o1-preview" },
+                "github_copilot": { "enabled": true, "endpoint": "https://models.inference.ai.azure.com", "model": "gpt-4o" },
                 "open_ai": { "enabled": true, "model": "gpt-5.4-mini" }
             },
             "taskRoutes": {
                 "fast_text": { "provider": "google_gemini", "model": "gemini-1.5-flash" },
-                "code_review": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" }
+                "code_review": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" },
+                "reasoning_merge": { "provider": "github_copilot", "model": "gpt-4o-mini" }
             }
         }"#;
         std::fs::write(config_dir.join(CONFIG_FILE), raw).unwrap();
@@ -328,6 +351,10 @@ pub(crate) mod tests {
             Some(AiProviderType::GithubCopilot.default_model())
         );
         assert_eq!(
+            loaded.providers[&AiProviderType::GithubCopilot].endpoint,
+            None
+        );
+        assert_eq!(
             loaded.providers[&AiProviderType::OpenAi].model.as_deref(),
             Some("gpt-5.4-mini")
         );
@@ -338,6 +365,10 @@ pub(crate) mod tests {
         assert_eq!(
             loaded.task_routes[&AiTaskTier::CodeReview].model.as_deref(),
             Some(AiProviderType::Anthropic.default_model())
+        );
+        assert_eq!(
+            loaded.task_routes[&AiTaskTier::ReasoningMerge].model.as_deref(),
+            Some(AiProviderType::GithubCopilot.default_model())
         );
     }
 

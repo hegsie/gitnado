@@ -48,7 +48,7 @@ impl AiProviderType {
             AiProviderType::LmStudio => "LM Studio",
             AiProviderType::OpenAi => "OpenAI",
             AiProviderType::Anthropic => "Anthropic Claude",
-            AiProviderType::GithubCopilot => "GitHub Models",
+            AiProviderType::GithubCopilot => "GitHub Copilot",
             AiProviderType::GoogleGemini => "Google Gemini",
             AiProviderType::LocalInference => "Local AI (Embedded)",
         }
@@ -60,7 +60,7 @@ impl AiProviderType {
             AiProviderType::LmStudio => "http://localhost:1234/v1",
             AiProviderType::OpenAi => "https://api.openai.com/v1",
             AiProviderType::Anthropic => "https://api.anthropic.com",
-            AiProviderType::GithubCopilot => "https://models.inference.ai.azure.com",
+            AiProviderType::GithubCopilot => "https://api.githubcopilot.com",
             AiProviderType::GoogleGemini => "https://generativelanguage.googleapis.com",
             AiProviderType::LocalInference => "",
         }
@@ -1570,6 +1570,98 @@ mod tests {
         assert_eq!(truncate_at_char_boundary(s, 4), "ab");
         assert_eq!(truncate_at_char_boundary(s, 5), "ab");
         assert_eq!(truncate_at_char_boundary(s, 6), "ab🎉");
+    }
+
+    #[tokio::test]
+    async fn test_provider_handle_allows_concurrent_ai_state_write_during_verify() {
+        let _guard = crate::services::security::test_support::no_policy();
+        use std::sync::Arc;
+        use tokio::sync::{Notify, RwLock};
+
+        struct BlockingVerifyProvider {
+            entered: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl AiProvider for BlockingVerifyProvider {
+            fn provider_type(&self) -> AiProviderType {
+                AiProviderType::OpenAi
+            }
+            fn name(&self) -> &str {
+                "BlockingMock"
+            }
+            async fn is_available(&self) -> bool {
+                true
+            }
+            async fn verify_connection(&self) -> Result<bool, String> {
+                self.entered.notify_one();
+                self.release.notified().await;
+                Ok(true)
+            }
+            async fn list_models(&self) -> Result<Vec<String>, String> {
+                Ok(vec![])
+            }
+            async fn generate_commit_message(
+                &self,
+                _diff: &str,
+                _model: Option<&str>,
+            ) -> Result<GeneratedCommitMessage, String> {
+                unreachable!()
+            }
+            async fn generate_text(
+                &self,
+                _system: &str,
+                _user: &str,
+                _model: Option<&str>,
+                _max_tokens: Option<u32>,
+            ) -> Result<String, String> {
+                unreachable!()
+            }
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let mut svc = AiService::new_with_store(
+            dir.path().to_path_buf(),
+            Arc::new(KeyringSecretStore),
+        );
+        svc.providers.insert(
+            AiProviderType::OpenAi,
+            Arc::new(BlockingVerifyProvider {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        );
+        let state: AiState = Arc::new(RwLock::new(svc));
+
+        // Replicate test_ai_provider: clone handle under read lock, then drop lock before awaiting verify_connection
+        let state_for_verify = state.clone();
+        let verify_task = tokio::spawn(async move {
+            let provider = {
+                let guard = state_for_verify.read().await;
+                guard.provider_handle(AiProviderType::OpenAi).unwrap()
+            };
+            provider.verify_connection().await.unwrap()
+        });
+
+        entered.notified().await;
+
+        // While verify_connection() is actively awaiting network I/O, AiState::write() must succeed immediately
+        let write_result = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            state.write(),
+        )
+        .await;
+        assert!(
+            write_result.is_ok(),
+            "AiState write lock must not be blocked while verify_connection() is in flight"
+        );
+        drop(write_result);
+
+        release.notify_one();
+        assert!(verify_task.await.unwrap());
     }
 
     #[test]
