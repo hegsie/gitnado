@@ -1401,7 +1401,8 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         };
         let worktree_uses_crlf = !non_final_wt_lines.is_empty()
             && non_final_wt_lines.iter().all(|l| l.ends_with(b"\r"))
-            && index_lines.iter().any(|l| !l.ends_with(b"\r"));
+            && !index_lines.is_empty()
+            && index_lines.iter().all(|l| !l.ends_with(b"\r"));
 
         // Validate every hunk against BOTH the index (`-old`), the working tree
         // (`+new`), and the live unstaged diff in a single whitespace mode.
@@ -1419,7 +1420,9 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 {
                     return Err(mismatch_err());
                 }
-                if (hunk.old_start - 1) + hunk.old_count == index_lines.len()
+                let last_old_is_context = matches!(hunk.old_context_new_idx.last(), Some(Some(_)));
+                if !last_old_is_context
+                    && (hunk.old_start - 1) + hunk.old_count == index_lines.len()
                     && hunk.old_no_trailing_newline == blob.content().ends_with(b"\n")
                 {
                     return Err(mismatch_err());
@@ -1526,10 +1529,13 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
             last_start = splice_start;
 
             let touches_eof = splice_end == orig_line_count;
+            let last_old_is_context = matches!(hunk.old_context_new_idx.last(), Some(Some(_)));
             let restored_reaches_index_eof =
                 hunk.old_count > 0 && (hunk.old_start - 1 + hunk.old_count) == index_lines.len();
             let next_trailing_newline = if touches_eof {
-                if hunk.old_no_trailing_newline {
+                if last_old_is_context {
+                    trailing_newline
+                } else if hunk.old_no_trailing_newline {
                     false
                 } else if hunk.new_no_trailing_newline {
                     true
@@ -3941,6 +3947,57 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.path.join("intra.txt")).unwrap(),
             "A\nX\nB \nY\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_mixed_eol_index_restores_exact_index_bytes() {
+        let repo = TestRepo::with_initial_commit();
+        // Index itself contains mixed EOLs (`a\r\n`, `old\n`, `c\r\n`).
+        repo.create_commit("seed", &[("mixed_idx.txt", "a\r\nold\nc\r\n")]);
+        std::fs::write(repo.path.join("mixed_idx.txt"), "a\r\nnew\r\nc\r\n").unwrap();
+
+        let patch =
+            "--- a/mixed_idx.txt\n+++ b/mixed_idx.txt\n@@ -1,3 +1,3 @@\n a\r\n-old\n+new\r\n c\r\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("mixed_idx.txt")).unwrap(),
+            b"a\r\nold\nc\r\n",
+            "mixed-EOL index must restore exact raw index bytes without forcing CRLF"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_ignore_whitespace_context_line_at_eof_with_newline_diff() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit(
+            "seed",
+            &[("rm_nl.txt", "a\nb\nc\nd\n"), ("add_nl.txt", "a\nb\nc\nd")],
+        );
+        // Case 1: index has trailing newline, worktree removed it; -w hunk has `d` as context.
+        std::fs::write(repo.path.join("rm_nl.txt"), "a\nB\nc\nd").unwrap();
+        let patch1 = "--- a/rm_nl.txt\n+++ b/rm_nl.txt\n@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d\n\\ No newline at end of file\n";
+        discard_hunk(repo.path_str(), patch1.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("rm_nl.txt")).unwrap(),
+            b"a\nb\nc\nd",
+            "must discard content edit while preserving worktree's no-trailing-newline on context EOF"
+        );
+
+        // Case 2: index lacks trailing newline, worktree added it; -w hunk has `d` as context.
+        std::fs::write(repo.path.join("add_nl.txt"), "a\nB\nc\nd\n").unwrap();
+        let patch2 = "--- a/add_nl.txt\n+++ b/add_nl.txt\n@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d\n";
+        discard_hunk(repo.path_str(), patch2.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("add_nl.txt")).unwrap(),
+            b"a\nb\nc\nd\n",
+            "must discard content edit while preserving worktree's trailing newline on context EOF"
         );
     }
 }
