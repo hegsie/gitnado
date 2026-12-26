@@ -15,10 +15,15 @@ not hand-kept: `scripts/i18n-coverage.test.mjs` fails if a file gains or loses a
 call site is here, and nothing else in `src/` has one.
 
 - `src/app-shell.ts` — the Settings modal's title.
+- `src/palette-commands.ts` — the active history view indicator.
+- `src/services/keyboard.service.ts` — history command descriptions.
+- `src/services/app-menu.service.ts` — the history submenu title.
 - `src/components/dialogs/gn-clone-dialog.ts` — the recursive submodule clone option.
 - `src/components/dialogs/gn-settings-dialog.ts` — everything the dialog
   renders (section titles, setting names and descriptions, options, buttons,
   status text) plus the language picker's own error toast.
+- `src/components/graph/gn-graph-canvas.ts` — history view selection and missing-object notices.
+- `src/components/graph/gn-history-map.ts` — history exploration, routes, and path evidence.
 - `src/components/welcome/gn-welcome.ts` — the whole component, including its
   toast messages and accessible labels.
 - `src/services/local-ai.service.ts` — the model tier labels the Settings

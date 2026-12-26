@@ -450,6 +450,8 @@ export class GnImageDiff extends LitElement {
   @property({ type: String }) status: string = 'modified';
   @property({ type: Boolean }) staged = false;
   @property({ type: String }) commitOid?: string;
+  @property({ type: String }) parentOid?: string;
+  @property({ type: String }) oldPath?: string;
 
   @state() private mode: ImageDiffMode = 'side-by-side';
   @state() private zoom = 100;
@@ -486,7 +488,9 @@ export class GnImageDiff extends LitElement {
       changedProperties.has('filePath') ||
       changedProperties.has('repoPath') ||
       changedProperties.has('staged') ||
-      changedProperties.has('commitOid')
+      changedProperties.has('commitOid') ||
+      changedProperties.has('parentOid') ||
+      changedProperties.has('oldPath')
     ) {
       await this.loadImageVersions();
     }
@@ -535,7 +539,9 @@ export class GnImageDiff extends LitElement {
         repoPath,
         filePath,
         staged,
-        commitOid
+        commitOid,
+        this.parentOid,
+        this.oldPath
       );
       if (seq !== this.loadSeq) return;
 

@@ -282,6 +282,7 @@ export class GnSearchBar extends LitElement {
   @property({ type: Number }) resultCount = 0;
   @property({ type: Boolean }) showResultCount = false;
   @property({ type: Boolean }) semanticAvailable = false;
+  @property({ attribute: false }) historyFilter: SearchFilter | null = null;
 
   @state() private query = '';
   @state() private author = '';
@@ -343,15 +344,22 @@ export class GnSearchBar extends LitElement {
   }
 
   private loadPreset(preset: FilterPreset): void {
-    this.query = preset.filter.query;
-    this.author = preset.filter.author;
-    this.dateFrom = preset.filter.dateFrom;
-    this.dateTo = preset.filter.dateTo;
-    this.filePath = preset.filter.filePath;
-    this.branch = preset.filter.branch;
-    // Restore search mode; older presets may lack the field, so default to keyword.
-    this.searchMode = preset.filter.searchMode ?? 'keyword';
+    this.restoreFilter(preset.filter);
     this.emitSearch();
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('historyFilter')) this.restoreFilter(this.historyFilter);
+  }
+
+  private restoreFilter(filter: SearchFilter | null): void {
+    this.query = filter?.query ?? '';
+    this.author = filter?.author ?? '';
+    this.dateFrom = filter?.dateFrom ?? '';
+    this.dateTo = filter?.dateTo ?? '';
+    this.filePath = filter?.filePath ?? '';
+    this.branch = filter?.branch ?? '';
+    this.searchMode = filter?.searchMode ?? 'keyword';
   }
 
   private deletePreset(id: string): void {

@@ -232,13 +232,13 @@ pub async fn list_diff_tools(_path: String) -> Result<Vec<AvailableDiffTool>> {
 }
 
 /// Launch the configured diff tool for a specific file
-#[command]
-pub async fn launch_diff_tool(
+pub(crate) async fn launch_diff_tool(
     path: String,
     file_path: String,
     staged: Option<bool>,
-    commit: Option<String>,
+    source: impl Into<super::diff::comparison::DiffSource>,
 ) -> Result<DiffToolResult> {
+    let source = source.into();
     let repo_path = Path::new(&path);
 
     // First, get the configured diff tool name
@@ -256,27 +256,19 @@ pub async fn launch_diff_tool(
     }
 
     // Determine what to diff
-    if let Some(ref commit_oid) = commit {
+    if let Some(comparison) = source.commit {
         // Show the change introduced BY this commit (parent vs commit), which
         // matches the in-app commit diff view. `git difftool <commit>` alone
         // would compare the commit against the current working tree instead.
-        let has_parent = git2::Repository::open(repo_path)
-            .ok()
-            .and_then(|r| {
-                let oid = git2::Oid::from_str(commit_oid).ok()?;
-                let c = r.find_commit(oid).ok()?;
-                Some(c.parent_count() > 0)
-            })
-            .unwrap_or(true);
-
-        if has_parent {
-            cmd.arg(format!("{}^", commit_oid));
-            cmd.arg(commit_oid);
+        let repo = git2::Repository::open(repo_path)?;
+        let (commit, parent) = comparison.resolve(&repo)?;
+        if let Some(parent) = parent {
+            cmd.arg(parent.id().to_string());
         } else {
             // Root (parentless) commit: diff against the empty tree.
             cmd.arg("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
-            cmd.arg(commit_oid);
         }
+        cmd.arg(commit.id().to_string());
     } else if staged.unwrap_or(false) {
         // Diff staged changes (index vs HEAD)
         cmd.arg("--staged");
@@ -285,6 +277,9 @@ pub async fn launch_diff_tool(
 
     cmd.arg("--");
     cmd.arg(&file_path);
+    if let Some(old_path) = source.old_path.filter(|old| old != &file_path) {
+        cmd.arg(old_path);
+    }
 
     let output = cmd
         .output()

@@ -14,6 +14,9 @@ pub struct Commit {
     pub author: Signature,
     pub committer: Signature,
     pub parent_ids: Vec<String>,
+    /// Recorded parents that Git's shallow boundary excludes from traversal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shallow_parent_ids: Vec<String>,
     pub timestamp: i64,
     /// The path the subject file had AT this commit, set only by the
     /// path-scoped walks (get_file_history). Following a rename means the
@@ -79,6 +82,16 @@ impl Commit {
             author: Signature::from(commit.author()),
             committer: Signature::from(commit.committer()),
             parent_ids: commit.parent_ids().map(|id| id.to_string()).collect(),
+            shallow_parent_ids: if commit.parent_count() == 0 {
+                commit
+                    .raw_header_bytes()
+                    .split(|&b| b == b'\n')
+                    .filter_map(|line| line.strip_prefix(b"parent "))
+                    .map(|id| String::from_utf8_lossy(id).into_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             // Use the maximum of author/committer timestamps for sorting.
             // For cherry-picks/reverts, one timestamp may be from the original commit
             // while the other is from when the operation was performed. Using the max

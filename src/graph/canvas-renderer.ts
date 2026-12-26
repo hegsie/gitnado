@@ -2514,9 +2514,10 @@ export class CanvasRenderer {
     this.abortPendingAvatarLoads();
     this.avatarCache.clear();
     this.failedAvatars.clear();
-    this.commitStats.clear();
-    this.commitSignatures.clear();
-    this.highlightedOids.clear();
+    // These collections belong to the history host, not this renderer.
+    this.commitStats = new Map();
+    this.commitSignatures = new Map();
+    this.highlightedOids = new Set();
     this.truncationCache.clear();
     this.absoluteDateCache.clear();
   }

@@ -1,3 +1,4 @@
+import { msg, str } from '@lit/localize';
 import type { Commit } from './types/git.types.ts';
 import type { IntegrationType } from './types/integration-accounts.types.ts';
 import type { OpenRepository } from './stores/index.ts';
@@ -19,6 +20,7 @@ import {
   openRepositoryInTerminal,
 } from './services/open-location.service.ts';
 import { createCheckpoint } from './services/git/checkpoints.ts';
+import { HISTORY_COMMANDS, keyboardService } from './services/keyboard.service.ts';
 
 /**
  * What the command table needs from app-shell.
@@ -113,6 +115,23 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       shortcut: `${mod}R`,
       action: () => shell.handleRefresh(),
     },
+    ...HISTORY_COMMANDS.map(({ command, label }): PaletteCommand => {
+      const id = `history-${command}`;
+      return {
+        id,
+        // The shell memoises command objects across tab switches and rebinds.
+        get label() {
+          return shell.graphCanvas?.historyMode === command ? msg(str`${label()} (current)`) : label();
+        },
+        get shortcut() {
+          const binding = keyboardService.getBinding(id);
+          return binding && keyboardService.formatShortcut(binding);
+        },
+        category: 'navigation',
+        icon: 'commit',
+        action: shell.requiresRepository(() => shell.graphCanvas?.historyCommand(command)),
+      };
+    }),
     {
       id: 'graph-jump-head',
       label: 'Graph: Jump to HEAD',

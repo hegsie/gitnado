@@ -11,16 +11,14 @@
 //! and the frontend runs the very same handler its command-palette twin runs
 //! (see `src/services/app-menu.service.ts`), so the two can never drift.
 //!
-//! Labels are static; the enabled state and the accelerator shown on each item
-//! are pushed from the frontend through the `sync_app_menu` command, because
-//! both depend on state only the frontend has: whether a repository is open and
-//! what the user has rebound their shortcuts to.
+//! The frontend pushes the enabled state, active history view and accelerators
+//! through `sync_app_menu`, since these depend on local UI state.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use serde::Deserialize;
-use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItem, Submenu, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::error::{GitnadoError, Result};
@@ -47,14 +45,31 @@ pub struct MenuItemDef {
     pub repository_scoped: bool,
 }
 
+impl MenuItemDef {
+    // Native checkboxes toggle themselves on click, even when choosing the
+    // current view again. Only the graph knows which view is really active.
+    fn history_label(&self, active: Option<&str>) -> Option<String> {
+        let mode = self.id.strip_prefix("history-")?;
+        if !matches!(mode, "classic" | "river" | "atlas" | "metro") {
+            return None;
+        }
+        Some(if Some(mode) == active {
+            format!("✓ {}", self.label)
+        } else {
+            self.label.to_string()
+        })
+    }
+}
+
 /// One entry inside a menu section.
 #[derive(Debug, Clone, Copy)]
 pub enum MenuEntry {
     Item(MenuItemDef),
+    Submenu(MenuSection),
     Separator,
 }
 
-/// A top-level menu (File, Repository, …).
+/// A menu, either top-level (File, Repository, …) or nested.
 #[derive(Debug, Clone, Copy)]
 pub struct MenuSection {
     pub id: &'static str,
@@ -142,6 +157,23 @@ pub const APP_MENU: &[MenuSection] = &[
             item("toggle-left-panel", "Toggle Left Panel"),
             item("toggle-right-panel", "Toggle Right Panel"),
             repo_item("toggle-output-panel", "Toggle Output Panel"),
+            MenuEntry::Submenu(MenuSection {
+                id: "history-view",
+                label: "History view",
+                entries: &[
+                    repo_item("history-classic", "Classic"),
+                    repo_item("history-river", "River"),
+                    repo_item("history-atlas", "Atlas"),
+                    repo_item("history-metro", "Metro"),
+                    MenuEntry::Separator,
+                    repo_item("history-next", "Next view"),
+                    repo_item("history-previous", "Previous view"),
+                    repo_item("history-reset", "Reset view preference"),
+                    MenuEntry::Separator,
+                    repo_item("history-back", "Back"),
+                    repo_item("history-forward", "Forward"),
+                ],
+            }),
             MenuEntry::Separator,
             item("command-palette", "Command Palette…"),
         ],
@@ -158,14 +190,20 @@ pub const APP_MENU: &[MenuSection] = &[
 
 /// Every clickable item in the application menu, in display order.
 pub fn menu_item_defs() -> Vec<MenuItemDef> {
-    APP_MENU
-        .iter()
-        .flat_map(|section| section.entries.iter())
-        .filter_map(|entry| match entry {
-            MenuEntry::Item(def) => Some(*def),
-            MenuEntry::Separator => None,
-        })
-        .collect()
+    fn collect(section: &MenuSection, defs: &mut Vec<MenuItemDef>) {
+        for entry in section.entries {
+            match entry {
+                MenuEntry::Item(def) => defs.push(*def),
+                MenuEntry::Submenu(child) => collect(child, defs),
+                MenuEntry::Separator => {}
+            }
+        }
+    }
+    let mut defs = Vec::new();
+    for section in APP_MENU {
+        collect(section, &mut defs);
+    }
+    defs
 }
 
 /// Whether `id` belongs to the application menu (as opposed to the tray menu,
@@ -185,41 +223,70 @@ pub struct MenuItemUpdate {
     pub accelerator: Option<String>,
 }
 
+type MenuItems = HashMap<&'static str, (MenuItemDef, MenuItem<Wry>)>;
+
 /// Handles to the built menu items, so their enabled state and accelerators can
 /// be updated after the menu has been attached.
 #[derive(Default)]
 pub struct AppMenuState {
-    items: Mutex<HashMap<String, MenuItem<Wry>>>,
+    items: Mutex<MenuItems>,
+    history: Option<Submenu<Wry>>,
 }
 
 impl AppMenuState {
-    fn new(items: HashMap<String, MenuItem<Wry>>) -> Self {
+    fn new(items: MenuItems, history: Option<Submenu<Wry>>) -> Self {
         Self {
             items: Mutex::new(items),
+            history,
         }
     }
 
-    /// Apply frontend-pushed enabled/accelerator updates.
+    pub fn apply(&self, updates: &[MenuItemUpdate]) -> Result<()> {
+        self.apply_with_history(updates, None, &HashMap::new())
+    }
+
+    /// Apply frontend-pushed enabled/accelerator and active view updates.
     ///
     /// Unknown ids and unparseable accelerators are logged and skipped rather
     /// than aborting the sync: a single bad entry must not leave the rest of the
     /// menu stale (which would show items as clickable with no repository open).
-    pub fn apply(&self, updates: &[MenuItemUpdate]) -> Result<()> {
+    pub fn apply_with_history(
+        &self,
+        updates: &[MenuItemUpdate],
+        history_mode: Option<&str>,
+        history_labels: &HashMap<String, String>,
+    ) -> Result<()> {
         let items = self
             .items
             .lock()
             .map_err(|_| GitnadoError::OperationFailed("app menu state is poisoned".into()))?;
 
         let mut failures: Vec<String> = Vec::new();
+        if let (Some(menu), Some(title)) = (&self.history, history_labels.get("history-view")) {
+            if let Err(e) = menu.set_text(title) {
+                failures.push(format!("history-view label: {e}"));
+            }
+        }
 
         for update in updates {
-            let Some(menu_item) = items.get(&update.id) else {
+            let Some((def, menu_item)) = items.get(update.id.as_str()) else {
                 failures.push(format!("unknown menu item '{}'", update.id));
                 continue;
             };
 
             if let Err(e) = menu_item.set_enabled(update.enabled) {
                 failures.push(format!("{}: {}", update.id, e));
+            }
+
+            let label = def.history_label(history_mode);
+            if let Some(label) = label.as_ref().or_else(|| {
+                history_labels
+                    .get(def.id)
+                    .filter(|_| def.id.starts_with("history-"))
+            }) {
+                if let Err(e) = menu_item.set_text(label) {
+                    failures.push(format!("{} label: {}", update.id, e));
+                }
             }
 
             let result = match update.accelerator.as_deref() {
@@ -243,13 +310,51 @@ impl AppMenuState {
     }
 }
 
+fn build_submenu(
+    app: &AppHandle,
+    section: &MenuSection,
+    items: &mut MenuItems,
+    history: &mut Option<Submenu<Wry>>,
+) -> tauri::Result<Submenu<Wry>> {
+    let mut submenu = SubmenuBuilder::new(app, section.label);
+    for entry in section.entries {
+        submenu = match entry {
+            MenuEntry::Separator => submenu.separator(),
+            MenuEntry::Submenu(child) => submenu.item(&build_submenu(app, child, items, history)?),
+            MenuEntry::Item(def) => {
+                let item = MenuItem::with_id(
+                    app,
+                    def.id,
+                    def.label,
+                    !def.repository_scoped,
+                    None::<&str>,
+                )?;
+                let updated = submenu.item(&item);
+                items.insert(def.id, (*def, item));
+                updated
+            }
+        };
+    }
+    // Quit belongs to the application menu on macOS and to File everywhere else.
+    #[cfg(not(target_os = "macos"))]
+    if section.id == "file" {
+        submenu = submenu.separator().quit();
+    }
+    let submenu = submenu.build()?;
+    if section.id == "history-view" {
+        *history = Some(submenu.clone());
+    }
+    Ok(submenu)
+}
+
 /// Build the application menu, attach it, and forward chosen items to the
 /// frontend.
 ///
 /// Repository-scoped items start disabled — with no repository open they must
 /// not fire — and the frontend enables them as soon as one is opened.
 pub fn init_app_menu(app: &AppHandle) -> tauri::Result<()> {
-    let mut items: HashMap<String, MenuItem<Wry>> = HashMap::new();
+    let mut items = MenuItems::new();
+    let mut history = None;
     let mut menu = MenuBuilder::new(app);
 
     // macOS keeps the application menu (Services/Hide/Quit) and the Edit menu's
@@ -278,33 +383,7 @@ pub fn init_app_menu(app: &AppHandle) -> tauri::Result<()> {
     }
 
     for section in APP_MENU {
-        let mut submenu = SubmenuBuilder::new(app, section.label);
-
-        for entry in section.entries {
-            match entry {
-                MenuEntry::Separator => submenu = submenu.separator(),
-                MenuEntry::Item(def) => {
-                    let menu_item = MenuItem::with_id(
-                        app,
-                        def.id,
-                        def.label,
-                        !def.repository_scoped,
-                        None::<&str>,
-                    )?;
-                    submenu = submenu.item(&menu_item);
-                    items.insert(def.id.to_string(), menu_item);
-                }
-            }
-        }
-
-        // Quit belongs to the application menu on macOS and to File everywhere
-        // else.
-        #[cfg(not(target_os = "macos"))]
-        if section.id == "file" {
-            submenu = submenu.separator().quit();
-        }
-
-        menu = menu.item(&submenu.build()?);
+        menu = menu.item(&build_submenu(app, section, &mut items, &mut history)?);
 
         #[cfg(target_os = "macos")]
         if section.id == "file" {
@@ -322,7 +401,7 @@ pub fn init_app_menu(app: &AppHandle) -> tauri::Result<()> {
     }
 
     app.set_menu(menu.build()?)?;
-    app.manage(AppMenuState::new(items));
+    app.manage(AppMenuState::new(items, history));
 
     app.on_menu_event(move |app, event| {
         let id = event.id().as_ref();
@@ -344,6 +423,63 @@ pub fn init_app_menu(app: &AppHandle) -> tauri::Result<()> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn only_the_active_history_view_is_marked_and_closing_the_repo_clears_it() {
+        for mode in ["classic", "river", "atlas", "metro", "back", "unknown"] {
+            let labels: Vec<_> = menu_item_defs()
+                .iter()
+                .filter_map(|def| def.history_label(Some(mode)))
+                .collect();
+            assert_eq!(labels.len(), 4);
+            for label in labels {
+                let selected = label.trim_start_matches("✓ ").eq_ignore_ascii_case(mode);
+                assert_eq!(label.starts_with("✓ "), selected);
+            }
+        }
+        for def in menu_item_defs() {
+            if let Some(label) = def.history_label(None) {
+                assert_eq!(label, def.label);
+            }
+        }
+    }
+
+    #[test]
+    fn history_commands_are_nested_under_view_and_forwarded_only_as_repo_actions() {
+        let view = APP_MENU.iter().find(|s| s.id == "view").unwrap();
+        let history = view
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Submenu(section) if section.id == "history-view" => Some(section),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(history.label, "History view");
+        assert!(!is_app_menu_id(history.id));
+        let mut ids = Vec::new();
+        for entry in history.entries {
+            if let MenuEntry::Item(def) = entry {
+                assert!(def.repository_scoped);
+                assert!(is_app_menu_id(def.id));
+                ids.push(def.id);
+            }
+        }
+        assert_eq!(
+            ids,
+            [
+                "history-classic",
+                "history-river",
+                "history-atlas",
+                "history-metro",
+                "history-next",
+                "history-previous",
+                "history-reset",
+                "history-back",
+                "history-forward",
+            ]
+        );
+    }
 
     #[test]
     fn every_menu_id_is_unique() {

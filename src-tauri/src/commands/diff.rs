@@ -9,6 +9,8 @@ use crate::error::Result;
 use crate::models::diff::{get_image_type, is_image_file};
 use crate::models::{DiffFile, DiffHunk, DiffLine, DiffLineOrigin, FileStatus};
 
+pub mod comparison;
+
 /// Apply whitespace and algorithm options to a git2::DiffOptions
 fn apply_diff_options(
     opts: &mut git2::DiffOptions,
@@ -702,13 +704,14 @@ pub struct CommitFileEntry {
 }
 
 /// Get list of files changed in a commit
-#[command]
-pub async fn get_commit_files(path: String, commit_oid: String) -> Result<Vec<CommitFileEntry>> {
+pub(crate) async fn get_commit_files(
+    path: String,
+    comparison: impl Into<comparison::CommitComparison>,
+) -> Result<Vec<CommitFileEntry>> {
+    let comparison = comparison.into();
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
-        let commit = repo.find_commit(git2::Oid::from_str(&commit_oid)?)?;
-
-        let parent = commit.parent(0).ok();
+        let (commit, parent) = comparison.resolve(&repo)?;
         let parent_tree = parent.as_ref().map(|p| p.tree()).transpose()?;
         let commit_tree = commit.tree()?;
 
@@ -887,13 +890,8 @@ pub async fn get_commits_stats(path: String, commit_oids: Vec<String>) -> Result
     .await
 }
 
-/// Get diff for a specific file in a commit
-///
-/// `ignore_whitespace` and `context_lines` behave exactly as in
-/// [`get_file_diff`], and are applied to the rename-pair re-diff below too so a
-/// renamed file is rendered with the same options as any other file.
-#[command]
-pub async fn get_commit_file_diff(
+/// The original first-parent API expects an error for a missing file.
+pub(crate) async fn get_commit_file_diff(
     path: String,
     commit_oid: String,
     file_path: String,
@@ -901,11 +899,32 @@ pub async fn get_commit_file_diff(
     context_lines: Option<u32>,
     ignore_whitespace: Option<String>,
 ) -> Result<DiffFile> {
+    commit_patch(
+        path,
+        commit_oid.into(),
+        file_path,
+        max_lines,
+        context_lines,
+        ignore_whitespace,
+    )
+    .await?
+    .ok_or_else(|| crate::error::GitnadoError::OperationFailed("File not found in commit".into()))
+}
+
+/// `ignore_whitespace` and `context_lines` behave exactly as in
+/// [`get_file_diff`], and are applied to the rename-pair re-diff below too so a
+/// renamed file is rendered with the same options as any other file.
+async fn commit_patch(
+    path: String,
+    comparison: comparison::CommitComparison,
+    file_path: String,
+    max_lines: Option<u32>,
+    context_lines: Option<u32>,
+    ignore_whitespace: Option<String>,
+) -> Result<Option<DiffFile>> {
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
-        let commit = repo.find_commit(git2::Oid::from_str(&commit_oid)?)?;
-
-        let parent = commit.parent(0).ok();
+        let (commit, parent) = comparison.resolve(&repo)?;
         let parent_tree = parent.as_ref().map(|p| p.tree()).transpose()?;
         let commit_tree = commit.tree()?;
 
@@ -1015,7 +1034,7 @@ pub async fn get_commit_file_diff(
                             && f.old_path.as_deref() == Some(target))
                 });
                 if let Some(found) = matched {
-                    return Ok(maybe_truncate_diff(found, max_lines));
+                    return Ok(Some(maybe_truncate_diff(found, max_lines)));
                 }
             }
         }
@@ -1036,15 +1055,11 @@ pub async fn get_commit_file_diff(
             )?;
             detect_renames(&mut plain_diff)?;
             if let Some(file) = parse_diff(&plain_diff)?.into_iter().next() {
-                return Ok(empty_diff_for(file));
+                return Ok(Some(empty_diff_for(file)));
             }
         }
 
-        filtered
-            .map(|f| maybe_truncate_diff(f, max_lines))
-            .ok_or_else(|| {
-                crate::error::GitnadoError::OperationFailed("File not found in commit".to_string())
-            })
+        Ok(filtered.map(|f| maybe_truncate_diff(f, max_lines)))
     })
     .await
 }
@@ -1234,13 +1249,13 @@ pub struct ImageVersions {
 }
 
 /// Get base64-encoded image data for old and new versions of a file
-#[command]
-pub async fn get_image_versions(
+pub(crate) async fn get_image_versions(
     path: String,
     file_path: String,
     staged: Option<bool>,
-    commit_oid: Option<String>,
+    source: impl Into<comparison::DiffSource>,
 ) -> Result<ImageVersions> {
+    let source = source.into();
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
         let is_staged = staged.unwrap_or(false);
@@ -1248,11 +1263,11 @@ pub async fn get_image_versions(
         let image_type = get_image_type(&file_path);
 
         // Get old version (from HEAD or parent commit)
-        let old_data = if let Some(ref oid_str) = commit_oid {
-            // For commit diff, get from parent
-            let commit = repo.find_commit(git2::Oid::from_str(oid_str)?)?;
-            if let Ok(parent) = commit.parent(0) {
-                get_blob_base64(&repo, &parent.tree()?, &file_path)
+        let comparison = source.commit.map(|c| c.resolve(&repo)).transpose()?;
+        let old_data = if let Some((_, parent)) = &comparison {
+            if let Some(parent) = parent {
+                let old_path = source.old_path.as_deref().unwrap_or(&file_path);
+                get_blob_base64(&repo, &parent.tree()?, old_path)
             } else {
                 None
             }
@@ -1285,9 +1300,7 @@ pub async fn get_image_versions(
         };
 
         // Get new version
-        let new_data = if let Some(ref oid_str) = commit_oid {
-            // For commit diff, get from commit tree
-            let commit = repo.find_commit(git2::Oid::from_str(oid_str)?)?;
+        let new_data = if let Some((commit, _)) = &comparison {
             get_blob_base64(&repo, &commit.tree()?, &file_path)
         } else if is_staged {
             // The staged diff is HEAD vs INDEX, so "after" is the index blob — not
