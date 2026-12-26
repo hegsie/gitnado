@@ -1286,7 +1286,7 @@ describe('gn-workspace-manager-dialog', () => {
       ).to.deep.equal(['/ws/ok']);
     });
 
-    it('errors when NO repo in the workspace could be opened', async () => {
+    it('errors when NO repo in the workspace could be opened and keeps dialog open', async () => {
       uiStore.setState({ toasts: [] });
       repositoryStore.getState().reset();
       setupDefaultMocks({});
@@ -1305,6 +1305,69 @@ describe('gn-workspace-manager-dialog', () => {
       const toasts = uiStore.getState().toasts;
       expect(toasts[toasts.length - 1].type).to.equal('error');
       expect(repositoryStore.getState().openRepositories.length).to.equal(0);
+      expect(el.open).to.be.true;
+      expect(findCommands('update_workspace_last_opened').length).to.equal(0);
+    });
+
+    it('ignores stale validate_workspace_repositories responses after switching workspaces', async () => {
+      setupDefaultMocks();
+      const base = mockInvoke;
+      const pendingValidate = new Map<string, (statuses: WorkspaceRepoStatus[]) => void>();
+      mockInvoke = (command: string, args?: unknown) => {
+        if (command === 'validate_workspace_repositories') {
+          const wsId = (args as Record<string, string>).workspaceId;
+          return new Promise((resolve) => pendingValidate.set(wsId, resolve));
+        }
+        return base(command, args);
+      };
+
+      const el = await renderDialog();
+      // Select second workspace while ws-1 validation is still pending
+      const items = el.shadowRoot!.querySelectorAll('.workspace-item');
+      (items[1] as HTMLButtonElement).click();
+      await el.updateComplete;
+
+      // Resolve ws-2 first, then stale ws-1
+      pendingValidate.get('ws-2')?.([STATUS_GAMMA]);
+      await tick(el, 20);
+      pendingValidate.get('ws-1')?.([STATUS_ALPHA, STATUS_BETA]);
+      await tick(el, 20);
+
+      const statusMap = (el as any).repoStatuses as Map<string, WorkspaceRepoStatus>;
+      expect(statusMap.has('/repos/gamma')).to.be.true;
+      expect(statusMap.has('/repos/alpha')).to.be.false;
+    });
+
+    it('preserves in-progress description edits while name blur save reloads workspaces', async () => {
+      setupDefaultMocks();
+      const base = mockInvoke;
+      let resolveSave: (ws: Workspace) => void = () => {};
+      mockInvoke = (command: string, args?: unknown) => {
+        if (command === 'save_workspace') {
+          return new Promise((resolve) => {
+            resolveSave = resolve as (ws: Workspace) => void;
+          });
+        }
+        return base(command, args);
+      };
+
+      const el = await renderDialog();
+      const nameInput = el.shadowRoot!.querySelector('.form-input') as HTMLInputElement;
+      const descInput = el.shadowRoot!.querySelector('.form-textarea') as HTMLTextAreaElement;
+
+      nameInput.value = 'Renamed Alpha';
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+      nameInput.dispatchEvent(new Event('blur', { bubbles: true }));
+
+      // User starts typing in description while save_workspace is in flight
+      descInput.value = 'Typing new description...';
+      descInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await el.updateComplete;
+
+      resolveSave({ ...WS_ALPHA, name: 'Renamed Alpha' });
+      await tick(el, 50);
+
+      expect((el as any).editDescription).to.equal('Typing new description...');
     });
     /* eslint-enable @typescript-eslint/no-explicit-any */
   });

@@ -7,7 +7,6 @@ import { html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import * as gitService from '../../services/git.service.ts';
-import { invokeCommand } from '../../services/tauri-api.ts';
 import * as aiService from '../../services/ai.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import { loggers, handleExternalLink } from '../../utils/index.ts';
@@ -651,6 +650,9 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
         this.organizationInput = selectedAccount.config.organization ?? '';
       }
     }
+    this.prRequestId++;
+    this.workItemsRequestId++;
+    this.pipelineRunsRequestId++;
     this.createPrTitle = '';
     this.createPrDescription = '';
     this.createPrSource = '';
@@ -1123,6 +1125,10 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
     }
   }
 
+  private prRequestId = 0;
+  private workItemsRequestId = 0;
+  private pipelineRunsRequestId = 0;
+
   private async loadAllData(providedToken?: string): Promise<void> {
     await Promise.all([
       this.loadPullRequests(providedToken),
@@ -1137,6 +1143,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.prRequestId;
     this.isLoading = true;
     this.error = null;
 
@@ -1155,6 +1162,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.prRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1169,6 +1177,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.prRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1178,6 +1187,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
       this.error = err instanceof Error ? err.message : 'Failed to load pull requests';
     } finally {
       if (
+        requestId === this.prRequestId &&
         this.repositoryPath === targetRepoPath &&
         this.detectedRepo === targetDetectedRepo &&
         this.selectedAccountId === targetAccountId
@@ -1209,13 +1219,13 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
     prId: number,
     token: string | null | undefined,
   ) {
-    return invokeCommand<PrReviewComment[]>('get_ado_pr_comments', {
-      organization: repo.organization,
-      project: repo.project,
-      repository: repo.repository,
-      pullRequestId: prId,
+    return gitService.getAdoPrComments(
+      repo.organization,
+      repo.project,
+      repo.repository,
+      prId,
       token,
-    });
+    );
   }
 
   protected postPrComment(
@@ -1227,16 +1237,16 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
     _commitId: string | undefined,
     token: string | null | undefined,
   ) {
-    return invokeCommand<PrReviewComment>('add_ado_pr_comment', {
-      organization: repo.organization,
-      project: repo.project,
-      repository: repo.repository,
-      pullRequestId: prId,
+    return gitService.addAdoPrComment(
+      repo.organization,
+      repo.project,
+      repo.repository,
+      prId,
       content,
       filePath,
       line,
       token,
-    });
+    );
   }
 
   private async loadWorkItems(providedToken?: string): Promise<void> {
@@ -1245,6 +1255,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.workItemsRequestId;
     // Clear any stale error (e.g. from another tab) so a successful load starts
     // clean — matches loadPullRequests.
     this.error = null;
@@ -1259,6 +1270,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.workItemsRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1273,6 +1285,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.workItemsRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1289,6 +1302,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.pipelineRunsRequestId;
     // Clear any stale error (e.g. from another tab) so a successful load starts
     // clean — matches loadPullRequests / loadWorkItems.
     this.error = null;
@@ -1303,6 +1317,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.pipelineRunsRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1317,6 +1332,7 @@ export class GnAzureDevOpsDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.pipelineRunsRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId

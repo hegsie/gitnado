@@ -134,6 +134,45 @@ export class GnReflogDialog extends LitElement {
         height: 16px;
       }
 
+      .filter-bar {
+        display: flex;
+        align-items: center;
+        gap: var(--spacing-xs);
+        padding: var(--spacing-xs) var(--spacing-md);
+        border-bottom: 1px solid var(--color-border);
+        background: var(--color-bg-secondary);
+      }
+
+      .filter-input {
+        flex: 1;
+        background: var(--color-bg-primary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        color: var(--color-text-primary);
+        font-size: var(--font-size-xs);
+        padding: 4px 8px;
+        outline: none;
+      }
+
+      .filter-input:focus {
+        border-color: var(--color-primary);
+      }
+
+      .filter-clear-btn {
+        border: none;
+        background: transparent;
+        color: var(--color-text-muted);
+        cursor: pointer;
+        font-size: var(--font-size-xs);
+        padding: 2px 6px;
+        border-radius: var(--radius-xs);
+      }
+
+      .filter-clear-btn:hover {
+        color: var(--color-text-primary);
+        background: var(--color-bg-hover);
+      }
+
       .content {
         flex: 1;
         overflow-y: auto;
@@ -269,7 +308,8 @@ export class GnReflogDialog extends LitElement {
         transition: opacity var(--transition-fast);
       }
 
-      .entry:hover .entry-actions {
+      .entry:hover .entry-actions,
+      .entry.selected .entry-actions {
         opacity: 1;
       }
 
@@ -372,6 +412,7 @@ export class GnReflogDialog extends LitElement {
   @state() private loading = false;
   @state() private selectedIndex: number | null = null;
   @state() private resetting = false;
+  @state() private filterQuery = '';
 
   /** Entries the CURRENT listing asked for; grows one page per "Show more". */
   @state() private entryLimit = REFLOG_PAGE_SIZE;
@@ -460,6 +501,7 @@ export class GnReflogDialog extends LitElement {
       // NOT reset this — it doubles as the post-failed-reset refresh, which
       // must keep whatever the user has expanded to.
       this.entryLimit = REFLOG_PAGE_SIZE;
+      this.filterQuery = '';
       this.focusInitialControl();
       await this.loadReflog();
     }
@@ -496,6 +538,20 @@ export class GnReflogDialog extends LitElement {
    */
   private get hasMoreEntries(): boolean {
     return this.entries.length >= this.entryLimit;
+  }
+
+  private get filteredEntries(): ReflogEntry[] {
+    const q = this.filterQuery.trim().toLowerCase();
+    if (!q) return this.entries;
+    return this.entries.filter(
+      (entry) =>
+        entry.message.toLowerCase().includes(q) ||
+        entry.action.toLowerCase().includes(q) ||
+        entry.oid.toLowerCase().includes(q) ||
+        entry.shortId.toLowerCase().includes(q) ||
+        entry.author.toLowerCase().includes(q) ||
+        `head@{${entry.index}}`.includes(q),
+    );
   }
 
   private async loadReflog(): Promise<void> {
@@ -604,12 +660,67 @@ export class GnReflogDialog extends LitElement {
     }
   }
 
+  private isTypingInInput(e: KeyboardEvent): boolean {
+    for (const node of e.composedPath()) {
+      if (node instanceof HTMLElement && node.tagName === 'INPUT') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isFocusedOnButton(e: KeyboardEvent): boolean {
+    for (const node of e.composedPath()) {
+      if (node instanceof HTMLElement && node.tagName === 'BUTTON') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private moveSelectedEntry(delta: 1 | -1): void {
+    const list = this.filteredEntries;
+    if (list.length === 0) return;
+    if (this.selectedIndex === null) {
+      this.selectedIndex = delta === 1 ? list[0].index : list[list.length - 1].index;
+      return;
+    }
+    const pos = list.findIndex((entry) => entry.index === this.selectedIndex);
+    const nextPos = pos === -1 ? 0 : (pos + delta + list.length) % list.length;
+    this.selectedIndex = list[nextPos].index;
+  }
+
   private handleKeyDown = (e: KeyboardEvent): void => {
     // Only the topmost overlay owns Escape: every dialog listens on
     // `document`, so without this one keypress ran all of them.
     if (!this.open || !isTopOverlay(this)) return;
     if (e.key === 'Escape') {
       this.dismiss();
+      return;
+    }
+    if (e.key === 'ArrowDown' || (e.key === 'j' && !this.isTypingInInput(e))) {
+      e.preventDefault();
+      this.moveSelectedEntry(1);
+    } else if (e.key === 'ArrowUp' || (e.key === 'k' && !this.isTypingInInput(e))) {
+      e.preventDefault();
+      this.moveSelectedEntry(-1);
+    } else if (
+      e.key === 'Enter' &&
+      !this.isTypingInInput(e) &&
+      !this.isFocusedOnButton(e) &&
+      this.selectedIndex !== null
+    ) {
+      const entry = this.filteredEntries.find((item) => item.index === this.selectedIndex);
+      if (entry) {
+        e.preventDefault();
+        this.dispatchEvent(
+          new CustomEvent('show-commit', {
+            detail: { oid: entry.oid, repositoryPath: this.pinnedRepoPath },
+            bubbles: true,
+            composed: true,
+          }),
+        );
+      }
     }
   };
 
@@ -873,7 +984,11 @@ export class GnReflogDialog extends LitElement {
   private handleEntryContextMenu(e: MouseEvent, entry: ReflogEntry): void {
     e.preventDefault();
     e.stopPropagation();
-    this.contextMenu = { visible: true, x: e.clientX, y: e.clientY, entry };
+    const menuWidth = 200;
+    const menuHeight = 180;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight));
+    this.contextMenu = { visible: true, x, y, entry };
   }
 
   private handleContextCheckout(): void {
@@ -889,6 +1004,13 @@ export class GnReflogDialog extends LitElement {
     }
 
     this.handleReset(entry, 'mixed');
+  }
+
+  private handleContextResetMode(mode: 'soft' | 'hard'): void {
+    const entry = this.contextMenu.entry;
+    if (!entry) return;
+    this.contextMenu = { ...this.contextMenu, visible: false };
+    void this.handleReset(entry, mode);
   }
 
   private async handleContextCopyHash(): Promise<void> {
@@ -998,14 +1120,45 @@ export class GnReflogDialog extends LitElement {
           </button>
         </div>
 
+        ${!this.loading && this.entries.length > 0
+          ? html`
+              <div class="filter-bar">
+                <input
+                  type="text"
+                  class="filter-input"
+                  placeholder="Filter reflog by message, action (commit, rebase, reset), SHA, or author..."
+                  .value=${this.filterQuery}
+                  @input=${(e: Event) => {
+                    this.filterQuery = (e.target as HTMLInputElement).value;
+                  }}
+                />
+                ${this.filterQuery
+                  ? html`
+                      <button
+                        class="filter-clear-btn"
+                        type="button"
+                        @click=${() => {
+                          this.filterQuery = '';
+                        }}
+                      >
+                        Clear
+                      </button>
+                    `
+                  : nothing}
+              </div>
+            `
+          : nothing}
+
         <div class="content">
           ${this.loading
             ? html`<div class="loading">Loading reflog...</div>`
             : this.entries.length === 0
               ? html`<div class="empty">No reflog entries found</div>`
-              : html`
+              : this.filteredEntries.length === 0
+                ? html`<div class="empty">No reflog entries match "${this.filterQuery}"</div>`
+                : html`
                   <div class="entry-list">
-                    ${this.entries.map(entry => this.renderEntry(entry))}
+                    ${this.filteredEntries.map(entry => this.renderEntry(entry))}
                   </div>
                   <div class="list-footer">
                     ${this.hasMoreEntries
@@ -1054,6 +1207,32 @@ export class GnReflogDialog extends LitElement {
             </svg>
             Undo to this state
           </button>
+          ${!this.checkoutTarget(entry) ? html`
+            <button
+              class="context-menu-item"
+              data-action="soft-reset"
+              ?disabled=${this.resetting || this.repositoryBusy}
+              @click=${() => this.handleContextResetMode('soft')}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+              </svg>
+              Soft reset (keep staged)
+            </button>
+            <button
+              class="context-menu-item"
+              data-action="hard-reset"
+              ?disabled=${this.resetting || this.repositoryBusy}
+              @click=${() => this.handleContextResetMode('hard')}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+              </svg>
+              Hard reset (discard changes)
+            </button>
+          ` : nothing}
           <div class="context-menu-divider"></div>
         ` : nothing}
         <button class="context-menu-item" @click=${this.handleContextShowCommit}>

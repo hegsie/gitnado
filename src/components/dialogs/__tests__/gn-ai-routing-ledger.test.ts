@@ -126,4 +126,23 @@ describe('gn-ai-routing-ledger', () => {
     expect(clearCall).to.exist;
     expect(el.ledgerEntries.length).to.equal(0);
   });
+
+  it('switches badge to Cloud Routing when a cloud task route is configured even after local calls and refreshes on ai-settings-changed', async () => {
+    const el = await fixture<GnAiRoutingLedger>(
+      html`<gn-ai-routing-ledger></gn-ai-routing-ledger>`,
+    );
+    await el.refreshAll();
+    await el.updateComplete;
+
+    await el.handleTierProviderChange('reasoning_merge', 'anthropic');
+    await el.updateComplete;
+
+    const badge = el.shadowRoot!.querySelector('#privacy-guarantee-badge');
+    expect(badge!.textContent!.trim()).to.equal('Cloud Routing');
+
+    invokedCommands = [];
+    window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(invokedCommands.some((c) => c.command === 'get_ai_providers')).to.be.true;
+  });
 });

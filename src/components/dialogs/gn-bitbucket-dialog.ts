@@ -7,7 +7,6 @@ import { html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import * as gitService from '../../services/git.service.ts';
-import { invokeCommand } from '../../services/tauri-api.ts';
 import * as aiService from '../../services/ai.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import { handleExternalLink } from '../../utils/index.ts';
@@ -577,6 +576,9 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
     this.createPrCloseSource = false;
     this.generatingPrDescription = false;
     this.createIssueTitle = '';
+    this.prRequestId++;
+    this.issuesRequestId++;
+    this.pipelinesRequestId++;
     this.createIssueContent = '';
     this.pullRequests = [];
     this.issues = [];
@@ -921,6 +923,10 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
     }
   }
 
+  private prRequestId = 0;
+  private issuesRequestId = 0;
+  private pipelinesRequestId = 0;
+
   private async loadAllData(): Promise<void> {
     await Promise.all([
       this.loadPullRequests(),
@@ -935,6 +941,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.prRequestId;
     this.isLoading = true;
     this.error = null;
 
@@ -948,6 +955,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.prRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -962,6 +970,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.prRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -971,6 +980,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
       this.error = err instanceof Error ? err.message : 'Failed to load pull requests';
     } finally {
       if (
+        requestId === this.prRequestId &&
         this.repositoryPath === targetRepoPath &&
         this.detectedRepo === targetDetectedRepo &&
         this.selectedAccountId === targetAccountId
@@ -995,12 +1005,12 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
     prId: number,
     token: string | null | undefined,
   ) {
-    return invokeCommand<PrReviewComment[]>('get_bitbucket_pr_comments', {
-      workspace: detectedRepo.workspace,
-      repoSlug: detectedRepo.repoSlug,
+    return gitService.getBitbucketPrComments(
+      detectedRepo.workspace,
+      detectedRepo.repoSlug,
       prId,
       token,
-    });
+    );
   }
 
   protected postPrComment(
@@ -1012,15 +1022,15 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
     _commitId: string | undefined,
     token: string | null | undefined,
   ) {
-    return invokeCommand<PrReviewComment>('add_bitbucket_pr_comment', {
-      workspace: detectedRepo.workspace,
-      repoSlug: detectedRepo.repoSlug,
+    return gitService.addBitbucketPrComment(
+      detectedRepo.workspace,
+      detectedRepo.repoSlug,
       prId,
-      content: body,
+      body,
       filePath,
       line,
       token,
-    });
+    );
   }
 
   private async loadIssues(): Promise<void> {
@@ -1029,6 +1039,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.issuesRequestId;
 
     try {
       const token = await this.getActiveToken(targetAccountId);
@@ -1040,6 +1051,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.issuesRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1056,6 +1068,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.issuesRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1072,6 +1085,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.pipelinesRequestId;
 
     try {
       const token = await this.getActiveToken(targetAccountId);
@@ -1082,6 +1096,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.pipelinesRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1096,6 +1111,7 @@ export class GnBitbucketDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.pipelinesRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId

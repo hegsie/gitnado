@@ -99,12 +99,32 @@ export class GnCommandPalette extends LitElement {
       }
 
       .category {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
         padding: var(--spacing-xs) var(--spacing-sm);
         font-size: var(--font-size-xs);
         font-weight: var(--font-weight-medium);
         color: var(--color-text-muted);
         text-transform: uppercase;
         letter-spacing: 0.05em;
+      }
+
+      .category-clear {
+        border: none;
+        background: transparent;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-xs);
+        cursor: pointer;
+        padding: 0 var(--spacing-xs);
+        border-radius: var(--radius-xs);
+        text-transform: none;
+        letter-spacing: normal;
+      }
+
+      .category-clear:hover {
+        color: var(--color-text-primary);
+        background: var(--color-bg-hover);
       }
 
       .command {
@@ -336,6 +356,13 @@ export class GnCommandPalette extends LitElement {
     localStorage.setItem('gitnado-recent-commands', JSON.stringify(this.recentCommands));
   }
 
+  private clearRecentCommands(e: Event): void {
+    e.stopPropagation();
+    this.recentCommands = [];
+    localStorage.removeItem('gitnado-recent-commands');
+    this.updateFilteredCommands();
+  }
+
   private getAllCommands(): PaletteCommand[] {
     // The branch you are already on is excluded: "Switch to <current>" is a
     // no-op that still stashes the whole working tree and re-applies it. The
@@ -425,12 +452,35 @@ export class GnCommandPalette extends LitElement {
     ];
   }
 
+  private parsePrefixFilter(rawQuery: string): {
+    categories: Array<PaletteCommand['category']> | null;
+    term: string;
+  } {
+    const trimmed = rawQuery.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('>')) {
+      return { categories: ['action'], term: lower.slice(1).trim() };
+    }
+    if (lower.startsWith('@') || lower.startsWith('branch:')) {
+      const term = lower.startsWith('@') ? lower.slice(1).trim() : lower.slice(7).trim();
+      return { categories: ['branch', 'navigation'], term };
+    }
+    if (lower.startsWith('file:')) {
+      return { categories: ['file'], term: lower.slice(5).trim() };
+    }
+    if (lower.startsWith('#') || lower.startsWith('commit:')) {
+      const term = lower.startsWith('#') ? lower.slice(1).trim() : lower.slice(7).trim();
+      return { categories: ['commit'], term };
+    }
+    return { categories: null, term: lower };
+  }
+
   private updateFilteredCommands(): void {
     const allCommands = this.getAllCommands();
-    const query = this.searchQuery.toLowerCase().trim();
-    const includeFileCommit = query.length >= 2;
+    const { categories, term: query } = this.parsePrefixFilter(this.searchQuery);
+    const includeFileCommit = categories !== null || query.length >= 2;
 
-    if (!query) {
+    if (!query && !categories) {
       // Show recent commands first, then action/branch/navigation commands
       // only. Reveal-in-graph entries stay searchable but would double every
       // branch in the default view, so they are excluded here too.
@@ -444,11 +494,16 @@ export class GnCommandPalette extends LitElement {
 
       const others = baseCommands.filter(c => !this.recentCommands.includes(c.id));
       this.filteredCommands = [...recent, ...others];
+    } else if (!query && categories) {
+      this.filteredCommands = allCommands
+        .filter(c => categories.includes(c.category))
+        .slice(0, 50);
     } else {
       // Filter commands, excluding file/commit when query is too short
-      const searchable = includeFileCommit
-        ? allCommands
-        : allCommands.filter(c => c.category !== 'file' && c.category !== 'commit');
+      const searchable = allCommands.filter(c => {
+        if (categories) return categories.includes(c.category);
+        return includeFileCommit || (c.category !== 'file' && c.category !== 'commit');
+      });
 
       this.filteredCommands = searchable
         .map(cmd => ({
@@ -501,15 +556,26 @@ export class GnCommandPalette extends LitElement {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    const maxIndex = Math.max(0, this.filteredCommands.length - 1);
     switch (e.key) {
       case 'ArrowDown':
         e.preventDefault();
-        this.selectedIndex = Math.min(this.selectedIndex + 1, this.filteredCommands.length - 1);
+        this.selectedIndex = Math.min(this.selectedIndex + 1, maxIndex);
         this.scrollSelectedIntoView();
         break;
       case 'ArrowUp':
         e.preventDefault();
         this.selectedIndex = Math.max(this.selectedIndex - 1, 0);
+        this.scrollSelectedIntoView();
+        break;
+      case 'PageDown':
+        e.preventDefault();
+        this.selectedIndex = Math.min(this.selectedIndex + 10, maxIndex);
+        this.scrollSelectedIntoView();
+        break;
+      case 'PageUp':
+        e.preventDefault();
+        this.selectedIndex = Math.max(this.selectedIndex - 10, 0);
         this.scrollSelectedIntoView();
         break;
       case 'Enter':
@@ -707,12 +773,21 @@ export class GnCommandPalette extends LitElement {
     let globalIndex = 0;
     const sections: unknown[] = [];
 
+    const { term: highlightQuery } = this.parsePrefixFilter(this.searchQuery);
+
     for (const [category, commands] of grouped) {
-      sections.push(html`<div class="category">${this.getCategoryLabel(category)}</div>`);
+      sections.push(html`
+        <div class="category">
+          <span>${this.getCategoryLabel(category)}</span>
+          ${category === 'recent'
+            ? html`<button class="category-clear" type="button" @click=${(e: Event) => this.clearRecentCommands(e)}>Clear</button>`
+            : nothing}
+        </div>
+      `);
 
       for (const cmd of commands) {
         const index = globalIndex++;
-        const highlighted = highlightMatch(cmd.label, this.searchQuery);
+        const highlighted = highlightMatch(cmd.label, highlightQuery);
         // SAFETY: innerHTML is safe here — highlightMatch() calls escapeHtml() on all text
         // segments before wrapping matched characters in <mark> tags. See fuzzy-search.ts.
 
@@ -748,7 +823,7 @@ export class GnCommandPalette extends LitElement {
           <input
             class="search-input"
             type="text"
-            placeholder="Search commands, files, commits..."
+            placeholder="Search commands (>), branches (@), files (file:), commits (#)..."
             .value=${this.searchQuery}
             @input=${this.handleInput}
             @keydown=${this.handleKeyDown}
@@ -766,6 +841,7 @@ export class GnCommandPalette extends LitElement {
           <span class="footer-hint"><kbd>↑↓</kbd> navigate</span>
           <span class="footer-hint"><kbd>↵</kbd> select</span>
           <span class="footer-hint"><kbd>esc</kbd> close</span>
+          <span class="footer-hint"><kbd>&gt;</kbd> actions <kbd>@</kbd> branches <kbd>file:</kbd> files <kbd>#</kbd> commits</span>
         </div>
       </div>
     `;

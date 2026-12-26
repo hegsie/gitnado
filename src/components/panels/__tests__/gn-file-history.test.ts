@@ -358,4 +358,150 @@ describe('gn-file-history', () => {
       expect(uiStore.getState().toasts).to.have.lengthOf(0);
     });
   });
+
+  describe('inline filter, keyboard navigation, and load-more pagination', () => {
+    it('filters entries by message, author, SHA, or historical path and clears via button or Escape', async () => {
+      const el = await renderHistory();
+      const input = el.shadowRoot!.querySelector<HTMLInputElement>('.filter-input')!;
+      expect(input).to.not.be.null;
+
+      // Filter by historical path
+      input.value = 'old-main';
+      input.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+
+      let items = el.shadowRoot!.querySelectorAll('.commit-item');
+      expect(items.length).to.equal(1);
+      expect(el.shadowRoot!.querySelector('.commit-count')!.textContent!.trim()).to.equal(
+        '1 / 2 commits'
+      );
+
+      // Filter with no matches shows empty state
+      input.value = 'nonexistent-query';
+      input.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.empty')!.textContent).to.include('No commits match');
+
+      // Clear via Clear button
+      const clearBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.filter-clear-btn')!;
+      clearBtn.click();
+      await el.updateComplete;
+      items = el.shadowRoot!.querySelectorAll('.commit-item');
+      expect(items.length).to.equal(2);
+
+      // Re-apply filter and clear via Escape
+      input.value = 'aaa111';
+      input.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelectorAll('.commit-item').length).to.equal(1);
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelectorAll('.commit-item').length).to.equal(2);
+    });
+
+    it('navigates commits with j/k/Arrow keys and dispatches view-diff on Enter and show-blame on b', async () => {
+      const el = await renderHistory();
+      const selected: string[] = [];
+      let diffDetail: { commitOid: string; filePath: string } | null = null;
+      let blameDetail: { commitOid: string; filePath: string } | null = null;
+
+      el.addEventListener('commit-selected', (e) => {
+        selected.push((e as CustomEvent).detail.commit.oid);
+      });
+      el.addEventListener('view-diff', (e) => {
+        diffDetail = (e as CustomEvent).detail;
+      });
+      el.addEventListener('show-blame', (e) => {
+        blameDetail = (e as CustomEvent).detail;
+      });
+
+      // Press 'j' -> selects first commit (postRename)
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+      await el.updateComplete;
+      expect(selected[selected.length - 1]).to.equal(postRename.commit.oid);
+
+      // Press 'ArrowDown' -> selects second commit (preRename)
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await el.updateComplete;
+      expect(selected[selected.length - 1]).to.equal(preRename.commit.oid);
+
+      // Press 'Enter' -> dispatches view-diff for preRename
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(diffDetail).to.deep.equal({
+        commitOid: preRename.commit.oid,
+        filePath: OLD_PATH,
+      });
+
+      // Press 'b' -> dispatches show-blame for preRename
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true }));
+      expect(blameDetail).to.deep.equal({
+        commitOid: preRename.commit.oid,
+        filePath: OLD_PATH,
+      });
+
+      // Press 'k' -> selects first commit (postRename)
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }));
+      await el.updateComplete;
+      expect(selected[selected.length - 1]).to.equal(postRename.commit.oid);
+    });
+
+    it('loads more commits when entries reach the current limit and supports context menu View diff / Show commit', async () => {
+      const hundredEntries: FileHistoryEntry[] = Array.from({ length: 100 }, (_, i) => ({
+        commit: commit(`oid-${i}`, `oid-${i}`, `Commit ${i}`),
+        pathAtCommit: CURRENT_PATH,
+      }));
+      let requestedLimit = 0;
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'get_file_history') {
+          requestedLimit = (args as { limit: number }).limit;
+          return hundredEntries;
+        }
+        return null;
+      };
+
+      const el = await fixture<GnFileHistory>(
+        html`<gn-file-history
+          .repositoryPath=${REPO_PATH}
+          .filePath=${CURRENT_PATH}
+        ></gn-file-history>`
+      );
+      await waitUntil(
+        () => el.shadowRoot!.querySelectorAll('.commit-item').length === 100,
+        '100 entries never rendered'
+      );
+
+      const loadMoreBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.load-more-btn');
+      expect(loadMoreBtn).to.not.be.null;
+      loadMoreBtn!.click();
+      await waitUntil(() => requestedLimit === 200, 'limit never increased to 200');
+      await el.updateComplete;
+
+      // Context menu View diff & Show commit details & Escape close
+      const firstRow = el.shadowRoot!.querySelector('.commit-item')!;
+      firstRow.dispatchEvent(
+        new MouseEvent('contextmenu', { clientX: 9999, clientY: 9999, bubbles: true })
+      );
+      await el.updateComplete;
+      const menuItems = el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.context-menu-item');
+      expect(menuItems.length).to.be.greaterThan(2);
+      menuItems[0].click(); // View diff
+      await el.updateComplete;
+
+      firstRow.dispatchEvent(
+        new MouseEvent('contextmenu', { clientX: 10, clientY: 10, bubbles: true })
+      );
+      await el.updateComplete;
+      el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.context-menu-item')[1].click(); // Show commit details
+      await el.updateComplete;
+
+      firstRow.dispatchEvent(
+        new MouseEvent('contextmenu', { clientX: 10, clientY: 10, bubbles: true })
+      );
+      await el.updateComplete;
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.context-menu')).to.be.null;
+    });
+  });
 });

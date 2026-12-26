@@ -410,6 +410,7 @@ export interface BlameLine {
   timestamp: number;
   summary: string;
   isBoundary: boolean;
+  origPath?: string;
 }
 
 export interface BlameResult {

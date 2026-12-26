@@ -185,31 +185,39 @@ export class GnCommitComposerDialog extends GnRepoScopedDialogBase {
   override updated(changed: Map<string, unknown>): void {
     super.updated(changed);
     if (changed.has('open') && this.open) {
-      this.pinnedRepoPath = this.repositoryPath;
+      const repoPath = this.repositoryPath;
+      this.pinnedRepoPath = repoPath;
       this.mode = 'range';
-      this.base = defaultRecomposeBase(this.repositoryPath);
+      this.base = defaultRecomposeBase(repoPath);
       this.applied = null;
       this.error = null;
       void this.load();
-      void aiService.isAiAvailable().then((ok) => { this.aiAvailable = ok; });
+      const gen = this.loadGeneration;
+      void aiService.isAiAvailable().then((ok) => {
+        if (gen === this.loadGeneration && this.open) {
+          this.aiAvailable = ok;
+        }
+      });
     }
   }
 
   close(): void {
     if (this.applying) return;
+    this.loadGeneration++;
     this.open = false;
     this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }));
   }
 
   private async load(): Promise<void> {
     const repoPath = this.pinnedRepoPath;
+    const gen = ++this.loadGeneration;
     this.loading = true;
     this.error = null;
     this.source = null;
     this.groups = [];
     try {
       const result = await gitService.getRecomposeSource(repoPath, this.mode === 'range' ? this.base.trim() || null : null);
-      if (repoPath !== this.pinnedRepoPath || !this.open) return;
+      if (gen !== this.loadGeneration || repoPath !== this.pinnedRepoPath || !this.open) return;
       if (!result.success || !result.data) {
         this.error = result.error?.message ?? 'Could not read the changes';
         return;
@@ -217,24 +225,31 @@ export class GnCommitComposerDialog extends GnRepoScopedDialogBase {
       this.source = result.data;
       this.groups = initialPlan(result.data);
     } finally {
-      this.loading = false;
+      if (gen === this.loadGeneration) {
+        this.loading = false;
+      }
     }
   }
 
   private async suggest(): Promise<void> {
     const source = this.source;
     if (!source) return;
+    const gen = this.loadGeneration;
+    const repoPath = this.pinnedRepoPath;
     this.suggesting = true;
     this.error = null;
     try {
-      const result = await aiService.suggestRecompose(this.pinnedRepoPath, source.mode === 'range' ? source.baseOid : null);
+      const result = await aiService.suggestRecompose(repoPath, source.mode === 'range' ? source.baseOid : null);
+      if (gen !== this.loadGeneration || repoPath !== this.pinnedRepoPath || !this.open) return;
       if (!result.success || !result.data) {
         this.error = `AI suggestion failed: ${result.error?.message ?? 'Unknown error'}. You can still group the files by hand.`;
         return;
       }
       this.groups = planFromSuggestion(source, result.data.groups);
     } finally {
-      this.suggesting = false;
+      if (gen === this.loadGeneration) {
+        this.suggesting = false;
+      }
     }
   }
 

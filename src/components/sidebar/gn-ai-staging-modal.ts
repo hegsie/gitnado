@@ -242,22 +242,31 @@ export class GnAiStagingModal extends LitElement {
   @state() private loading = false;
   @state() private applyingIndex: number | null = null;
   @state() private error: string | null = null;
+  private loadGeneration = 0;
+  private suppressNextAutoLoad = false;
 
   protected willUpdate(changed: PropertyValues): void {
-    if (changed.has('open') && this.open) {
-      void this.loadCurrentMode();
-    } else if (changed.has('mode') && this.open) {
-      void this.loadCurrentMode();
+    if ((changed.has('open') || changed.has('mode') || changed.has('repositoryPath')) && this.open) {
+      if (this.suppressNextAutoLoad) {
+        this.suppressNextAutoLoad = false;
+      } else {
+        void this.loadCurrentMode();
+      }
     }
   }
 
   public async openWithMode(mode: AiStagingMode): Promise<void> {
+    if (!this.open || this.mode !== mode) {
+      this.suppressNextAutoLoad = true;
+    }
     this.mode = mode;
     this.open = true;
     await this.loadCurrentMode();
   }
 
   public close(): void {
+    this.loadGeneration++;
+    this.loading = false;
     this.open = false;
     this.error = null;
     this.dispatchEvent(
@@ -270,6 +279,9 @@ export class GnAiStagingModal extends LitElement {
 
   private async switchMode(mode: AiStagingMode): Promise<void> {
     if (this.mode === mode && !this.error) return;
+    if (this.mode !== mode && this.open) {
+      this.suppressNextAutoLoad = true;
+    }
     this.mode = mode;
     await this.loadCurrentMode();
   }
@@ -277,12 +289,18 @@ export class GnAiStagingModal extends LitElement {
   public async loadCurrentMode(): Promise<void> {
     if (!this.repositoryPath) return;
 
+    const gen = ++this.loadGeneration;
+    const targetRepo = this.repositoryPath;
+    const targetMode = this.mode;
     this.loading = true;
     this.error = null;
 
     try {
-      if (this.mode === 'hunk-split') {
-        const result = await suggestHunkSplits(this.repositoryPath);
+      if (targetMode === 'hunk-split') {
+        const result = await suggestHunkSplits(targetRepo);
+        if (gen !== this.loadGeneration || this.repositoryPath !== targetRepo || this.mode !== targetMode) {
+          return;
+        }
         if (result.success && result.data) {
           this.hunkGroups = result.data;
         } else {
@@ -290,7 +308,10 @@ export class GnAiStagingModal extends LitElement {
           this.error = result.error?.message ?? 'Failed to suggest hunk splits';
         }
       } else {
-        const result = await suggestFixupTargets(this.repositoryPath);
+        const result = await suggestFixupTargets(targetRepo);
+        if (gen !== this.loadGeneration || this.repositoryPath !== targetRepo || this.mode !== targetMode) {
+          return;
+        }
         if (result.success && result.data) {
           this.fixupTargets = result.data;
         } else {
@@ -299,9 +320,14 @@ export class GnAiStagingModal extends LitElement {
         }
       }
     } catch (err) {
+      if (gen !== this.loadGeneration || this.repositoryPath !== targetRepo || this.mode !== targetMode) {
+        return;
+      }
       this.error = err instanceof Error ? err.message : 'Unexpected error';
     } finally {
-      this.loading = false;
+      if (gen === this.loadGeneration) {
+        this.loading = false;
+      }
     }
   }
 

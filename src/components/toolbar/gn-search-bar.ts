@@ -21,6 +21,61 @@ export interface FilterPreset {
   filter: SearchFilter;
 }
 
+export interface ParsedSearchQuery {
+  query: string;
+  author: string;
+  dateFrom: string;
+  dateTo: string;
+  filePath: string;
+  branch: string;
+}
+
+const STRUCTURED_OPERATOR_REGEX =
+  /(?:^|\s)(author|path|file|branch|ref|after|from|since|before|to|until):(?:"([^"]+)"|'([^']+)'|(\S+))/gi;
+
+/**
+ * Parse inline structured search operators (e.g. `author:"Jane Doe"`, `path:src/`,
+ * `branch:main`, `after:2025-01-01`, `before:2025-12-31`) from the raw search input.
+ */
+export function parseStructuredSearchQuery(rawQuery: string): ParsedSearchQuery {
+  let author = '';
+  let dateFrom = '';
+  let dateTo = '';
+  let filePath = '';
+  let branch = '';
+  let matchedAny = false;
+
+  const remaining = rawQuery.replace(
+    STRUCTURED_OPERATOR_REGEX,
+    (_full, rawKey: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
+      matchedAny = true;
+      const key = rawKey.toLowerCase();
+      const val = (doubleQuoted ?? singleQuoted ?? unquoted) as string;
+      if (key === 'author') {
+        author = val;
+      } else if (key === 'path' || key === 'file') {
+        filePath = val;
+      } else if (key === 'branch' || key === 'ref') {
+        branch = val;
+      } else if (key === 'after' || key === 'from' || key === 'since') {
+        dateFrom = val;
+      } else {
+        dateTo = val;
+      }
+      return ' ';
+    },
+  );
+
+  return {
+    query: matchedAny ? remaining.replace(/\s+/g, ' ').trim() : rawQuery,
+    author,
+    dateFrom,
+    dateTo,
+    filePath,
+    branch,
+  };
+}
+
 @customElement('gn-search-bar')
 export class GnSearchBar extends LitElement {
   static styles = [
@@ -446,13 +501,14 @@ export class GnSearchBar extends LitElement {
   }
 
   private emitSearch(): void {
+    const parsed = parseStructuredSearchQuery(this.query);
     const filter: SearchFilter = {
-      query: this.query,
-      author: this.author,
-      dateFrom: this.dateFrom,
-      dateTo: this.dateTo,
-      filePath: this.filePath,
-      branch: this.branch,
+      query: parsed.query,
+      author: this.author || parsed.author,
+      dateFrom: this.dateFrom || parsed.dateFrom,
+      dateTo: this.dateTo || parsed.dateTo,
+      filePath: this.filePath || parsed.filePath,
+      branch: this.branch || parsed.branch,
       searchMode: this.searchMode,
     };
 
@@ -466,7 +522,19 @@ export class GnSearchBar extends LitElement {
   }
 
   private hasActiveFilters(): boolean {
-    return !!(this.author || this.dateFrom || this.dateTo || this.filePath || this.branch);
+    const parsed = parseStructuredSearchQuery(this.query);
+    return !!(
+      this.author ||
+      this.dateFrom ||
+      this.dateTo ||
+      this.filePath ||
+      this.branch ||
+      parsed.author ||
+      parsed.dateFrom ||
+      parsed.dateTo ||
+      parsed.filePath ||
+      parsed.branch
+    );
   }
 
   render() {

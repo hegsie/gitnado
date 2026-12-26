@@ -373,6 +373,7 @@ export class GnSshDialog extends LitElement {
 
   // Copy state
   @state() private copiedKey: string | null = null;
+  @state() private deletingKey: string | null = null;
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
@@ -495,15 +496,18 @@ export class GnSshDialog extends LitElement {
   }
 
   private async handleDeleteKey(key: SshKey): Promise<void> {
-    const confirmed = await showConfirm(
-      'Delete SSH Key',
-      `Are you sure you want to delete the SSH key "${key.name}"?\n\nThis will delete both the private and public key files.`,
-      'warning'
-    );
-
-    if (!confirmed) return;
+    if (this.deletingKey) return;
+    this.deletingKey = key.name;
 
     try {
+      const confirmed = await showConfirm(
+        'Delete SSH Key',
+        `Are you sure you want to delete the SSH key "${key.name}"?\n\nThis will delete both the private and public key files.`,
+        'warning'
+      );
+
+      if (!confirmed) return;
+
       const result = await gitService.deleteSshKey(key.name);
 
       if (result.success) {
@@ -514,6 +518,8 @@ export class GnSshDialog extends LitElement {
       }
     } catch (e) {
       this.error = e instanceof Error ? e.message : 'Failed to delete key';
+    } finally {
+      this.deletingKey = null;
     }
   }
 
@@ -566,6 +572,7 @@ export class GnSshDialog extends LitElement {
                   <button
                     class="btn-icon danger"
                     title="Delete key"
+                    ?disabled=${this.deletingKey !== null}
                     @click=${() => this.handleDeleteKey(key)}
                   >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -653,6 +660,8 @@ export class GnSshDialog extends LitElement {
           placeholder="you@example.com"
           .value=${this.generateEmail}
           @input=${(e: Event) => (this.generateEmail = (e.target as HTMLInputElement).value)}
+          @keydown=${(e: KeyboardEvent) =>
+            e.key === 'Enter' && !this.generating && this.generateEmail && this.handleGenerateKey()}
         />
         <div class="hint">Used as a comment to identify the key</div>
       </div>
@@ -664,6 +673,8 @@ export class GnSshDialog extends LitElement {
           placeholder="id_ed25519"
           .value=${this.generateFilename}
           @input=${(e: Event) => (this.generateFilename = (e.target as HTMLInputElement).value)}
+          @keydown=${(e: KeyboardEvent) =>
+            e.key === 'Enter' && !this.generating && this.generateEmail && this.handleGenerateKey()}
         />
         <div class="hint">Leave empty for default name based on key type</div>
       </div>
@@ -676,6 +687,8 @@ export class GnSshDialog extends LitElement {
           .value=${this.generatePassphrase}
           @input=${(e: Event) =>
             (this.generatePassphrase = (e.target as HTMLInputElement).value)}
+          @keydown=${(e: KeyboardEvent) =>
+            e.key === 'Enter' && !this.generating && this.generateEmail && this.handleGenerateKey()}
         />
         <div class="hint">A passphrase adds extra security but requires entry on each use</div>
       </div>

@@ -701,6 +701,7 @@ export class GnWorkspaceManagerDialog extends LitElement {
   @state() private deletingWorkspace = false;
   @state() private removingRepoPath: string | null = null;
   @state() private statusLoading = false;
+  private statusRequestId = 0;
 
   // Search
   @state() private searchQuery = '';
@@ -734,7 +735,7 @@ export class GnWorkspaceManagerDialog extends LitElement {
     return this.workspaces.find((w) => w.id === this.selectedWorkspaceId);
   }
 
-  private async loadWorkspaces(): Promise<void> {
+  private async loadWorkspaces(syncEditor = true): Promise<void> {
     const result = await workspaceService.getWorkspaces();
     if (result.success && result.data) {
       this.workspaces = result.data;
@@ -742,7 +743,7 @@ export class GnWorkspaceManagerDialog extends LitElement {
       // Select first workspace if none selected
       if (!this.selectedWorkspaceId && this.workspaces.length > 0) {
         this.selectWorkspace(this.workspaces[0].id);
-      } else if (this.selectedWorkspaceId) {
+      } else if (this.selectedWorkspaceId && syncEditor) {
         // Re-sync editor fields
         this.syncEditorFields();
       }
@@ -760,6 +761,8 @@ export class GnWorkspaceManagerDialog extends LitElement {
 
   private selectWorkspace(id: string): void {
     this.selectedWorkspaceId = id;
+    this.statusRequestId++;
+    this.statusLoading = false;
     this.repoStatuses = new Map();
     this.resetSearchState();
     this.syncEditorFields();
@@ -790,6 +793,8 @@ export class GnWorkspaceManagerDialog extends LitElement {
     if (result.success && result.data) {
       await this.loadWorkspaces();
       this.selectWorkspace(result.data.id);
+    } else if (!result.success) {
+      showToast(result.error?.message || 'Failed to create workspace', 'error');
     }
   }
 
@@ -797,17 +802,30 @@ export class GnWorkspaceManagerDialog extends LitElement {
     const ws = this.selectedWorkspace;
     if (!ws) return;
 
+    const wsId = ws.id;
+    const savedName = this.editName;
+    const savedDescription = this.editDescription;
+    const savedColor = this.editColor;
+
     const updated: Workspace = {
       ...ws,
-      name: this.editName,
-      description: this.editDescription,
-      color: this.editColor,
+      name: savedName,
+      description: savedDescription,
+      color: savedColor,
     };
 
     const result = await workspaceService.saveWorkspace(updated);
     if (result.success && result.data) {
       workspaceStore.getState().addOrUpdateWorkspace(result.data);
-      await this.loadWorkspaces();
+      await this.loadWorkspaces(false);
+      if (this.selectedWorkspaceId === wsId) {
+        const refreshed = this.selectedWorkspace;
+        if (refreshed) {
+          if (this.editName === savedName) this.editName = refreshed.name;
+          if (this.editDescription === savedDescription) this.editDescription = refreshed.description;
+          if (this.editColor === savedColor) this.editColor = refreshed.color || WORKSPACE_COLORS[0];
+        }
+      }
     } else {
       showToast(result.error?.message || 'Failed to save workspace', 'error');
     }
@@ -913,8 +931,13 @@ export class GnWorkspaceManagerDialog extends LitElement {
     const ws = this.selectedWorkspace;
     if (!ws || ws.repositories.length === 0) return;
 
+    const wsId = ws.id;
+    const requestId = ++this.statusRequestId;
     this.statusLoading = true;
-    const result = await workspaceService.validateWorkspaceRepositories(ws.id);
+    const result = await workspaceService.validateWorkspaceRepositories(wsId);
+    if (requestId !== this.statusRequestId || this.selectedWorkspaceId !== wsId) {
+      return;
+    }
     if (result.success && result.data) {
       const statusMap = new Map<string, WorkspaceRepoStatus>();
       for (const status of result.data) {
@@ -1145,12 +1168,11 @@ export class GnWorkspaceManagerDialog extends LitElement {
     }
     if (lastOpenedPath) {
       store.setActiveByPath(lastOpenedPath);
+      workspaceStore.getState().setActiveWorkspaceId(ws.id);
+      await workspaceService.updateWorkspaceLastOpened(ws.id);
+      this.close();
     }
 
-    workspaceStore.getState().setActiveWorkspaceId(ws.id);
-    await workspaceService.updateWorkspaceLastOpened(ws.id);
-
-    this.close();
     // A repo that failed to open (moved, deleted, invalid) must not hide
     // behind a green success toast
     if (failedCount === 0) {

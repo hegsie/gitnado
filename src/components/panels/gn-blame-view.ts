@@ -16,7 +16,15 @@ interface BlameGroup {
   authorEmail: string;
   summary: string;
   timestamp: number;
+  isBoundary: boolean;
+  isUncommitted: boolean;
+  origPath: string | null;
   lines: BlameLine[];
+}
+
+interface BlameHistoryEntry {
+  commitOid: string | null;
+  filePath: string;
 }
 
 interface BlameContextMenuState {
@@ -102,6 +110,51 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
       .commit-badge code {
         color: var(--color-primary);
         font-weight: var(--font-weight-medium);
+      }
+
+      .blame-nav-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 6px;
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        background: var(--color-bg-secondary);
+        color: var(--color-text-secondary);
+        font-size: 11px;
+        cursor: pointer;
+        transition: all var(--transition-fast);
+        flex-shrink: 0;
+      }
+
+      .blame-nav-btn:hover {
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
+      }
+
+      .group-info.uncommitted {
+        cursor: default;
+      }
+
+      .blame-prior-btn {
+        margin-left: auto;
+        padding: 0 4px;
+        height: 16px;
+        line-height: 14px;
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-xs, 3px);
+        background: var(--color-bg-tertiary);
+        color: var(--color-text-secondary);
+        font-family: var(--font-family-mono);
+        font-size: 10px;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .blame-prior-btn:hover {
+        background: var(--color-primary);
+        border-color: var(--color-primary);
+        color: var(--color-text-inverse);
       }
 
       .close-btn {
@@ -379,6 +432,9 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
   @state() private isLoading = false;
   @state() private error: string | null = null;
   @state() private contextMenu: BlameContextMenuState = { visible: false, x: 0, y: 0, group: null, line: null };
+  @state() private blameHistory: BlameHistoryEntry[] = [];
+  private steppingBlame = false;
+  private syncingResolvedPath = false;
 
   private handleDocumentClick = (): void => {
     if (this.contextMenu.visible) {
@@ -406,6 +462,17 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
       changedProps.has('repositoryPath') ||
       changedProps.has('commitOid')
     ) {
+      if (this.syncingResolvedPath) {
+        this.syncingResolvedPath = false;
+        return;
+      }
+      if (
+        (changedProps.has('filePath') || changedProps.has('repositoryPath')) &&
+        !this.steppingBlame
+      ) {
+        this.blameHistory = [];
+      }
+      this.steppingBlame = false;
       this.loadBlame();
     }
   }
@@ -438,6 +505,10 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
       if (seq !== this.loadSeq) return;
 
       if (result.success && result.data) {
+        if (result.data.path && result.data.path !== this.filePath) {
+          this.syncingResolvedPath = true;
+          this.filePath = result.data.path;
+        }
         this.lines = result.data.lines;
         this.processLinesIntoGroups();
       } else {
@@ -476,6 +547,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
 
       // Start a new group if commit changed
       if (!currentGroup || currentGroup.commitOid !== line.commitOid) {
+        const isUncommitted = /^0+$/.test(line.commitOid);
         currentGroup = {
           commitOid: line.commitOid,
           commitShortId: line.commitShortId,
@@ -483,6 +555,9 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
           authorEmail: line.authorEmail,
           summary: line.summary,
           timestamp: line.timestamp,
+          isBoundary: Boolean(line.isBoundary),
+          isUncommitted,
+          origPath: line.origPath ?? null,
           lines: [],
         };
         this.groups.push(currentGroup);
@@ -497,6 +572,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
   }
 
   private handleCommitClick(group: BlameGroup): void {
+    if (group.isUncommitted) return;
     this.dispatchEvent(
       new CustomEvent('commit-click', {
         detail: { oid: group.commitOid },
@@ -506,23 +582,72 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
     );
   }
 
+  private handleBlamePriorCommit(group: BlameGroup, e?: Event): void {
+    e?.stopPropagation();
+    if (group.isUncommitted || group.isBoundary) return;
+    this.contextMenu = { ...this.contextMenu, visible: false };
+    this.blameHistory = [
+      ...this.blameHistory,
+      { commitOid: this.commitOid, filePath: this.filePath },
+    ];
+    this.steppingBlame = true;
+    if (group.origPath && group.origPath !== this.filePath) {
+      this.filePath = group.origPath;
+    }
+    this.commitOid = `${group.commitOid}~1`;
+  }
+
+  private handleBlameBack(): void {
+    if (this.blameHistory.length === 0) return;
+    const nextHistory = [...this.blameHistory];
+    const prev = nextHistory.pop()!;
+    this.blameHistory = nextHistory;
+    this.steppingBlame = true;
+    this.filePath = prev.filePath;
+    this.commitOid = prev.commitOid;
+  }
+
+  private handleBlameResetToLatest(): void {
+    const rootFilePath = this.blameHistory[0]?.filePath ?? this.filePath;
+    this.blameHistory = [];
+    this.steppingBlame = true;
+    this.filePath = rootFilePath;
+    this.commitOid = null;
+  }
+
+  private formatCommitBadge(commitSpec: string): string {
+    const tildeIdx = commitSpec.indexOf('~');
+    if (tildeIdx > 0) {
+      return `${commitSpec.substring(0, Math.min(7, tildeIdx))}${commitSpec.substring(tildeIdx)}`;
+    }
+    return commitSpec.substring(0, 7);
+  }
+
   // Context menu handlers
   private handleContextMenu(e: MouseEvent, group: BlameGroup, line: BlameLine): void {
     e.preventDefault();
     e.stopPropagation();
-    this.contextMenu = { visible: true, x: e.clientX, y: e.clientY, group, line };
+    const x = Math.min(e.clientX, Math.max(0, window.innerWidth - 200));
+    const y = Math.min(e.clientY, Math.max(0, window.innerHeight - 160));
+    this.contextMenu = { visible: true, x, y, group, line };
   }
 
   private handleContextShowCommit(): void {
     const group = this.contextMenu.group;
-    if (!group) return;
+    if (!group || group.isUncommitted) return;
     this.contextMenu = { ...this.contextMenu, visible: false };
     this.handleCommitClick(group);
   }
 
+  private handleContextBlamePrior(): void {
+    const group = this.contextMenu.group;
+    if (!group || group.isUncommitted || group.isBoundary) return;
+    this.handleBlamePriorCommit(group);
+  }
+
   private async handleContextCopyHash(): Promise<void> {
     const group = this.contextMenu.group;
-    if (!group) return;
+    if (!group || group.isUncommitted) return;
     this.contextMenu = { ...this.contextMenu, visible: false };
     try {
       await navigator.clipboard.writeText(group.commitOid);
@@ -562,7 +687,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
               <polyline points="14 2 14 8 20 8"></polyline>
             </svg>
-            <span class="file-path">${this.filePath}</span>
+            <span class="file-path" title="${this.filePath}">${this.getFileName()}</span>
           </div>
           <button class="close-btn" @click=${this.handleClose} title="Close">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -586,8 +711,17 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
               <polyline points="14 2 14 8 20 8"></polyline>
             </svg>
-            <span class="file-path">${this.filePath}</span>
+            <span class="file-path" title="${this.filePath}">${this.getFileName()}</span>
           </div>
+          ${this.blameHistory.length > 0 ? html`
+            <button
+              class="blame-nav-btn blame-back-btn"
+              @click=${this.handleBlameBack}
+              title="Back to previous blame revision"
+            >
+              ← Back
+            </button>
+          ` : nothing}
           <button class="close-btn" @click=${this.handleClose} title="Close">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -619,11 +753,27 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
           </svg>
           <span class="file-path" title="${this.filePath}">${this.getFileName()}</span>
         </div>
+        ${this.blameHistory.length > 0 ? html`
+          <button
+            class="blame-nav-btn blame-back-btn"
+            @click=${this.handleBlameBack}
+            title="Back to previous blame revision"
+          >
+            ← Back
+          </button>
+        ` : nothing}
         ${this.commitOid ? html`
           <div class="commit-badge">
             <span>at</span>
-            <code>${this.commitOid.substring(0, 7)}</code>
+            <code>${this.formatCommitBadge(this.commitOid)}</code>
           </div>
+          <button
+            class="blame-nav-btn blame-reset-btn"
+            @click=${this.handleBlameResetToLatest}
+            title="Return to latest working copy blame"
+          >
+            Latest
+          </button>
         ` : nothing}
         <button class="close-btn" @click=${this.handleClose} title="Close blame view (Esc)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -652,13 +802,16 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
         <div class="blame-table">
           ${this.groups.map((group) => {
             const authorColor = this.authorColors.get(group.authorName) || '#888';
+            const groupTooltip = group.isUncommitted
+              ? 'Uncommitted working tree changes'
+              : `${group.summary}\n\n${group.authorName}\n${new Date(group.timestamp * 1000).toLocaleString()}`;
 
             return html`
               <div class="blame-group">
                 <div
-                  class="group-info"
+                  class="group-info ${group.isUncommitted ? 'uncommitted' : ''}"
                   @click=${() => this.handleCommitClick(group)}
-                  title="${group.summary}&#10;&#10;${group.authorName}&#10;${new Date(group.timestamp * 1000).toLocaleString()}"
+                  title="${groupTooltip}"
                 >
                   <div
                     class="author-indicator"
@@ -666,8 +819,17 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
                   ></div>
                   <div class="commit-details">
                     <div class="commit-top-row">
-                      <span class="commit-hash">${group.commitShortId}</span>
+                      <span class="commit-hash">${group.isUncommitted ? 'Working Tree' : group.commitShortId}</span>
                       <span class="commit-message">${group.summary}</span>
+                      ${!group.isUncommitted && !group.isBoundary ? html`
+                        <button
+                          class="blame-prior-btn"
+                          title="Blame prior commit (${group.commitShortId}~1)"
+                          @click=${(e: Event) => this.handleBlamePriorCommit(group, e)}
+                        >
+                          ^
+                        </button>
+                      ` : nothing}
                     </div>
                     <div class="commit-bottom-row">
                       <span class="author-name" style="color: ${authorColor}">${group.authorName}</span>
@@ -677,7 +839,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
                            hugely negative, so "seconds < 60" always won and
                            every blame group read "just now" — contradicting the
                            tooltip above, which formats the same value correctly. -->
-                      <span class="commit-date">${formatRelativeTime(group.timestamp)}</span>
+                      <span class="commit-date">${group.isUncommitted || group.timestamp === 0 ? 'Uncommitted' : formatRelativeTime(group.timestamp)}</span>
                     </div>
                   </div>
                 </div>
@@ -706,26 +868,38 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
   private renderContextMenu() {
     if (!this.contextMenu.visible) return nothing;
 
-    const { x, y } = this.contextMenu;
+    const { x, y, group } = this.contextMenu;
+    const isUncommitted = group?.isUncommitted ?? false;
+    const canBlamePrior = Boolean(group && !group.isUncommitted && !group.isBoundary);
 
     return html`
       <div class="context-menu" style="left: ${x}px; top: ${y}px">
-        <button class="context-menu-item" @click=${this.handleContextShowCommit}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="3"></circle>
-            <line x1="12" y1="3" x2="12" y2="9"></line>
-            <line x1="12" y1="15" x2="12" y2="21"></line>
-          </svg>
-          Show commit details
-        </button>
-        <button class="context-menu-item" @click=${this.handleContextCopyHash}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-          </svg>
-          Copy commit hash
-        </button>
-        <div class="context-menu-divider"></div>
+        ${!isUncommitted ? html`
+          <button class="context-menu-item" @click=${this.handleContextShowCommit}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"></circle>
+              <line x1="12" y1="3" x2="12" y2="9"></line>
+              <line x1="12" y1="15" x2="12" y2="21"></line>
+            </svg>
+            Show commit details
+          </button>
+          ${canBlamePrior ? html`
+            <button class="context-menu-item blame-prior-menu-item" @click=${this.handleContextBlamePrior}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+              Blame prior commit
+            </button>
+          ` : nothing}
+          <button class="context-menu-item" @click=${this.handleContextCopyHash}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+            Copy commit hash
+          </button>
+          <div class="context-menu-divider"></div>
+        ` : nothing}
         <button class="context-menu-item" @click=${this.handleContextCopyLine}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
