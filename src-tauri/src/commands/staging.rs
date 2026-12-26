@@ -900,24 +900,76 @@ fn trim_trailing_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-/// Verify that every hunk in a unified patch matches the working-tree file at
-/// its exact `+new_start` line offset, preventing `git apply --reverse` from
-/// silently offset-matching identical lines elsewhere in the file.
-fn verify_patch_matches_worktree_exact(repo_path: &str, patch: &str) -> Result<()> {
+fn line_matches_expected(actual: &[u8], expected: &str) -> bool {
+    let actual_norm = trim_trailing_cr(actual);
+    let exp_norm = trim_trailing_cr(expected.as_bytes());
+    actual_norm == exp_norm
+        || String::from_utf8_lossy(actual_norm).as_ref() == expected.trim_end_matches('\r')
+}
+
+struct ParsedWorktreeHunk<'a> {
+    old_start: usize,
+    old_count: usize,
+    new_start: usize,
+    new_count: usize,
+    expected_old: Vec<&'a str>,
+    expected_new: Vec<&'a str>,
+    old_no_trailing_newline: bool,
+    new_no_trailing_newline: bool,
+}
+
+struct ParsedFilePatch<'a> {
+    old_rel: Option<String>,
+    new_rel: Option<String>,
+    hunks: Vec<ParsedWorktreeHunk<'a>>,
+}
+
+fn parse_unified_patch(patch: &str) -> Result<Vec<ParsedFilePatch<'_>>> {
     let mut lines = patch.lines().peekable();
-    let mut old_rel: Option<String> = None;
-    let mut new_rel: Option<String> = None;
-    let mut saw_hunk = false;
+    let mut files: Vec<ParsedFilePatch<'_>> = Vec::new();
+    let mut cur_old_rel: Option<String> = None;
+    let mut cur_new_rel: Option<String> = None;
+    let mut cur_hunks: Vec<ParsedWorktreeHunk<'_>> = Vec::new();
+
+    fn flush<'a>(
+        files: &mut Vec<ParsedFilePatch<'a>>,
+        old_rel: &mut Option<String>,
+        new_rel: &mut Option<String>,
+        hunks: &mut Vec<ParsedWorktreeHunk<'a>>,
+    ) {
+        if !hunks.is_empty() {
+            files.push(ParsedFilePatch {
+                old_rel: old_rel.take(),
+                new_rel: new_rel.take(),
+                hunks: std::mem::take(hunks),
+            });
+        } else {
+            *old_rel = None;
+            *new_rel = None;
+        }
+    }
 
     while let Some(line) = lines.next() {
         if line.starts_with("diff --git ") {
-            old_rel = None;
-            new_rel = None;
+            flush(
+                &mut files,
+                &mut cur_old_rel,
+                &mut cur_new_rel,
+                &mut cur_hunks,
+            );
             continue;
         }
         if let Some(rest) = line.strip_prefix("--- ") {
+            if !cur_hunks.is_empty() {
+                flush(
+                    &mut files,
+                    &mut cur_old_rel,
+                    &mut cur_new_rel,
+                    &mut cur_hunks,
+                );
+            }
             let trimmed = rest.trim();
-            old_rel = if trimmed == "/dev/null" {
+            cur_old_rel = if trimmed == "/dev/null" {
                 None
             } else {
                 Some(trimmed.strip_prefix("a/").unwrap_or(trimmed).to_string())
@@ -926,7 +978,7 @@ fn verify_patch_matches_worktree_exact(repo_path: &str, patch: &str) -> Result<(
         }
         if let Some(rest) = line.strip_prefix("+++ ") {
             let trimmed = rest.trim();
-            new_rel = if trimmed == "/dev/null" {
+            cur_new_rel = if trimmed == "/dev/null" {
                 None
             } else {
                 Some(trimmed.strip_prefix("b/").unwrap_or(trimmed).to_string())
@@ -935,8 +987,6 @@ fn verify_patch_matches_worktree_exact(repo_path: &str, patch: &str) -> Result<(
         }
 
         if let Some(header_rest) = line.strip_prefix("@@ ") {
-            saw_hunk = true;
-
             let mut tokens = header_rest.split_whitespace();
             let old_token = tokens.next().ok_or_else(|| {
                 crate::error::GitnadoError::OperationFailed(
@@ -957,6 +1007,9 @@ fn verify_patch_matches_worktree_exact(repo_path: &str, patch: &str) -> Result<(
             let mut expected_new: Vec<&str> = Vec::with_capacity(new_count);
             let mut old_seen = 0usize;
             let mut new_seen = 0usize;
+            let mut last_kind: Option<char> = None;
+            let mut old_no_trailing_newline = false;
+            let mut new_no_trailing_newline = false;
 
             while old_seen < old_count || new_seen < new_count {
                 let hunk_line = lines.next().ok_or_else(|| {
@@ -965,6 +1018,15 @@ fn verify_patch_matches_worktree_exact(repo_path: &str, patch: &str) -> Result<(
                     )
                 })?;
                 if hunk_line.starts_with("\\ ") {
+                    match last_kind {
+                        Some('-') => old_no_trailing_newline = true,
+                        Some('+') => new_no_trailing_newline = true,
+                        Some(' ') => {
+                            old_no_trailing_newline = true;
+                            new_no_trailing_newline = true;
+                        }
+                        _ => {}
+                    }
                     continue;
                 }
                 if let Some(body) = hunk_line.strip_prefix(' ') {
@@ -972,12 +1034,15 @@ fn verify_patch_matches_worktree_exact(repo_path: &str, patch: &str) -> Result<(
                     new_seen += 1;
                     expected_old.push(body);
                     expected_new.push(body);
+                    last_kind = Some(' ');
                 } else if let Some(body) = hunk_line.strip_prefix('-') {
                     old_seen += 1;
                     expected_old.push(body);
+                    last_kind = Some('-');
                 } else if let Some(body) = hunk_line.strip_prefix('+') {
                     new_seen += 1;
                     expected_new.push(body);
+                    last_kind = Some('+');
                 } else {
                     return Err(crate::error::GitnadoError::OperationFailed(
                         "Malformed patch: unexpected line inside hunk body".to_string(),
@@ -986,6 +1051,15 @@ fn verify_patch_matches_worktree_exact(repo_path: &str, patch: &str) -> Result<(
             }
             while lines.peek().is_some_and(|l| l.starts_with("\\ ")) {
                 lines.next();
+                match last_kind {
+                    Some('-') => old_no_trailing_newline = true,
+                    Some('+') => new_no_trailing_newline = true,
+                    Some(' ') => {
+                        old_no_trailing_newline = true;
+                        new_no_trailing_newline = true;
+                    }
+                    _ => {}
+                }
             }
 
             if old_seen != old_count || new_seen != new_count || expected_new.len() != new_count {
@@ -994,186 +1068,252 @@ fn verify_patch_matches_worktree_exact(repo_path: &str, patch: &str) -> Result<(
                 ));
             }
 
-            // Case 1: Deleted file (`+++ /dev/null`) — restore only if absent on disk.
-            if new_rel.is_none() {
-                let rel = old_rel.as_deref().ok_or_else(|| {
-                    crate::error::GitnadoError::OperationFailed(
-                        "Malformed patch: hunk header appeared before file path headers"
-                            .to_string(),
-                    )
-                })?;
-                if new_count != 0 {
-                    return Err(crate::error::GitnadoError::OperationFailed(
-                        "Malformed patch: /dev/null target cannot have new lines".to_string(),
-                    ));
-                }
-                let full_path = validate_path_within_repo(Path::new(repo_path), rel)?;
-                if full_path.exists() {
-                    return Err(crate::error::GitnadoError::OperationFailed(
-                        "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                    ));
-                }
-                continue;
-            }
-
-            let rel = new_rel.as_deref().unwrap();
-            let full_path = validate_path_within_repo(Path::new(repo_path), rel)?;
-            let bytes = std::fs::read(&full_path).map_err(|e| {
-                crate::error::GitnadoError::OperationFailed(format!(
-                    "Failed to read '{}' for hunk verification: {}",
-                    rel, e
-                ))
-            })?;
-            let file_lines = split_bytes_into_lines(&bytes);
-            let file_line_count = file_lines.len();
-
-            // Case 2: Zero-context pure deletion (`new_count == 0`) — verify deleted
-            // lines and surrounding anchor lines against the index blob so
-            // `git apply --reverse --unidiff-zero` cannot mis-insert deletions.
-            if new_count == 0 {
-                if new_start > file_line_count {
-                    return Err(crate::error::GitnadoError::OperationFailed(
-                        "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                    ));
-                }
-                let repo = git2::Repository::open(repo_path)?;
-                let index = repo.index()?;
-                let index_rel = old_rel.as_deref().unwrap_or(rel);
-                let entry = index.get_path(Path::new(index_rel), 0).ok_or_else(|| {
-                    crate::error::GitnadoError::OperationFailed(
-                        "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                    )
-                })?;
-                let blob = repo.find_blob(entry.id)?;
-                let index_lines = split_bytes_into_lines(blob.content());
-
-                if old_count > 0 {
-                    if old_start == 0 || (old_start - 1) + old_count > index_lines.len() {
-                        return Err(crate::error::GitnadoError::OperationFailed(
-                            "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                        ));
-                    }
-                    for (i, exp) in expected_old.iter().enumerate() {
-                        let actual = trim_trailing_cr(index_lines[old_start - 1 + i]);
-                        let exp_norm = trim_trailing_cr(exp.as_bytes());
-                        if actual != exp_norm {
-                            return Err(crate::error::GitnadoError::OperationFailed(
-                                "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                            ));
-                        }
-                    }
-                }
-
-                if new_start == 0 {
-                    if file_lines.is_empty() {
-                        if old_start != 1 || old_count != index_lines.len() {
-                            return Err(crate::error::GitnadoError::OperationFailed(
-                                "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                            ));
-                        }
-                    } else {
-                        // Top-of-file zero-context deletion: line 0 of worktree must match
-                        // the index line immediately following the deleted block.
-                        if old_start != 1 || old_count >= index_lines.len() {
-                            return Err(crate::error::GitnadoError::OperationFailed(
-                                "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                            ));
-                        }
-                        if trim_trailing_cr(file_lines[0])
-                            != trim_trailing_cr(index_lines[old_count])
-                        {
-                            return Err(crate::error::GitnadoError::OperationFailed(
-                                "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                            ));
-                        }
-                    }
-                } else {
-                    // Verify line immediately before the deletion matches the index.
-                    if old_start < 2 || old_start - 2 >= index_lines.len() {
-                        return Err(crate::error::GitnadoError::OperationFailed(
-                            "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                        ));
-                    }
-                    if trim_trailing_cr(file_lines[new_start - 1])
-                        != trim_trailing_cr(index_lines[old_start - 2])
-                    {
-                        return Err(crate::error::GitnadoError::OperationFailed(
-                            "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                        ));
-                    }
-                    // If worktree has a line after the deletion, verify it matches the index.
-                    if new_start < file_line_count {
-                        let after_idx = old_start - 1 + old_count;
-                        if after_idx >= index_lines.len()
-                            || trim_trailing_cr(file_lines[new_start])
-                                != trim_trailing_cr(index_lines[after_idx])
-                        {
-                            return Err(crate::error::GitnadoError::OperationFailed(
-                                "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                            ));
-                        }
-                    }
-                }
-                continue;
-            }
-
-            if new_start == 0 {
-                return Err(crate::error::GitnadoError::OperationFailed(
-                    "Malformed hunk header: invalid +new_start".to_string(),
-                ));
-            }
-
-            let start_idx = new_start - 1;
-            let end_idx = start_idx + expected_new.len();
-            if end_idx > file_line_count {
-                return Err(crate::error::GitnadoError::OperationFailed(
-                    "Hunk no longer matches working tree at expected line — refresh diff and retry"
-                        .to_string(),
-                ));
-            }
-            for (i, exp) in expected_new.iter().enumerate() {
-                let actual = trim_trailing_cr(file_lines[start_idx + i]);
-                let exp_norm = trim_trailing_cr(exp.as_bytes());
-                if actual != exp_norm {
-                    return Err(crate::error::GitnadoError::OperationFailed(
-                        "Hunk no longer matches working tree at expected line — refresh diff and retry".to_string(),
-                    ));
-                }
-            }
+            cur_hunks.push(ParsedWorktreeHunk {
+                old_start,
+                old_count,
+                new_start,
+                new_count,
+                expected_old,
+                expected_new,
+                old_no_trailing_newline,
+                new_no_trailing_newline,
+            });
         }
     }
 
-    if !saw_hunk {
+    flush(
+        &mut files,
+        &mut cur_old_rel,
+        &mut cur_new_rel,
+        &mut cur_hunks,
+    );
+
+    if files.is_empty() {
         return Err(crate::error::GitnadoError::OperationFailed(
             "Malformed patch: no hunk headers found".to_string(),
         ));
     }
 
-    Ok(())
+    Ok(files)
 }
 
-/// Revert a working-tree hunk: reverse-apply it to the file on disk, leaving
-/// the index (and so anything already staged) alone.
+/// Revert a working-tree hunk directly at its verified exact line offsets,
+/// verifying BOTH the working-tree (`+new`) and index (`-old`) sides and
+/// restoring raw bytes from the index blob so:
+/// 1. Preceding unstaged shifts can never cause `git apply --reverse` to
+///    offset-match identical lines at `old_start` instead of `new_start`.
+/// 2. Non-UTF-8 files are restored byte-for-byte without lossy U+FFFD corruption.
+/// 3. Stale patches whose index side has since changed are rejected.
 fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
-    verify_patch_matches_worktree_exact(repo_path, patch)?;
+    let mismatch_err = || {
+        crate::error::GitnadoError::OperationFailed(
+            "Hunk no longer matches working tree at expected line — refresh diff and retry"
+                .to_string(),
+        )
+    };
 
-    let mut tmp = tempfile::Builder::new()
-        .prefix("gitnado_hunk_")
-        .suffix(".patch")
-        .tempfile()?;
-    tmp.write_all(patch.as_bytes())?;
-    tmp.flush()?;
-    let output = create_command("git")
-        .args(["apply", "--reverse", "--unidiff-zero"])
-        .arg(tmp.path())
-        .current_dir(repo_path)
-        .output()?;
-    if !output.status.success() {
-        return Err(crate::error::GitnadoError::OperationFailed(format!(
-            "Failed to revert hunk: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
+    let file_patches = parse_unified_patch(patch)?;
+    let repo = git2::Repository::open(repo_path)?;
+    let index = repo.index()?;
+
+    for fp in file_patches {
+        // Case 1: Deleted file (`+++ /dev/null`) — verify path is absent AND still
+        // present in the index with matching content, then restore exact raw blob bytes.
+        if fp.new_rel.is_none() {
+            let rel = fp.old_rel.as_deref().ok_or_else(|| {
+                crate::error::GitnadoError::OperationFailed(
+                    "Malformed patch: hunk header appeared before file path headers".to_string(),
+                )
+            })?;
+            let full_path = validate_path_within_repo(Path::new(repo_path), rel)?;
+            if full_path.exists() {
+                return Err(mismatch_err());
+            }
+            let entry = index.get_path(Path::new(rel), 0).ok_or_else(mismatch_err)?;
+            let blob = repo.find_blob(entry.id)?;
+            let index_lines = split_bytes_into_lines(blob.content());
+
+            for hunk in &fp.hunks {
+                if hunk.new_count != 0 {
+                    return Err(crate::error::GitnadoError::OperationFailed(
+                        "Malformed patch: /dev/null target cannot have new lines".to_string(),
+                    ));
+                }
+                if hunk.old_count > 0 {
+                    if hunk.old_start == 0
+                        || (hunk.old_start - 1) + hunk.old_count > index_lines.len()
+                    {
+                        return Err(mismatch_err());
+                    }
+                    for (i, exp) in hunk.expected_old.iter().enumerate() {
+                        if !line_matches_expected(index_lines[hunk.old_start - 1 + i], exp) {
+                            return Err(mismatch_err());
+                        }
+                    }
+                }
+            }
+
+            if let Some(parent) = full_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&full_path, blob.content())?;
+            continue;
+        }
+
+        // Case 2: Existing working-tree file (`+++ b/<path>`)
+        let rel = fp.new_rel.as_deref().unwrap();
+        let index_rel = fp.old_rel.as_deref().unwrap_or(rel);
+        let full_path = validate_path_within_repo(Path::new(repo_path), rel)?;
+        let bytes = std::fs::read(&full_path).map_err(|e| {
+            crate::error::GitnadoError::OperationFailed(format!(
+                "Failed to read '{}' for hunk verification: {}",
+                rel, e
+            ))
+        })?;
+        let orig_trailing_newline = bytes.ends_with(b"\n");
+        let mut file_lines: Vec<Vec<u8>> = split_bytes_into_lines(&bytes)
+            .into_iter()
+            .map(|l| l.to_vec())
+            .collect();
+        let orig_line_count = file_lines.len();
+
+        let entry = index
+            .get_path(Path::new(index_rel), 0)
+            .ok_or_else(mismatch_err)?;
+        let blob = repo.find_blob(entry.id)?;
+        let index_lines = split_bytes_into_lines(blob.content());
+
+        // Validate every hunk against BOTH the index (`-old`) and working tree (`+new`).
+        for hunk in &fp.hunks {
+            if hunk.old_count > 0 {
+                if hunk.old_start == 0 || (hunk.old_start - 1) + hunk.old_count > index_lines.len()
+                {
+                    return Err(mismatch_err());
+                }
+                for (i, exp) in hunk.expected_old.iter().enumerate() {
+                    if !line_matches_expected(index_lines[hunk.old_start - 1 + i], exp) {
+                        return Err(mismatch_err());
+                    }
+                }
+            } else if hunk.old_start > index_lines.len() {
+                return Err(mismatch_err());
+            }
+
+            if hunk.new_count == 0 {
+                if hunk.new_start > orig_line_count {
+                    return Err(mismatch_err());
+                }
+                if hunk.new_start == 0 {
+                    if file_lines.is_empty() {
+                        if hunk.old_start != 1 || hunk.old_count != index_lines.len() {
+                            return Err(mismatch_err());
+                        }
+                    } else {
+                        if hunk.old_start != 1 || hunk.old_count >= index_lines.len() {
+                            return Err(mismatch_err());
+                        }
+                        if trim_trailing_cr(&file_lines[0])
+                            != trim_trailing_cr(index_lines[hunk.old_count])
+                        {
+                            return Err(mismatch_err());
+                        }
+                    }
+                } else {
+                    if hunk.old_start < 2 || hunk.old_start - 2 >= index_lines.len() {
+                        return Err(mismatch_err());
+                    }
+                    if trim_trailing_cr(&file_lines[hunk.new_start - 1])
+                        != trim_trailing_cr(index_lines[hunk.old_start - 2])
+                    {
+                        return Err(mismatch_err());
+                    }
+                    if hunk.new_start < orig_line_count {
+                        let after_idx = hunk.old_start - 1 + hunk.old_count;
+                        if after_idx >= index_lines.len()
+                            || trim_trailing_cr(&file_lines[hunk.new_start])
+                                != trim_trailing_cr(index_lines[after_idx])
+                        {
+                            return Err(mismatch_err());
+                        }
+                    }
+                }
+            } else {
+                if hunk.new_start == 0 {
+                    return Err(crate::error::GitnadoError::OperationFailed(
+                        "Malformed hunk header: invalid +new_start".to_string(),
+                    ));
+                }
+                let start_idx = hunk.new_start - 1;
+                let end_idx = start_idx + hunk.expected_new.len();
+                if end_idx > orig_line_count {
+                    return Err(mismatch_err());
+                }
+                for (i, exp) in hunk.expected_new.iter().enumerate() {
+                    if !line_matches_expected(&file_lines[start_idx + i], exp) {
+                        return Err(mismatch_err());
+                    }
+                }
+            }
+        }
+
+        // Apply verified hunks directly in descending working-tree offset order
+        // so earlier indices stay valid and no offset-matching can ever occur.
+        let mut sorted_hunks: Vec<&ParsedWorktreeHunk<'_>> = fp.hunks.iter().collect();
+        sorted_hunks.sort_by_key(|b| std::cmp::Reverse(b.new_start));
+
+        let mut last_start = usize::MAX;
+        let mut trailing_newline = orig_trailing_newline;
+
+        for hunk in sorted_hunks {
+            let (splice_start, splice_end) = if hunk.new_count == 0 {
+                (hunk.new_start, hunk.new_start)
+            } else {
+                let s = hunk.new_start - 1;
+                (s, s + hunk.new_count)
+            };
+            if splice_end > last_start {
+                return Err(crate::error::GitnadoError::OperationFailed(
+                    "Malformed patch: overlapping hunk ranges".to_string(),
+                ));
+            }
+            last_start = splice_start;
+
+            let restored: Vec<Vec<u8>> = if hunk.old_count == 0 {
+                Vec::new()
+            } else {
+                index_lines[(hunk.old_start - 1)..(hunk.old_start - 1 + hunk.old_count)]
+                    .iter()
+                    .map(|l| l.to_vec())
+                    .collect()
+            };
+
+            let touches_eof = splice_end == orig_line_count;
+            file_lines.splice(splice_start..splice_end, restored);
+
+            if touches_eof {
+                if hunk.old_no_trailing_newline {
+                    trailing_newline = false;
+                } else if hunk.new_no_trailing_newline {
+                    trailing_newline = true;
+                } else if !blob.content().is_empty() {
+                    trailing_newline = blob.content().ends_with(b"\n");
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(bytes.len());
+        for (i, line) in file_lines.iter().enumerate() {
+            if i > 0 {
+                out.push(b'\n');
+            }
+            out.extend_from_slice(line);
+        }
+        if !file_lines.is_empty() && trailing_newline {
+            out.push(b'\n');
+        }
+        std::fs::write(&full_path, out)?;
     }
+
     Ok(())
 }
 
@@ -2789,6 +2929,93 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.path.join("del.txt")).unwrap(),
             "a\nb\nc\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_with_preceding_shift_modifies_new_start_not_old_start() {
+        let repo = TestRepo::with_initial_commit();
+        // Index: line 2 is `orig`, and earlier lines are shifted by 6 inserted lines in worktree
+        repo.create_commit("seed", &[("shift.txt", "top\norig\nmid\n")]);
+        // Worktree has an identical `changed` line at line 2 AND the actual hunk at line 8
+        std::fs::write(
+            repo.path.join("shift.txt"),
+            "p1\nchanged\np3\np4\np5\np6\ntop\nchanged\nmid\n",
+        )
+        .unwrap();
+
+        let patch = "--- a/shift.txt\n+++ b/shift.txt\n@@ -2,1 +8,1 @@\n-orig\n+changed\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("shift.txt")).unwrap(),
+            "p1\nchanged\np3\np4\np5\np6\ntop\norig\nmid\n",
+            "must revert line 8 (new_start), leaving identical line 2 (old_start) untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_zero_context_deletion_with_preceding_shift() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("zshift.txt", "a\nb\nc\n")]);
+        // Preceding insertion shifts `b` to line 3; `c` was deleted after line 3
+        std::fs::write(repo.path.join("zshift.txt"), "NEW\na\nb\n").unwrap();
+
+        let patch = "--- a/zshift.txt\n+++ b/zshift.txt\n@@ -3,1 +3,0 @@\n-c\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("zshift.txt")).unwrap(),
+            "NEW\na\nb\nc\n",
+            "must insert `c` after new_start (line 3), not before `b`"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_preserves_non_utf8_bytes_inside_restored_hunk() {
+        let repo = TestRepo::with_initial_commit();
+        let original = b"header\ncaf\xe9\nfooter\n";
+        std::fs::write(repo.path.join("latin1_in_hunk.txt"), original).unwrap();
+        repo.stage_file("latin1_in_hunk.txt");
+        repo.create_commit("add latin1 in hunk", &[]);
+
+        // Replace the non-UTF-8 line in worktree; simulate lossy UTF-8 patch from diff producer
+        std::fs::write(
+            repo.path.join("latin1_in_hunk.txt"),
+            b"header\ncafe_ascii\nfooter\n",
+        )
+        .unwrap();
+        let lossy_patch = "--- a/latin1_in_hunk.txt\n+++ b/latin1_in_hunk.txt\n@@ -1,3 +1,3 @@\n header\n-caf\u{FFFD}\n+cafe_ascii\n footer\n";
+        discard_hunk(repo.path_str(), lossy_patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("latin1_in_hunk.txt")).unwrap(),
+            original,
+            "must restore exact raw index bytes without writing U+FFFD"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_when_index_already_staged_change() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("staged.txt", "line1\nold\nline3\n")]);
+        std::fs::write(repo.path.join("staged.txt"), "line1\nnew\nline3\n").unwrap();
+
+        let patch =
+            "--- a/staged.txt\n+++ b/staged.txt\n@@ -1,3 +1,3 @@\n line1\n-old\n+new\n line3\n";
+        // Simulate staging the change while a confirmation dialog was open
+        repo.stage_file("staged.txt");
+
+        let err = discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("expected line"));
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("staged.txt")).unwrap(),
+            "line1\nnew\nline3\n"
         );
     }
 }

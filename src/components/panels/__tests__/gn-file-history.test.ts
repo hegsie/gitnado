@@ -320,6 +320,73 @@ describe('gn-file-history', () => {
         .true;
     });
 
+    it('stops Escape propagation when dismissing context menu or clearing filter', async () => {
+      const el = await renderHistory();
+      let leaked = false;
+      const parent = el.parentElement!;
+      const onParentKey = () => {
+        leaked = true;
+      };
+      parent.addEventListener('keydown', onParentKey);
+      try {
+        await openMenu(el, 0);
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await el.updateComplete;
+        expect(leaked).to.be.false;
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (el as any).filterQuery = 'rename';
+        await el.updateComplete;
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await el.updateComplete;
+        expect(leaked).to.be.false;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        expect((el as any).filterQuery).to.equal('');
+      } finally {
+        parent.removeEventListener('keydown', onParentKey);
+      }
+    });
+
+    it('preserves loaded entries and offers retry when Load more fails', async () => {
+      const fullPage = Array.from({ length: 100 }, (_, i) => ({
+        ...postRename,
+        commit: { ...postRename.commit, oid: String(i).padStart(40, 'a'), shortId: `aaa${i}` },
+      }));
+      let failNext = false;
+      mockInvoke = async (command: string) => {
+        if (command === 'get_file_history') {
+          if (failNext) throw new Error('temporary failure');
+          return fullPage;
+        }
+        return null;
+      };
+      const el = await fixture<GnFileHistory>(
+        html`<gn-file-history
+          .repositoryPath=${REPO_PATH}
+          .filePath=${CURRENT_PATH}
+        ></gn-file-history>`
+      );
+      await waitUntil(
+        () => el.shadowRoot!.querySelectorAll('.commit-item').length === 100,
+        '100 file history entries never rendered'
+      );
+
+      failNext = true;
+      const btn = el.shadowRoot!.querySelector('.load-more-btn') as HTMLButtonElement;
+      expect(btn).to.not.be.null;
+      btn.click();
+      await waitUntil(
+        () => el.shadowRoot!.querySelector('.load-more-row .error') !== null,
+        'inline load-more error never rendered'
+      );
+
+      // Previously loaded entries remain visible and limit was NOT bumped
+      expect(el.shadowRoot!.querySelectorAll('.commit-item').length).to.equal(100);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).limit).to.equal(100);
+      expect(el.shadowRoot!.querySelector('.load-more-btn')!.textContent).to.contain('Retry');
+    });
+
     it('restores a pre-rename commit under the path the file had then', async () => {
       // The panel loads with follow=true, so rows from before a rename hold the
       // file under its OLD name — the current name is not in those trees at

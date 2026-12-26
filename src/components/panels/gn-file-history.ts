@@ -342,6 +342,7 @@ export class GnFileHistory extends LitElement {
   @state() private entries: FileHistoryEntry[] = [];
   @state() private loading = false;
   @state() private loadingMore = false;
+  @state() private loadMoreError: string | null = null;
   @state() private limit = 100;
   @state() private filterQuery = '';
   @state() private error: string | null = null;
@@ -377,11 +378,13 @@ export class GnFileHistory extends LitElement {
     if (e.key === 'Escape') {
       if (this.contextMenu.visible) {
         e.preventDefault();
+        e.stopPropagation();
         this.contextMenu = { ...this.contextMenu, visible: false };
         return;
       }
       if (this.filterQuery) {
         e.preventDefault();
+        e.stopPropagation();
         this.filterQuery = '';
         return;
       }
@@ -472,15 +475,17 @@ export class GnFileHistory extends LitElement {
     }
   }
 
-  private async loadHistory(append = false): Promise<void> {
+  private async loadHistory(append = false, requestedLimit = this.limit): Promise<void> {
     const seq = ++this.loadSeq;
     const repoPath = this.repositoryPath;
     const filePath = this.filePath;
     if (append) {
       this.loadingMore = true;
+      this.loadMoreError = null;
     } else {
       this.loading = true;
       this.error = null;
+      this.loadMoreError = null;
       this.entries = [];
       this.selectedCommit = null;
       this.contextMenu = { ...this.contextMenu, visible: false };
@@ -490,19 +495,30 @@ export class GnFileHistory extends LitElement {
       const result = await gitService.getFileHistory(
         repoPath,
         filePath,
-        this.limit,
+        requestedLimit,
         true
       );
       if (seq !== this.loadSeq) return;
 
       if (result.success && result.data) {
+        this.limit = requestedLimit;
         this.entries = result.data;
       } else if (!result.success) {
-        this.error = result.error?.message ?? 'Failed to load file history';
+        const message = result.error?.message ?? 'Failed to load file history';
+        if (append) {
+          this.loadMoreError = message;
+        } else {
+          this.error = message;
+        }
       }
     } catch (err) {
       if (seq !== this.loadSeq) return;
-      this.error = err instanceof Error ? err.message : 'Failed to load file history';
+      const message = err instanceof Error ? err.message : 'Failed to load file history';
+      if (append) {
+        this.loadMoreError = message;
+      } else {
+        this.error = message;
+      }
       console.error('Failed to load file history:', err);
     } finally {
       if (seq === this.loadSeq) {
@@ -514,8 +530,7 @@ export class GnFileHistory extends LitElement {
 
   private async handleLoadMore(): Promise<void> {
     if (this.loading || this.loadingMore) return;
-    this.limit += 100;
-    await this.loadHistory(true);
+    await this.loadHistory(true, this.limit + 100);
   }
 
   private handleClose(): void {
@@ -754,15 +769,22 @@ export class GnFileHistory extends LitElement {
                       </div>
                     </div>
                   `)}
-                  ${hasMore
+                  ${hasMore || this.loadMoreError
                     ? html`
                         <div class="load-more-row">
+                          ${this.loadMoreError
+                            ? html`<div class="error">${this.loadMoreError}</div>`
+                            : nothing}
                           <button
                             class="load-more-btn"
                             ?disabled=${this.loadingMore}
                             @click=${this.handleLoadMore}
                           >
-                            ${this.loadingMore ? 'Loading...' : 'Load more commits'}
+                            ${this.loadingMore
+                              ? 'Loading...'
+                              : this.loadMoreError
+                                ? 'Retry loading more'
+                                : 'Load more commits'}
                           </button>
                         </div>
                       `

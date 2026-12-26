@@ -53,6 +53,7 @@ import {
   getProviderToken,
   listOpenPullRequests,
   listRecentMergedPullRequests,
+  type SidebarPullRequest,
 } from '../../services/pull-request.service.ts';
 
 /**
@@ -835,6 +836,11 @@ export class GnGraphCanvas extends LitElement {
   // when it finishes
   private reloadQueued = false;
   private pullRequestsByCommit: Record<string, GraphPullRequest[]> = {};
+  private cachedNonGitHubPrs: {
+    open: SidebarPullRequest[];
+    merged: SidebarPullRequest[];
+    detectedRemote: string;
+  } | null = null;
   private githubRepo: { owner: string; repo: string } | null = null;
   private renderer: CanvasRenderer | null = null;
   private virtualScroll: VirtualScrollManager | null = null;
@@ -1118,6 +1124,7 @@ export class GnGraphCanvas extends LitElement {
       // requests on the cached render until the background GitHub fetch
       // resolves
       this.pullRequestsByCommit = {};
+      this.cachedNonGitHubPrs = null;
       this.githubRepo = null;
       this.virtualScroll?.setPullRequests(this.pullRequestsByCommit);
 
@@ -1647,6 +1654,7 @@ export class GnGraphCanvas extends LitElement {
       } else {
         this.githubRepo = null;
         this.pullRequestsByCommit = {};
+        this.cachedNonGitHubPrs = null;
         void this.loadNonGitHubPullRequests(repoPath, currentVersion);
       }
 
@@ -1818,6 +1826,10 @@ export class GnGraphCanvas extends LitElement {
         : result.data.length >= batchSize;
       commitsStore.getState().appendCommits(result.data, this.repositoryPath);
       commitsStore.getState().setHasMore(this.hasMoreCommits, this.repositoryPath);
+
+      if (this.cachedNonGitHubPrs) {
+        this.rebuildNonGitHubPullRequests();
+      }
 
       // Incremental append keeps rows/lanes/colors of already-visible
       // commits stable. A branch filter or active search changes which
@@ -2030,128 +2042,137 @@ export class GnGraphCanvas extends LitElement {
         return;
       }
 
-      const prsByCommit: Record<string, GraphPullRequest[]> = {};
-      const graphCommitOids = new Set(this.commits.map((c) => c.oid));
       const detectedRemote =
         target.gitlab?.remoteName ||
         target.bitbucket?.remoteName ||
         target.ado?.remoteName ||
         '';
-
-      const attachToCommit = (oid: string, pr: GraphPullRequest) => {
-        if (!prsByCommit[oid]) {
-          prsByCommit[oid] = [];
-        }
-        if (!prsByCommit[oid].some((p) => p.number === pr.number)) {
-          prsByCommit[oid].push(pr);
-        }
+      this.cachedNonGitHubPrs = {
+        open: openResult.success && openResult.data ? openResult.data : [],
+        merged: mergedResult.success && mergedResult.data ? mergedResult.data : [],
+        detectedRemote,
       };
-
-      const addPr = (
-        headSha: string | undefined,
-        sourceBranch: string,
-        pr: GraphPullRequest,
-        allowBranchFallback: boolean,
-      ) => {
-        if (headSha) {
-          if (graphCommitOids.has(headSha)) {
-            attachToCommit(headSha, pr);
-            return;
-          }
-          // Providers like Bitbucket return 12-char abbreviated commit hashes;
-          // resolve unambiguously against loaded graph commits when >= 7 chars.
-          if (headSha.length >= 7 && headSha.length < 40) {
-            let prefixMatch: string | null = null;
-            for (const oid of graphCommitOids) {
-              if (oid.startsWith(headSha)) {
-                if (prefixMatch !== null) {
-                  prefixMatch = null;
-                  break;
-                }
-                prefixMatch = oid;
-              }
-            }
-            if (prefixMatch) {
-              attachToCommit(prefixMatch, pr);
-              return;
-            }
-          }
-        }
-        // Historical merged PRs must not fall back to mutable branch tips
-        // (reused branches like develop/main would badge unrelated newer commits).
-        if (!allowBranchFallback || !sourceBranch) return;
-
-        // Deterministic priority: detected remote ref > any remote ref > local branch
-        let preferredRemoteOid: string | null = null;
-        let anyRemoteOid: string | null = null;
-        let localOid: string | null = null;
-
-        for (const [oid, refs] of Object.entries(this.refsByCommit)) {
-          for (const ref of refs) {
-            if (ref.refType === 'remoteBranch') {
-              const slashIdx = ref.shorthand.indexOf('/');
-              if (slashIdx !== -1 && ref.shorthand.slice(slashIdx + 1) === sourceBranch) {
-                const remoteName = ref.shorthand.slice(0, slashIdx);
-                if (detectedRemote && remoteName === detectedRemote) {
-                  preferredRemoteOid = oid;
-                } else if (!anyRemoteOid) {
-                  anyRemoteOid = oid;
-                }
-              }
-            } else if (ref.refType === 'localBranch' && ref.shorthand === sourceBranch) {
-              if (!localOid) {
-                localOid = oid;
-              }
-            }
-          }
-          if (preferredRemoteOid) break;
-        }
-
-        const matchedOid = preferredRemoteOid ?? anyRemoteOid ?? localOid;
-        if (matchedOid) {
-          attachToCommit(matchedOid, pr);
-        }
-      };
-
-      if (openResult.success && openResult.data) {
-        for (const pr of openResult.data) {
-          addPr(
-            pr.headSha,
-            pr.sourceBranch,
-            {
-              number: pr.number,
-              state: pr.state ?? 'open',
-              draft: pr.draft,
-              url: pr.url,
-            },
-            true,
-          );
-        }
-      }
-
-      if (mergedResult.success && mergedResult.data) {
-        for (const pr of mergedResult.data) {
-          addPr(
-            pr.headSha,
-            pr.sourceBranch,
-            {
-              number: pr.number,
-              state: pr.state ?? 'merged',
-              draft: pr.draft,
-              url: pr.url,
-            },
-            false,
-          );
-        }
-      }
-
-      this.pullRequestsByCommit = prsByCommit;
-      this.virtualScroll?.setPullRequests(this.pullRequestsByCommit);
-      this.renderer?.markDirty();
-      this.scheduleRender();
+      this.rebuildNonGitHubPullRequests();
     } catch {
       // Failed to load pull requests, continue without them
     }
+  }
+
+  private rebuildNonGitHubPullRequests(): void {
+    const cached = this.cachedNonGitHubPrs;
+    if (!cached) return;
+
+    const prsByCommit: Record<string, GraphPullRequest[]> = {};
+    const graphCommitOids = new Set(this.commits.map((c) => c.oid));
+    const { detectedRemote } = cached;
+
+    const attachToCommit = (oid: string, pr: GraphPullRequest) => {
+      if (!prsByCommit[oid]) {
+        prsByCommit[oid] = [];
+      }
+      if (!prsByCommit[oid].some((p) => p.number === pr.number)) {
+        prsByCommit[oid].push(pr);
+      }
+    };
+
+    const addPr = (
+      headSha: string | undefined,
+      sourceBranch: string,
+      pr: GraphPullRequest,
+      allowBranchFallback: boolean,
+    ) => {
+      if (headSha) {
+        if (graphCommitOids.has(headSha)) {
+          attachToCommit(headSha, pr);
+          return;
+        }
+        // Providers like Bitbucket return 12-char abbreviated commit hashes;
+        // resolve unambiguously against loaded graph commits when >= 7 chars.
+        if (headSha.length >= 7 && headSha.length < 40) {
+          let prefixMatch: string | null = null;
+          for (const oid of graphCommitOids) {
+            if (oid.startsWith(headSha)) {
+              if (prefixMatch !== null) {
+                prefixMatch = null;
+                break;
+              }
+              prefixMatch = oid;
+            }
+          }
+          if (prefixMatch) {
+            attachToCommit(prefixMatch, pr);
+            return;
+          }
+        }
+      }
+      // Historical merged PRs must not fall back to mutable branch tips
+      // (reused branches like develop/main would badge unrelated newer commits).
+      if (!allowBranchFallback || !sourceBranch) return;
+
+      // Deterministic priority: detected remote ref > any remote ref > local branch
+      let preferredRemoteOid: string | null = null;
+      let anyRemoteOid: string | null = null;
+      let localOid: string | null = null;
+
+      for (const [oid, refs] of Object.entries(this.refsByCommit)) {
+        for (const ref of refs) {
+          if (ref.refType === 'remoteBranch') {
+            const slashIdx = ref.shorthand.indexOf('/');
+            if (slashIdx !== -1 && ref.shorthand.slice(slashIdx + 1) === sourceBranch) {
+              const remoteName = ref.shorthand.slice(0, slashIdx);
+              if (detectedRemote && remoteName === detectedRemote) {
+                preferredRemoteOid = oid;
+              } else if (!anyRemoteOid) {
+                anyRemoteOid = oid;
+              }
+            }
+          } else if (ref.refType === 'localBranch' && ref.shorthand === sourceBranch) {
+            if (!localOid) {
+              localOid = oid;
+            }
+          }
+        }
+        if (preferredRemoteOid) break;
+      }
+
+      const matchedOid = preferredRemoteOid ?? anyRemoteOid ?? localOid;
+      if (matchedOid) {
+        attachToCommit(matchedOid, pr);
+      }
+    };
+
+    for (const pr of cached.open) {
+      addPr(
+        pr.headSha,
+        pr.sourceBranch,
+        {
+          number: pr.number,
+          state: pr.state ?? 'open',
+          draft: pr.draft,
+          url: pr.url,
+        },
+        true,
+      );
+    }
+
+    for (const pr of cached.merged) {
+      addPr(
+        pr.headSha,
+        pr.sourceBranch,
+        {
+          number: pr.number,
+          state: pr.state ?? 'merged',
+          draft: pr.draft,
+          url: pr.url,
+        },
+        false,
+      );
+    }
+
+    this.pullRequestsByCommit = prsByCommit;
+    this.virtualScroll?.setPullRequests(this.pullRequestsByCommit);
+    this.renderer?.markDirty();
+    this.scheduleRender();
   }
 
   /**

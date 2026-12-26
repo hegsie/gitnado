@@ -1351,6 +1351,60 @@ describe('gn-graph-canvas', () => {
       expect(appended.oid).to.equal(commitD.oid);
       expect(appended.lane).to.equal(0);
     });
+
+    it('matches cached non-GitHub PR badges onto commits appended by loadMoreCommits', async () => {
+      const olderCommit = makeCommit({
+        oid: 'dddd444444444444444444444444444444444444',
+        shortId: 'dddd444',
+        summary: 'Older feature commit',
+        message: 'Older feature commit',
+        timestamp: 1699999000,
+        parentIds: [],
+      });
+      setupDefaultMocks({ total: 4, moreCommits: [olderCommit] });
+      const el = await renderCanvas();
+
+      const internals = el as unknown as {
+        cachedNonGitHubPrs: {
+          open: Array<{
+            number: number;
+            state?: string;
+            draft?: boolean;
+            url: string;
+            headSha?: string | null;
+            sourceBranch?: string;
+          }>;
+          merged: Array<{
+            number: number;
+            state?: string;
+            draft?: boolean;
+            url: string;
+            headSha?: string | null;
+            sourceBranch?: string;
+          }>;
+        } | null;
+        rebuildNonGitHubPullRequests(): void;
+        pullRequestsByCommit: Record<string, unknown[]>;
+        loadMoreCommits(): Promise<void>;
+      };
+      internals.cachedNonGitHubPrs = {
+        open: [],
+        merged: [
+          {
+            number: 77,
+            state: 'merged',
+            url: 'https://gitlab.example.com/group/repo/-/merge_requests/77',
+            headSha: olderCommit.oid,
+          },
+        ],
+      };
+      internals.rebuildNonGitHubPullRequests();
+      expect(internals.pullRequestsByCommit[olderCommit.oid]).to.be.undefined;
+
+      await internals.loadMoreCommits();
+      await el.updateComplete;
+      expect(internals.pullRequestsByCommit[olderCommit.oid]).to.have.length(1);
+    });
   });
 
   // ── Selection validation after a reload ──────────────────────────────

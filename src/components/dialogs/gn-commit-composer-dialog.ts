@@ -173,6 +173,7 @@ export class GnCommitComposerDialog extends GnRepoScopedDialogBase {
   @state() private aiAvailable = false;
 
   private pinnedRepoPath = '';
+  private openGeneration = 0;
 
   public get pinnedRepositoryPathIfOpen(): string | null {
     return this.open ? this.pinnedRepoPath : null;
@@ -186,15 +187,15 @@ export class GnCommitComposerDialog extends GnRepoScopedDialogBase {
     super.updated(changed);
     if (changed.has('open') && this.open) {
       const repoPath = this.repositoryPath;
+      const openGen = ++this.openGeneration;
       this.pinnedRepoPath = repoPath;
       this.mode = 'range';
       this.base = defaultRecomposeBase(repoPath);
       this.applied = null;
       this.error = null;
       void this.load();
-      const gen = this.loadGeneration;
       void aiService.isAiAvailable().then((ok) => {
-        if (gen === this.loadGeneration && this.open) {
+        if (openGen === this.openGeneration && this.open) {
           this.aiAvailable = ok;
         }
       });
@@ -203,6 +204,7 @@ export class GnCommitComposerDialog extends GnRepoScopedDialogBase {
 
   close(): void {
     if (this.applying) return;
+    this.openGeneration++;
     this.loadGeneration++;
     this.loading = false;
     this.suggesting = false;
