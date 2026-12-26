@@ -169,6 +169,7 @@ describe('Shared history host', () => {
     expect(state(el).scrollState.getScroll().scrollTop).to.be.greaterThan(0);
     await command(el, 'back');
     expect(state(el).scrollState.getScroll().scrollTop).to.equal(0);
+    el.shadowRoot!.querySelector('canvas')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -60 }));
     state(el).scrollState.setScroll(1, 0);
     expect(state(el).navigation.future).to.have.length(1);
     await command(el, 'forward');
@@ -179,6 +180,7 @@ describe('Shared history host', () => {
     pageSize = 100;
     commits = Array.from({ length: 400 }, (_, i) => commit(400 - i, 399 - i));
     const el = await graph();
+    const initialHeight = state(el).ROW_HEIGHT;
     state(el).scrollState.setScroll(8000, 0);
     await waitUntil(() => el.hasLoadedCommit(oid(1)));
     await command(el, 'river');
@@ -192,7 +194,10 @@ describe('Shared history host', () => {
       await command(el, 'classic');
       await waitUntil(() => el.hasLoadedCommit(oid(1)));
       expect(state(el).ROW_HEIGHT).to.equal(Math.round(28 * el.getZoom()));
-      expect(state(el).scrollState.getScroll().scrollTop).to.equal(8000);
+      expect(state(el).scrollState.getScroll().scrollTop / state(el).ROW_HEIGHT).to.be.closeTo(
+        8000 / initialHeight,
+        0.01,
+      );
     } finally {
       settingsStore.getState().setDensity(density);
     }
@@ -228,6 +233,44 @@ describe('Shared history host', () => {
     await nextFrame();
     expect(scene(el).groups.get(view.group!)).to.include(oid(21));
     expect(x()).to.be.closeTo(before, 0.01);
+  });
+
+  it('anchors an unselected map through a refresh while Classic is open', async () => {
+    commits = Array.from({ length: 22 }, (_, i) => commit(22 - i, 21 - i));
+    const el = await graph();
+    await command(el, 'metro');
+    await nextFrame();
+    const view = map(el).visit.maps.metro;
+    const anchor = view.anchor!.oid;
+    const x = () => view.camera!.x + scene(el).byOid.get(anchor)!.x * view.camera!.zoom;
+    const before = x();
+    await command(el, 'classic');
+    commits.unshift(...Array.from({ length: 60 }, (_, i) => commit(82 - i, 81 - i)));
+    const changed = oneEvent(el, 'graph-commits-changed');
+    el.refresh();
+    await changed;
+    await command(el, 'metro');
+    expect(x()).to.be.closeTo(before, 0.01);
+  });
+
+  it('reconciles saved line IDs on both rebuilt and cached scenes', async () => {
+    commits = [commit(22, 20), commit(20, 1), commit(1)];
+    const el = await graph();
+    await command(el, 'metro');
+    const navigation = state(el).navigation;
+    const view = () => navigation.current.maps.metro;
+    view().group = oid(22);
+    const target = map(el).shadowRoot!.querySelector('select')!;
+    target.value = remote.name;
+    target.dispatchEvent(new Event('change'));
+    await nextFrame();
+    await command(el, 'back');
+    expect(scene(el).groups.get(view().group!)).to.include(oid(22));
+    view().group = oid(99);
+    navigation.remember();
+    view().group = undefined;
+    await command(el, 'back');
+    expect(view().group).to.be.undefined;
   });
 
   it('reuses path evidence when paging, shares highlights with Classic and explains off-page selections', async () => {

@@ -15,6 +15,7 @@ export interface Camera {
 
 export interface MapState {
   camera?: Camera;
+  anchor?: { oid: string; x: number; y: number };
   scale: RiverScale;
   expanded: string[];
   group?: string;
@@ -33,7 +34,7 @@ export interface Selection {
 interface Visit {
   mode: HistoryMode;
   selection: Selection;
-  classic?: Camera;
+  classic?: Camera & { rowHeight: number };
   maps: Record<MapMode, MapState>;
   target: string;
   highlight: string;

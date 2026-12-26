@@ -209,7 +209,6 @@ export class GnHistoryMap extends LitElement {
   private hits: Hit[] = [];
   private refs = new Map<string, string>();
   private route?: Route;
-  private refreshAnchor?: { oid: string; point: Station };
   @state() private routePage = 0;
   private isPatchRequest = false;
   private highlights = new Set<string>();
@@ -248,8 +247,6 @@ export class GnHistoryMap extends LitElement {
       const prior = cache.get(this.history);
       if (prior?.nodes === this.nodes) this.data = prior;
       else {
-        const point = this.scene?.byOid.get(this.primary ?? '');
-        if (point && !changed.has('visit')) this.refreshAnchor = { oid: this.primary!, point };
         this.scene = undefined;
         this.hits = [];
         cancelAnimationFrame(this.frame);
@@ -308,6 +305,23 @@ export class GnHistoryMap extends LitElement {
     this.dispatchEvent(new CustomEvent(`history-${name}`, { detail }));
   }
 
+  private adoptScene(scene: HistoryScene): void {
+    this.scene = scene;
+    const { group, anchor, camera } = this.view;
+    if (group !== undefined && !scene.groups.has(group)) {
+      this.view.group = scene.byOid.get(group)?.line;
+    }
+    if (camera && anchor) {
+      const point = scene.byOid.get(anchor.oid);
+      if (point) {
+        camera.x += (anchor.x - point.x) * camera.zoom;
+        camera.y += (anchor.y - point.y) * camera.zoom;
+        anchor.x = point.x;
+        anchor.y = point.y;
+      }
+    }
+  }
+
   private layout(reveal?: string): void {
     this.worker?.terminate();
     this.worker = undefined;
@@ -321,7 +335,7 @@ export class GnHistoryMap extends LitElement {
     const saved = this.data.scenes.get(this.mode);
     this.refreshHighlights();
     if (saved?.key === key) {
-      this.scene = saved.scene;
+      this.adoptScene(saved.scene);
       this.requestUpdate();
       return;
     }
@@ -340,11 +354,8 @@ export class GnHistoryMap extends LitElement {
     };
     const ready = (scene: HistoryScene) => {
       const previous = this.scene?.byOid.get(this.primary ?? '');
-      this.scene = scene;
+      this.adoptScene(scene);
       this.data.scenes.set(this.mode, { key, scene });
-      if (this.view.group !== undefined && !scene.groups.has(this.view.group)) {
-        this.view.group = undefined;
-      }
       if (this.mode === 'atlas') {
         this.navigation.regionOrder.length = 0;
         for (const { name } of scene.districts) if (name) this.navigation.regionOrder.push(name);
@@ -353,14 +364,8 @@ export class GnHistoryMap extends LitElement {
         for (const id of scene.groups.keys()) this.navigation.lineAnchors.add(id);
       }
       this.busy = false;
-      const anchor = this.refreshAnchor;
-      this.refreshAnchor = undefined;
       if (this.canvas) {
         const current = scene.byOid.get(this.primary ?? '');
-        if (current && anchor && anchor.oid === this.primary && this.view.camera) {
-          this.camera.x += (anchor.point.x - current.x) * this.camera.zoom;
-          this.camera.y += (anchor.point.y - current.y) * this.camera.zoom;
-        }
         this.position();
         if (reveal) this.reveal(reveal);
         else if (current && previous && (current.x !== previous.x || current.y !== previous.y)) {
@@ -475,8 +480,11 @@ export class GnHistoryMap extends LitElement {
   private position(): void {
     const focus = this.primary || this.history.headOid;
     if (!this.view.camera || this.camera.autoFit) this.fit(true);
-    if (focus && this.camera.focus !== focus) this.reveal(focus);
+    if (focus && this.camera.focus !== focus && (this.primary || !this.view.anchor))
+      this.reveal(focus);
     this.camera.focus = focus;
+    const point = this.scene!.byOid.get(this.primary ?? '');
+    if (point) this.view.anchor = { oid: this.primary!, x: point.x, y: point.y };
   }
 
   private fit(initial = false): void {
@@ -591,6 +599,18 @@ export class GnHistoryMap extends LitElement {
         unclassified: msg('Unclassified'),
         font: parseFloat(getComputedStyle(this).fontSize),
       });
+      if (!this.primary) {
+        let distance = Infinity;
+        for (const hit of this.hits) {
+          if (!hit.station) continue;
+          const next = Math.hypot(hit.x - width / 2, hit.y - height / 2);
+          if (next < distance) {
+            const { oid, x, y } = hit.station;
+            this.view.anchor = { oid, x, y };
+            distance = next;
+          }
+        }
+      }
     });
   }
 

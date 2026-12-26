@@ -2586,7 +2586,6 @@ export class GnGraphCanvas extends LitElement {
 
   private handleWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    this.recordGesture();
 
     // Ctrl/Cmd + wheel zooms the graph density instead of scrolling.
     // Wheel ticks arrive far faster than zoom application is cheap (each
@@ -2605,6 +2604,7 @@ export class GnGraphCanvas extends LitElement {
           if (this.pendingZoomTarget !== null) {
             const target = this.pendingZoomTarget;
             this.pendingZoomTarget = null;
+            if (Math.abs(target - this.zoomLevel) >= 0.001) this.recordGesture();
             this.setZoom(target);
           }
         });
@@ -2628,6 +2628,11 @@ export class GnGraphCanvas extends LitElement {
     const deltaY = sideways ? 0 : e.deltaY;
     const maxScrollY = Math.max(0, size.height - viewport.height);
 
+    const { scrollLeft, scrollTop } = this.scrollState.getScroll();
+    if (Math.max(0, Math.min(scrollLeft + deltaX, maxScrollX)) !== scrollLeft ||
+        Math.max(0, Math.min(scrollTop + deltaY, maxScrollY)) !== scrollTop) {
+      this.recordGesture();
+    }
     this.scrollState.handleWheel(deltaX, deltaY, maxScrollX, maxScrollY);
 
     // Sync the native scrollbar position
@@ -3525,7 +3530,8 @@ export class GnGraphCanvas extends LitElement {
     if (!this.scrollState || !this.classicMounted) return;
     const { scrollTop, scrollLeft } = this.scrollState.getScroll();
     this.navigation.current.classic = {
-      x: scrollLeft, y: scrollTop, zoom: this.zoomLevel, focus: this.navigation.current.selection.primary,
+      x: scrollLeft, y: scrollTop, zoom: this.zoomLevel, rowHeight: this.ROW_HEIGHT,
+      focus: this.navigation.current.selection.primary,
     };
   }
 
@@ -3535,7 +3541,7 @@ export class GnGraphCanvas extends LitElement {
     const saved = this.navigation.current.classic;
     if (saved) {
       this.setZoom(saved.zoom);
-      this.scrollState.setScroll(saved.y, saved.x);
+      this.scrollState.setScroll(saved.y * (this.ROW_HEIGHT / saved.rowHeight), saved.x);
       this.syncScrollbarPosition();
     }
     if (this.selectedNode && saved?.focus !== this.selectedNode.oid) this.scrollToNode(this.selectedNode);
