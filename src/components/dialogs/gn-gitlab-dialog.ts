@@ -7,7 +7,6 @@ import { html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import * as gitService from '../../services/git.service.ts';
-import { invokeCommand } from '../../services/tauri-api.ts';
 import * as aiService from '../../services/ai.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import { loggers, handleExternalLink } from '../../utils/index.ts';
@@ -619,6 +618,9 @@ export class GnGitLabDialog extends GnProviderDialogBase<
   }
 
   protected resetProviderRepoScopedState(): void {
+    this.mrRequestId++;
+    this.issuesRequestId++;
+    this.pipelinesRequestId++;
     if (!this.isAddingAccount) {
       const selectedAccount = this.selectedAccountId
         ? (getAccountById(this.selectedAccountId) ??
@@ -989,6 +991,10 @@ export class GnGitLabDialog extends GnProviderDialogBase<
     }
   }
 
+  private mrRequestId = 0;
+  private issuesRequestId = 0;
+  private pipelinesRequestId = 0;
+
   private async loadAllData(): Promise<void> {
     await Promise.all([
       this.loadMergeRequests(),
@@ -1004,6 +1010,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.mrRequestId;
     this.isLoading = true;
     this.error = null;
 
@@ -1017,6 +1024,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.mrRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1031,6 +1039,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.mrRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1040,6 +1049,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
       this.error = err instanceof Error ? err.message : 'Failed to load merge requests';
     } finally {
       if (
+        requestId === this.mrRequestId &&
         this.repositoryPath === targetRepoPath &&
         this.detectedRepo === targetDetectedRepo &&
         this.selectedAccountId === targetAccountId
@@ -1071,12 +1081,12 @@ export class GnGitLabDialog extends GnProviderDialogBase<
     mrIid: number,
     token: string | null | undefined,
   ) {
-    return invokeCommand<PrReviewComment[]>('get_gitlab_mr_comments', {
-      instanceUrl: repo.instanceUrl,
-      projectPath: repo.projectPath,
+    return gitService.getGitLabMrComments(
+      repo.instanceUrl,
+      repo.projectPath,
       mrIid,
       token,
-    });
+    );
   }
 
   protected postPrComment(
@@ -1089,13 +1099,13 @@ export class GnGitLabDialog extends GnProviderDialogBase<
     token: string | null | undefined,
   ) {
     const body = filePath ? `[${filePath}${line ? `:${line}` : ''}] ${rawBody}` : rawBody;
-    return invokeCommand<PrReviewComment>('add_gitlab_mr_comment', {
-      instanceUrl: repo.instanceUrl,
-      projectPath: repo.projectPath,
+    return gitService.addGitLabMrComment(
+      repo.instanceUrl,
+      repo.projectPath,
       mrIid,
       body,
       token,
-    });
+    );
   }
 
   private async loadIssues(): Promise<void> {
@@ -1104,6 +1114,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.issuesRequestId;
 
     try {
       const token = await this.getSelectedAccountToken();
@@ -1116,6 +1127,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.issuesRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1130,6 +1142,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.issuesRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1146,6 +1159,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
     const targetRepoPath = this.repositoryPath;
     const targetDetectedRepo = this.detectedRepo;
     const targetAccountId = this.selectedAccountId;
+    const requestId = ++this.pipelinesRequestId;
 
     try {
       const token = await this.getSelectedAccountToken();
@@ -1157,6 +1171,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
         token
       );
       if (
+        requestId !== this.pipelinesRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId
@@ -1171,6 +1186,7 @@ export class GnGitLabDialog extends GnProviderDialogBase<
       }
     } catch (err) {
       if (
+        requestId !== this.pipelinesRequestId ||
         this.repositoryPath !== targetRepoPath ||
         this.detectedRepo !== targetDetectedRepo ||
         this.selectedAccountId !== targetAccountId

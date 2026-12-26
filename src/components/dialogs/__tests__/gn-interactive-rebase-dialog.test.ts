@@ -1065,4 +1065,114 @@ describe('gn-interactive-rebase-dialog (fixture)', () => {
       );
     });
   });
+
+  // ── Keyboard navigation, action shortcuts, and move buttons ──────────
+  describe('Keyboard navigation, action shortcuts, and move buttons', () => {
+    it('supports ArrowDown/ArrowUp/j/k selection, p/r/e/s/f/d action shortcuts, and Alt+ArrowUp/Down reordering', async () => {
+      const el = await createDialog();
+      await openAndWait(el);
+
+      const list = el.shadowRoot!.querySelector('.commits-list') as HTMLElement;
+      expect(list).to.not.be.null;
+
+      // Default selected row is 0; ArrowUp at 0 clamps to 0
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', altKey: true, bubbles: true }));
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
+      await el.updateComplete;
+
+      // Move down with ArrowDown and j, clamp at bottom, then back up with k
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await el.updateComplete;
+      let rows = el.shadowRoot!.querySelectorAll('.commit-row');
+      expect(rows[2].classList.contains('selected')).to.be.true;
+
+      // Alt+ArrowDown at bottom is a no-op
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }));
+      // k moves selection back to index 1
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }));
+      await el.updateComplete;
+      rows = el.shadowRoot!.querySelectorAll('.commit-row');
+      expect(rows[1].classList.contains('selected')).to.be.true;
+
+      // Action keys: r, e, s, f, d, p
+      for (const [key, expected] of [
+        ['r', 'reword'],
+        ['e', 'edit'],
+        ['s', 'squash'],
+        ['f', 'fixup'],
+        ['d', 'drop'],
+        ['p', 'pick'],
+      ] as const) {
+        list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        await el.updateComplete;
+        const selects = el.shadowRoot!.querySelectorAll('.action-select') as NodeListOf<HTMLSelectElement>;
+        expect(selects[1].value).to.equal(expected);
+      }
+
+      // Modifier-qualified keys (e.g. Ctrl+p) and unmapped keys are ignored
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true }));
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
+      await el.updateComplete;
+      expect((el.shadowRoot!.querySelectorAll('.action-select')[1] as HTMLSelectElement).value).to.equal('pick');
+
+      // Alt+ArrowUp moves commit at index 1 up to index 0
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
+      await el.updateComplete;
+      let hashes = Array.from(el.shadowRoot!.querySelectorAll('.commit-hash')).map((n) => n.textContent?.trim());
+      expect(hashes).to.deep.equal(['bbb2222', 'aaa1111', 'ccc3333']);
+
+      // Alt+ArrowDown moves commit at index 0 back down to index 1
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }));
+      await el.updateComplete;
+      hashes = Array.from(el.shadowRoot!.querySelectorAll('.commit-hash')).map((n) => n.textContent?.trim());
+      expect(hashes).to.deep.equal(['aaa1111', 'bbb2222', 'ccc3333']);
+    });
+
+    it('reorders commits via Move Up/Down buttons, selects row on click, and ignores keys in inputs or while executing', async () => {
+      const el = await createDialog();
+      await openAndWait(el);
+
+      const rows = el.shadowRoot!.querySelectorAll('.commit-row');
+      (rows[2] as HTMLElement).click();
+      await el.updateComplete;
+      expect(rows[2].classList.contains('selected')).to.be.true;
+
+      // Click Move Down on row 0, then Move Up on row 1
+      const moveDown0 = rows[0].querySelector('[data-action="move-down"]') as HTMLButtonElement;
+      moveDown0.click();
+      await el.updateComplete;
+      let hashes = Array.from(el.shadowRoot!.querySelectorAll('.commit-hash')).map((n) => n.textContent?.trim());
+      expect(hashes).to.deep.equal(['bbb2222', 'aaa1111', 'ccc3333']);
+
+      const updatedRows = el.shadowRoot!.querySelectorAll('.commit-row');
+      const moveUp1 = updatedRows[1].querySelector('[data-action="move-up"]') as HTMLButtonElement;
+      moveUp1.click();
+      await el.updateComplete;
+      hashes = Array.from(el.shadowRoot!.querySelectorAll('.commit-hash')).map((n) => n.textContent?.trim());
+      expect(hashes).to.deep.equal(['aaa1111', 'bbb2222', 'ccc3333']);
+
+      // Set row 0 to reword so textarea renders, then verify keydown from textarea or select is ignored
+      const list = el.shadowRoot!.querySelector('.commits-list') as HTMLElement;
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }));
+      await el.updateComplete;
+
+      const textarea = el.shadowRoot!.querySelector('.reword-input') as HTMLTextAreaElement;
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+      const select = el.shadowRoot!.querySelector('.action-select') as HTMLSelectElement;
+      select.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+      await el.updateComplete;
+      expect(select.value).to.equal('reword');
+
+      // While executing is true, handlePlanKeyDown is a no-op
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).executing = true;
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+      expect(select.value).to.equal('reword');
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).executing = false;
+    });
+  });
 });

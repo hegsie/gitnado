@@ -50,7 +50,7 @@ export async function planStackPullRequests(
   target: PullRequestProviderTarget,
   token: string | null,
 ): Promise<CommandResult<StackPrStep[]>> {
-  const open = await listOpenPullRequests(target, token);
+  const open = await listOpenPullRequests(target, token, 100, true);
   if (!open.success) return { success: false, error: open.error };
   const requests = open.data ?? [];
 

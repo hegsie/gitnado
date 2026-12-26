@@ -47,6 +47,7 @@ export interface Commit {
   author: Signature;
   committer: Signature;
   parentIds: string[];
+  shallowParentIds?: string[];
   timestamp: number;
   /**
    * The path the subject file had AT this commit. Only set by path-scoped
@@ -410,6 +411,7 @@ export interface BlameLine {
   timestamp: number;
   summary: string;
   isBoundary: boolean;
+  origPath?: string;
 }
 
 export interface BlameResult {

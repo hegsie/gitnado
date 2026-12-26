@@ -17,13 +17,11 @@ import { startCommandCapture, startCommandCaptureWithMocks, findCommand, injectC
 // ============================================================================
 
 /**
- * Fetch/Pull/Push now exist on TWO surfaces — the context dashboard and the
- * toolbar — so a bare `getByRole('button', { name: /Push/i })` matches both.
- * These tests are about the dashboard's copy; the toolbar's live in
- * toolbar.spec.ts.
+ * Fetch/Pull/Push live in the top toolbar (`gn-toolbar`) so the status bar
+ * stays uncluttered.
  */
 function dashboardButton(page: import('@playwright/test').Page, name: RegExp) {
-  return page.locator('gn-context-dashboard').getByRole('button', { name });
+  return page.locator('gn-toolbar').getByRole('button', { name });
 }
 
 /**
@@ -370,7 +368,7 @@ test.describe('Ahead/Behind Badges', () => {
     await setupOpenRepository(page, withAheadBehind(5, 0));
 
     // Push badge should show ahead count
-    const pushBadge = page.locator('.badge.push');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('5');
   });
@@ -379,7 +377,7 @@ test.describe('Ahead/Behind Badges', () => {
     await setupOpenRepository(page, withAheadBehind(0, 3));
 
     // Pull badge should show behind count
-    const pullBadge = page.locator('.badge.pull');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
     await expect(pullBadge).toBeVisible();
     await expect(pullBadge).toHaveText('3');
   });
@@ -388,8 +386,8 @@ test.describe('Ahead/Behind Badges', () => {
     await setupOpenRepository(page, withAheadBehind(2, 4));
 
     // Both badges should be visible
-    const pushBadge = page.locator('.badge.push');
-    const pullBadge = page.locator('.badge.pull');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
 
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('2');
@@ -402,8 +400,8 @@ test.describe('Ahead/Behind Badges', () => {
     await setupOpenRepository(page, withAheadBehind(0, 0));
 
     // Neither badge should be visible
-    const pushBadge = page.locator('.badge.push');
-    const pullBadge = page.locator('.badge.pull');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
 
     await expect(pushBadge).not.toBeVisible();
     await expect(pullBadge).not.toBeVisible();
@@ -412,19 +410,21 @@ test.describe('Ahead/Behind Badges', () => {
   test('Push badge should have success color styling', async ({ page }) => {
     await setupOpenRepository(page, withAheadBehind(3, 0));
 
-    const pushBadge = page.locator('.badge.push');
+    const pushButton = page.locator('gn-toolbar .remote-btn.push');
+    const pushBadge = pushButton.locator('.remote-count');
     await expect(pushBadge).toBeVisible();
-    // Check badge exists and has the push class (styling is applied via CSS)
-    await expect(pushBadge).toHaveClass(/push/);
+    // Check button has the push class (success styling is applied via CSS)
+    await expect(pushButton).toHaveClass(/push/);
   });
 
   test('Pull badge should have primary color styling', async ({ page }) => {
     await setupOpenRepository(page, withAheadBehind(0, 2));
 
-    const pullBadge = page.locator('.badge.pull');
+    const pullButton = page.locator('gn-toolbar .remote-btn.pull');
+    const pullBadge = pullButton.locator('.remote-count');
     await expect(pullBadge).toBeVisible();
-    // Check badge exists and has the pull class (styling is applied via CSS)
-    await expect(pullBadge).toHaveClass(/pull/);
+    // Check button has the pull class (primary styling is applied via CSS)
+    await expect(pullButton).toHaveClass(/pull/);
   });
 });
 
@@ -460,7 +460,7 @@ test.describe('Status-bar ahead/behind badge', () => {
     await waitForCommand(page, 'push');
 
     await expect(aheadBadge(page)).toHaveCount(0);
-    await expect(page.locator('.badge.push')).toHaveCount(0);
+    await expect(page.locator('gn-toolbar .remote-btn.push .remote-count')).toHaveCount(0);
     // The status bar is still there — only the badge went away
     await expect(page.locator('footer.status-bar')).toContainText('/tmp/test-repo');
   });
@@ -576,7 +576,7 @@ test.describe('Large Badge Values', () => {
   test('should display large ahead count correctly', async ({ page }) => {
     await setupOpenRepository(page, withAheadBehind(42, 0));
 
-    const pushBadge = page.locator('.badge.push');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('42');
   });
@@ -584,7 +584,7 @@ test.describe('Large Badge Values', () => {
   test('should display large behind count correctly', async ({ page }) => {
     await setupOpenRepository(page, withAheadBehind(0, 100));
 
-    const pullBadge = page.locator('.badge.pull');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
     await expect(pullBadge).toBeVisible();
     await expect(pullBadge).toHaveText('100');
   });
@@ -748,7 +748,7 @@ test.describe('Push Operation', () => {
     await setupOpenRepository(page, withAheadBehind(3, 0));
 
     // Verify push badge initially shows 3 ahead
-    const pushBadge = page.locator('.badge.push');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('3');
 
@@ -773,7 +773,7 @@ test.describe('Push Operation', () => {
     await setupOpenRepository(page, withAheadBehind(3, 0));
 
     // Verify initial badge
-    const pushBadge = page.locator('.badge.push');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('3');
 
@@ -799,7 +799,7 @@ test.describe('Push Operation', () => {
   test('push refused while the repository is busy says so and keeps the badge', async ({ page }) => {
     await setupOpenRepository(page, withAheadBehind(3, 0));
 
-    const pushBadge = page.locator('.badge.push');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('3');
 
@@ -889,7 +889,7 @@ test.describe('Push gate follows the push URL', () => {
     await expect(toast).toContainText('gitlab.example');
     expect(await findCommand(page, 'push')).toHaveLength(0);
     // And the unpushed commits are still there to be pushed elsewhere.
-    await expect(page.locator('.badge.push')).toHaveText('2');
+    await expect(page.locator('gn-toolbar .remote-btn.push .remote-count')).toHaveText('2');
   });
 
   test('a push whose push URL is on the allowlist goes through', async ({ page }) => {
@@ -902,7 +902,7 @@ test.describe('Push gate follows the push URL', () => {
     await waitForCommand(page, 'push');
     expect(await findCommand(page, 'push')).toHaveLength(1);
     // The badge clears: the push really happened, and nothing refused it.
-    await expect(page.locator('.badge.push')).not.toBeVisible();
+    await expect(page.locator('gn-toolbar .remote-btn.push .remote-count')).not.toBeVisible();
     await expect(page.locator('.toast.error')).toHaveCount(0);
   });
 });
@@ -912,7 +912,7 @@ test.describe('Pull Operation', () => {
     await setupOpenRepository(page, withAheadBehind(0, 5));
 
     // Verify pull badge initially shows 5 behind
-    const pullBadge = page.locator('.badge.pull');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
     await expect(pullBadge).toBeVisible();
     await expect(pullBadge).toHaveText('5');
 
@@ -937,7 +937,7 @@ test.describe('Pull Operation', () => {
     await setupOpenRepository(page, withAheadBehind(0, 5));
 
     // Verify initial badge
-    const pullBadge = page.locator('.badge.pull');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
     await expect(pullBadge).toBeVisible();
     await expect(pullBadge).toHaveText('5');
 
@@ -977,8 +977,8 @@ test.describe('Remote Operation Sequences', () => {
     await setupOpenRepository(page, withAheadBehind(2, 3));
 
     // Verify badges are initially visible with correct counts
-    const pushBadge = page.locator('.badge.push');
-    const pullBadge = page.locator('.badge.pull');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('2');
     await expect(pullBadge).toBeVisible();
@@ -1032,7 +1032,7 @@ test.describe('Remote Operations - UI Outcome Verification', () => {
     await setupOpenRepository(page, withAheadBehind(5, 0));
 
     // Verify the push badge initially shows 5
-    const pushBadge = page.locator('.badge.push');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('5');
 
@@ -1052,7 +1052,7 @@ test.describe('Remote Operations - UI Outcome Verification', () => {
     await setupOpenRepository(page, withAheadBehind(0, 4));
 
     // Verify the pull badge initially shows 4
-    const pullBadge = page.locator('.badge.pull');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
     await expect(pullBadge).toBeVisible();
     await expect(pullBadge).toHaveText('4');
 
@@ -1072,7 +1072,7 @@ test.describe('Remote Operations - UI Outcome Verification', () => {
     await setupOpenRepository(page, withAheadBehind(3, 0));
 
     // Verify the push badge initially shows 3
-    const pushBadge = page.locator('.badge.push');
+    const pushBadge = page.locator('gn-toolbar .remote-btn.push .remote-count');
     await expect(pushBadge).toBeVisible();
     await expect(pushBadge).toHaveText('3');
 
@@ -1095,7 +1095,7 @@ test.describe('Remote Operations - UI Outcome Verification', () => {
     await setupOpenRepository(page, withAheadBehind(0, 7));
 
     // Verify the pull badge initially shows 7
-    const pullBadge = page.locator('.badge.pull');
+    const pullBadge = page.locator('gn-toolbar .remote-btn.pull .remote-count');
     await expect(pullBadge).toBeVisible();
     await expect(pullBadge).toHaveText('7');
 
@@ -1139,7 +1139,7 @@ test.describe('Remote Operations - UI Outcome Verification', () => {
  * matches two elements. The toolbar copies are covered in toolbar.spec.ts.
  */
 function remoteButton(page: Page, label: 'Fetch' | 'Pull' | 'Push') {
-  return page.locator('gn-context-dashboard').locator(`.remote-btn[title^="${label}"]`);
+  return page.locator('gn-toolbar').locator(`.remote-btn.${label.toLowerCase()}`);
 }
 
 test.describe('Shared remote-operation runner', () => {
@@ -1385,8 +1385,8 @@ test.describe('remotes added and removed through the Remotes dialog', () => {
     await expect(toolbarFetch(page), 'the surfaces agree the remote exists').toBeEnabled();
     await expect(toolbarFetch(page)).toHaveAttribute('title', /Fetch from remote/);
     await expect(
-      page.locator('gn-context-dashboard').getByRole('button', { name: /Fetch/i }),
-    ).toBeEnabled();
+      page.locator('gn-context-dashboard .remote-buttons'),
+    ).toHaveCount(0);
 
     // And the shortcut, which has no button to grey out, really fetches now.
     await page.keyboard.press('Control+Shift+F');
