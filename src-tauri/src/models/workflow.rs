@@ -1,5 +1,6 @@
 //! Workflow models for Git identity profiles and workflow support
 
+use super::unified_profile::url_matches_pattern;
 use serde::{Deserialize, Serialize};
 
 /// Git identity profile for switching between different identities
@@ -44,42 +45,6 @@ impl GitProfile {
         self.url_patterns
             .iter()
             .any(|pattern| url_matches_pattern(url, pattern))
-    }
-}
-
-/// Check if a URL matches a glob-like pattern
-fn url_matches_pattern(url: &str, pattern: &str) -> bool {
-    // Normalize URL: remove protocol and trailing slashes
-    let normalized_url = url
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_start_matches("git@")
-        .replace(':', "/")
-        .trim_end_matches('/')
-        .trim_end_matches(".git")
-        .to_lowercase();
-
-    let normalized_pattern = pattern
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .to_lowercase();
-
-    // Handle wildcard patterns
-    if normalized_pattern.ends_with("/*") {
-        let prefix = normalized_pattern.trim_end_matches("/*");
-        normalized_url.starts_with(prefix)
-    } else if normalized_pattern.contains('*') {
-        // Simple glob matching for patterns like "github.com/*/repo"
-        let parts: Vec<&str> = normalized_pattern.split('*').collect();
-        if parts.len() == 2 {
-            normalized_url.starts_with(parts[0]) && normalized_url.ends_with(parts[1])
-        } else {
-            normalized_url == normalized_pattern
-        }
-    } else {
-        normalized_url == normalized_pattern
-            || normalized_url.starts_with(&format!("{}/", normalized_pattern))
     }
 }
 

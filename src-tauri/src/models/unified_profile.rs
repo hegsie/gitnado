@@ -742,17 +742,50 @@ impl UnifiedProfilesConfigV2 {
     }
 }
 
+fn normalize_remote_url_for_matching(url: &str) -> String {
+    if url.contains("://") {
+        if let Ok(parsed) = url::Url::parse(url) {
+            if let Some(host) = parsed.host_str() {
+                let path = parsed.path().trim_start_matches('/').trim_end_matches('/');
+                let path = path
+                    .strip_suffix(".git")
+                    .unwrap_or(path)
+                    .trim_end_matches('/');
+                return if path.is_empty() {
+                    host.to_lowercase()
+                } else {
+                    format!("{}/{}", host.to_lowercase(), path.to_lowercase())
+                };
+            }
+        }
+    } else if let Some((authority, raw_path)) = url.split_once(':') {
+        let host = authority
+            .rsplit_once('@')
+            .map(|(_, host)| host)
+            .unwrap_or(authority);
+        let path = raw_path.trim_start_matches('/').trim_end_matches('/');
+        let path = path
+            .strip_suffix(".git")
+            .unwrap_or(path)
+            .trim_end_matches('/');
+        return if path.is_empty() {
+            host.to_lowercase()
+        } else {
+            format!("{}/{}", host.to_lowercase(), path.to_lowercase())
+        };
+    }
+
+    let trimmed = url.trim_end_matches('/');
+    trimmed
+        .strip_suffix(".git")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
 /// Check if a URL matches a glob-like pattern
 pub fn url_matches_pattern(url: &str, pattern: &str) -> bool {
-    // Normalize URL: remove protocol and trailing slashes
-    let normalized_url = url
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_start_matches("git@")
-        .replace(':', "/")
-        .trim_end_matches('/')
-        .trim_end_matches(".git")
-        .to_lowercase();
+    let normalized_url = normalize_remote_url_for_matching(url);
 
     let normalized_pattern = pattern
         .trim_start_matches("https://")
@@ -810,8 +843,13 @@ mod tests {
         profile.url_patterns = vec!["github.com/company/*".to_string()];
 
         assert!(profile.matches_url("https://github.com/company/repo"));
+        assert!(profile.matches_url("https://alice@github.com/company/repo.git"));
+        assert!(profile.matches_url("https://alice:tok@github.com:443/company/repo.git/"));
+        assert!(profile.matches_url("ssh://git@github.com:22/company/repo.git"));
+        assert!(profile.matches_url("git+ssh://git@github.com/company/repo.git"));
         assert!(profile.matches_url("git@github.com:company/repo.git"));
-        assert!(!profile.matches_url("https://github.com/personal/repo"));
+        assert!(profile.matches_url("org-user@github.com:company/repo.git/"));
+        assert!(!profile.matches_url("https://alice@github.com/personal/repo.git"));
     }
 
     #[test]

@@ -411,36 +411,49 @@ pub async fn detect_github_repo(
     .await
 }
 
-/// Parse GitHub URL to extract owner and repo
-fn parse_github_url(url: &str) -> Option<(String, String)> {
-    // Handle SCP-style SSH format: git@github.com:owner/repo.git
-    if let Some(path) = url.strip_prefix("git@github.com:") {
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        let mut parts = path.split('/').filter(|s| !s.is_empty());
-        let owner = parts.next()?;
-        let repo = parts.next()?;
-        if parts.next().is_none() {
-            return Some((owner.to_string(), repo.to_string()));
-        }
+fn parse_owner_repo(path: &str) -> Option<(String, String)> {
+    let mut segments = path.split('/').filter(|s| !s.is_empty());
+    let owner = segments.next()?;
+    let raw_repo = segments.next()?;
+    if segments.next().is_some() {
         return None;
     }
+    let repo = raw_repo.strip_suffix(".git").unwrap_or(raw_repo);
+    if repo.is_empty() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
 
-    // Handle standard URLs (https://, http://, ssh://, git://), including userinfo and explicit ports
-    if let Ok(parsed) = url::Url::parse(url) {
-        let is_supported_scheme = matches!(parsed.scheme(), "https" | "http" | "ssh" | "git");
+/// Parse GitHub URL to extract owner and repo
+fn parse_github_url(url: &str) -> Option<(String, String)> {
+    // Handle standard URLs (https://, http://, ssh://, git://, git+ssh://, ssh+git://),
+    // including userinfo and explicit ports.
+    if url.contains("://") {
+        let parsed = url::Url::parse(url).ok()?;
+        let is_supported_scheme = matches!(
+            parsed.scheme(),
+            "https" | "http" | "ssh" | "git" | "git+ssh" | "ssh+git"
+        );
         let is_github_host = parsed
             .host_str()
             .is_some_and(|host| host.eq_ignore_ascii_case("github.com"));
 
         if is_supported_scheme && is_github_host {
-            let mut segments = parsed.path_segments()?.filter(|s| !s.is_empty());
-            let owner = segments.next()?;
-            let repo = segments.next()?;
-            let repo = repo.strip_suffix(".git").unwrap_or(repo);
-            if !repo.is_empty() {
-                return Some((owner.to_string(), repo.to_string()));
-            }
+            return parse_owner_repo(parsed.path());
         }
+        return None;
+    }
+
+    // Handle SCP-style SSH format: [user@]github.com:owner/repo(.git)
+    let (authority, path) = url.split_once(':')?;
+    let host = match authority.split_once('@') {
+        Some((user, host)) if !user.is_empty() => host,
+        Some(_) => return None,
+        None => authority,
+    };
+    if host.eq_ignore_ascii_case("github.com") {
+        return parse_owner_repo(path);
     }
 
     None
@@ -3422,6 +3435,14 @@ mod tests {
             parse_github_url("ssh://git@github.com:22/owner/repo"),
             Some(("owner".to_string(), "repo".to_string()))
         );
+        assert_eq!(
+            parse_github_url("git+ssh://git@github.com/owner/repo.git"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_url("ssh+git://git@github.com/owner/repo.git"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
     }
 
     #[test]
@@ -3431,11 +3452,43 @@ mod tests {
             Some(("owner".to_string(), "repo".to_string()))
         );
         assert_eq!(
-            parse_github_url("https://GITHUB.COM/owner/repo.git"),
+            parse_github_url("http://github.com/owner/repo.git"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_url("HTTPS://GITHUB.COM/owner/repo.git"),
             Some(("owner".to_string(), "repo".to_string()))
         );
         assert_eq!(
             parse_github_url("git://github.com/owner/repo.git"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_parse_github_url_scp_variants_and_trailing_slashes() {
+        assert_eq!(
+            parse_github_url("git@GITHUB.COM:owner/repo.git"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_url("org-user@github.com:owner/repo.git"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_url("github.com:owner/repo.git"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_url("git@github.com:owner/repo.git/"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_url("https://github.com/owner/repo.git/"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_url("https://github.com/owner/repo/"),
             Some(("owner".to_string(), "repo".to_string()))
         );
     }
@@ -3446,10 +3499,28 @@ mod tests {
             parse_github_url("https://evil.com/github.com/owner/repo.git"),
             None
         );
+        assert_eq!(
+            parse_github_url("https://notgithub.com/owner/repo.git"),
+            None
+        );
+        assert_eq!(
+            parse_github_url("https://github.com.evil.com/owner/repo.git"),
+            None
+        );
         assert_eq!(parse_github_url("ftp://github.com/owner/repo.git"), None);
         assert_eq!(parse_github_url("https://github.com/owner"), None);
         assert_eq!(parse_github_url("https://github.com/owner/.git"), None);
+        assert_eq!(parse_github_url("git@github.com:owner/.git/"), None);
+        assert_eq!(parse_github_url("@github.com:owner/repo.git"), None);
         assert_eq!(parse_github_url("git@github.com:owner/repo/extra"), None);
+        assert_eq!(
+            parse_github_url("https://github.com/owner/repo/extra"),
+            None
+        );
+        assert_eq!(
+            parse_github_url("ssh://git@github.com/owner/repo/extra"),
+            None
+        );
     }
 
     // ========================================================================
