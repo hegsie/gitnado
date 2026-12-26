@@ -281,6 +281,14 @@ describe('settings.store', () => {
       expect(settingsStore.getState().wordWrap).to.be.false;
     });
 
+    it('should toggle full-file diff mode', () => {
+      expect(settingsStore.getState().diffShowFullFile).to.be.false;
+      settingsStore.getState().setDiffShowFullFile(true);
+      expect(settingsStore.getState().diffShowFullFile).to.be.true;
+      settingsStore.getState().setDiffShowFullFile(false);
+      expect(settingsStore.getState().diffShowFullFile).to.be.false;
+    });
+
     it('should set the diff whitespace mode', () => {
       settingsStore.getState().setDiffIgnoreWhitespace('all');
       expect(settingsStore.getState().diffIgnoreWhitespace).to.equal('all');

@@ -11,6 +11,7 @@ import {
   DIFF_WHITESPACE_MODES,
   MIN_DIFF_CONTEXT_LINES,
   MAX_DIFF_CONTEXT_LINES,
+  FULL_FILE_CONTEXT_LINES,
 } from '../../stores/settings.store.ts';
 import type { DiffWhitespaceMode } from '../../types/api.types.ts';
 import { CodeRenderMixin } from '../../mixins/code-render-mixin.ts';
@@ -1075,6 +1076,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   @state() private ignoreWhitespace: DiffWhitespaceMode =
     settingsStore.getState().diffIgnoreWhitespace;
   @state() private contextLines: number = settingsStore.getState().diffContextLines;
+  @state() private showFullFile: boolean = settingsStore.getState().diffShowFullFile;
   @state() private editMode = false;
   @state() private editContent = '';
   @state() private originalContent = '';
@@ -1103,6 +1105,8 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   private flatLines: FlatDiffItem[] = [];
   private diffScrollTop = 0;
   private diffRequestId = 0;
+  private splitScrollSyncingFrom: 'left' | 'right' | null = null;
+  private splitScrollSyncFrame: number | null = null;
   // Reactive: the stage/unstage buttons bind `?disabled` to it, so a second
   // click while a mutation is in flight is visibly refused rather than
   // silently dropped by the guards in the handlers below.
@@ -1237,16 +1241,19 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     this.wordWrap = initial.wordWrap;
     this.ignoreWhitespace = initial.diffIgnoreWhitespace;
     this.contextLines = initial.diffContextLines;
+    this.showFullFile = initial.diffShowFullFile;
     this.settingsUnsubscribe = settingsStore.subscribe((state) => {
       this.wordWrap = state.wordWrap;
-      // Whitespace mode and context lines change what the backend renders, so
-      // they need a re-fetch — but only when they actually changed, or every
-      // unrelated settings write (theme, font size, ...) would reload the diff.
+      // Whitespace mode, context lines and full-file mode change what the
+      // backend renders, so they need a re-fetch — but only when they actually
+      // changed, or every unrelated settings write would reload the diff.
       const diffOptionsChanged =
         state.diffIgnoreWhitespace !== this.ignoreWhitespace ||
-        state.diffContextLines !== this.contextLines;
+        state.diffContextLines !== this.contextLines ||
+        state.diffShowFullFile !== this.showFullFile;
       this.ignoreWhitespace = state.diffIgnoreWhitespace;
       this.contextLines = state.diffContextLines;
+      this.showFullFile = state.diffShowFullFile;
       if (diffOptionsChanged) void this.reloadDiff();
     });
     this.addEventListener('keydown', this.handleKeydown);
@@ -1262,6 +1269,11 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     this.removeEventListener('keydown', this.handleKeydown);
     this.settingsUnsubscribe?.();
     this.settingsUnsubscribe = null;
+    if (this.splitScrollSyncFrame !== null) {
+      cancelAnimationFrame(this.splitScrollSyncFrame);
+      this.splitScrollSyncFrame = null;
+    }
+    this.splitScrollSyncingFrom = null;
   }
 
   willUpdate(changedProperties: Map<string, unknown>): void {
@@ -1454,7 +1466,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
    */
   private diffRenderOptions(): gitService.DiffRenderOptions {
     return {
-      contextLines: this.contextLines,
+      contextLines: this.showFullFile ? FULL_FILE_CONTEXT_LINES : this.contextLines,
       ignoreWhitespace: this.ignoreWhitespace,
     };
   }
@@ -1596,6 +1608,37 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     // Writing the shared setting keeps the Settings dialog toggle and this button
     // in step; the store subscription updates `this.wordWrap`.
     settingsStore.getState().setWordWrap(!this.wordWrap);
+  }
+
+  private toggleShowFullFile(): void {
+    settingsStore.getState().setDiffShowFullFile(!this.showFullFile);
+  }
+
+  private handleSplitPaneScroll(e: Event, side: 'left' | 'right'): void {
+    const source = e.currentTarget as HTMLElement | null;
+    if (!source) return;
+    if (this.splitScrollSyncingFrom && this.splitScrollSyncingFrom !== side) {
+      return;
+    }
+    const otherSelector = side === 'left' ? '.split-pane-right' : '.split-pane-left';
+    const target = this.shadowRoot?.querySelector<HTMLElement>(otherSelector);
+    if (!target) return;
+
+    const topChanged = target.scrollTop !== source.scrollTop;
+    const leftChanged = target.scrollLeft !== source.scrollLeft;
+    if (!topChanged && !leftChanged) return;
+
+    this.splitScrollSyncingFrom = side;
+    if (topChanged) target.scrollTop = source.scrollTop;
+    if (leftChanged) target.scrollLeft = source.scrollLeft;
+
+    if (this.splitScrollSyncFrame !== null) {
+      cancelAnimationFrame(this.splitScrollSyncFrame);
+    }
+    this.splitScrollSyncFrame = requestAnimationFrame(() => {
+      this.splitScrollSyncingFrom = null;
+      this.splitScrollSyncFrame = null;
+    });
   }
 
   private handleIgnoreWhitespaceChange(e: Event): void {
@@ -3317,11 +3360,17 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
     return html`
       <div class="split-container ${this.wordWrap ? 'word-wrap' : ''} ${this.lineSelectionMode ? 'line-selection-mode' : ''}">
-        <div class="split-pane">
+        <div
+          class="split-pane split-pane-left"
+          @scroll=${(e: Event) => this.handleSplitPaneScroll(e, 'left')}
+        >
           <div class="split-pane-header">Original</div>
           ${splitLines.map((sl) => this.renderSplitLineCell(sl, 'left'))}
         </div>
-        <div class="split-pane">
+        <div
+          class="split-pane split-pane-right"
+          @scroll=${(e: Event) => this.handleSplitPaneScroll(e, 'right')}
+        >
           <div class="split-pane-header">Modified</div>
           ${splitLines.map((sl) => this.renderSplitLineCell(sl, 'right'))}
         </div>
@@ -3683,12 +3732,29 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
               min=${MIN_DIFF_CONTEXT_LINES}
               max=${MAX_DIFF_CONTEXT_LINES}
               step="1"
+              ?disabled=${this.showFullFile}
               aria-label="Lines of context around each change"
               title="Lines of unchanged context shown around each change (${MIN_DIFF_CONTEXT_LINES}-${MAX_DIFF_CONTEXT_LINES})"
               .value=${String(this.contextLines)}
               @change=${this.handleContextLinesChange}
             />
           </div>
+          <button
+            class="view-btn ${this.showFullFile ? 'active' : ''}"
+            aria-label="Show whole file"
+            aria-pressed=${String(this.showFullFile)}
+            @click=${this.toggleShowFullFile}
+            title=${this.showFullFile
+              ? 'Showing whole file (click to collapse to hunks)'
+              : 'Show whole file instead of collapsed hunks'}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="8" y1="13" x2="16" y2="13"></line>
+              <line x1="8" y1="17" x2="16" y2="17"></line>
+            </svg>
+          </button>
           <button
             class="view-btn ${this.wordWrap ? 'active' : ''}"
             @click=${this.toggleWordWrap}

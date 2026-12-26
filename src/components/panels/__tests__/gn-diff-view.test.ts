@@ -2137,6 +2137,90 @@ describe('gn-diff-view', () => {
       expect(findCommands('get_file_diff').length, 'word wrap needs no new diff').to.equal(0);
     });
 
+    it('toggles whole-file diff mode, disables context input, and sends full-file context', async () => {
+      settingsStore.getState().setDiffShowFullFile(false);
+      settingsStore.getState().setDiffContextLines(5);
+      const el = await renderDiffView();
+      await settleAsyncUpdates(el);
+      clearHistory();
+
+      const getFullFileBtn = () =>
+        el.shadowRoot!.querySelector<HTMLButtonElement>('button[aria-label="Show whole file"]');
+      expect(getFullFileBtn(), 'whole-file toggle button exists').to.not.be.null;
+      expect(getFullFileBtn()!.getAttribute('aria-pressed')).to.equal('false');
+      expect(contextInput(el).disabled).to.be.false;
+
+      getFullFileBtn()!.click();
+      await settleAsyncUpdates(el);
+
+      expect(settingsStore.getState().diffShowFullFile).to.be.true;
+      expect(getFullFileBtn()!.getAttribute('aria-pressed')).to.equal('true');
+      expect(contextInput(el).disabled).to.be.true;
+      expect(lastArgs('get_file_diff').contextLines).to.equal(1_000_000);
+
+      clearHistory();
+      getFullFileBtn()!.click();
+      await settleAsyncUpdates(el);
+
+      expect(settingsStore.getState().diffShowFullFile).to.be.false;
+      expect(getFullFileBtn()!.getAttribute('aria-pressed')).to.equal('false');
+      expect(contextInput(el).disabled).to.be.false;
+      expect(lastArgs('get_file_diff').contextLines).to.equal(5);
+    });
+
+    it('synchronizes vertical and horizontal scroll between split view panes', async () => {
+      const el = await renderDiffView();
+      await settleAsyncUpdates(el);
+
+      const splitBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('button[title="Split view"]');
+      expect(splitBtn).to.not.be.null;
+      splitBtn!.click();
+      await settleAsyncUpdates(el);
+
+      const leftPane = el.shadowRoot!.querySelector<HTMLElement>('.split-pane-left')!;
+      const rightPane = el.shadowRoot!.querySelector<HTMLElement>('.split-pane-right')!;
+      expect(leftPane).to.not.be.null;
+      expect(rightPane).to.not.be.null;
+
+      // Override scroll properties since test viewport content may not overflow
+      let leftTop = 120;
+      let leftLeft = 40;
+      let rightTop = 0;
+      let rightLeft = 0;
+      Object.defineProperty(leftPane, 'scrollTop', {
+        get: () => leftTop,
+        set: (v: number) => { leftTop = v; },
+        configurable: true,
+      });
+      Object.defineProperty(leftPane, 'scrollLeft', {
+        get: () => leftLeft,
+        set: (v: number) => { leftLeft = v; },
+        configurable: true,
+      });
+      Object.defineProperty(rightPane, 'scrollTop', {
+        get: () => rightTop,
+        set: (v: number) => { rightTop = v; },
+        configurable: true,
+      });
+      Object.defineProperty(rightPane, 'scrollLeft', {
+        get: () => rightLeft,
+        set: (v: number) => { rightLeft = v; },
+        configurable: true,
+      });
+
+      leftPane.dispatchEvent(new Event('scroll'));
+      expect(rightTop).to.equal(120);
+      expect(rightLeft).to.equal(40);
+
+      // Wait one animation frame for sync lock to clear, then scroll right -> left
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      rightTop = 260;
+      rightLeft = 15;
+      rightPane.dispatchEvent(new Event('scroll'));
+      expect(leftTop).to.equal(260);
+      expect(leftLeft).to.equal(15);
+    });
+
     it('shows the loading state while the re-fetch is in flight', async () => {
       const el = await renderDiffView();
       await settleAsyncUpdates(el);
