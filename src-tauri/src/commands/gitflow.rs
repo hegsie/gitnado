@@ -836,6 +836,14 @@ async fn finish_release_like(
             .find_branch(&master, git2::BranchType::Local)
             .map_err(|_| GitnadoError::BranchNotFound(master.clone()))?;
         let master_obj = master_branch.get().peel(git2::ObjectType::Commit)?;
+        // Validate develop branch exists and resolves to a commit BEFORE checking
+        // out master, merging, or creating the release/hotfix tag. Otherwise a
+        // missing or renamed develop branch fails only after master has already
+        // been mutated and tagged.
+        repo.find_branch(&develop, git2::BranchType::Local)
+            .map_err(|_| GitnadoError::BranchNotFound(develop.clone()))?
+            .get()
+            .peel(git2::ObjectType::Commit)?;
         // post-checkout — see gitflow_finish_feature.
         let old_head = crate::commands::hooks::head_oid_string(&repo);
         repo.checkout_tree(&master_obj, None)?;
@@ -2934,5 +2942,55 @@ mod tests {
         assert!(git_repo
             .find_branch("release/6.0.0", git2::BranchType::Local)
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_finish_release_and_hotfix_refuse_before_mutating_master_when_develop_missing() {
+        let repo = TestRepo::with_initial_commit();
+        let master = repo.current_branch();
+        init_gitflow(repo.path_str(), None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+
+        gitflow_start_release(repo.path_str(), "7.0.0".to_string())
+            .await
+            .unwrap();
+        repo.create_commit("Release work", &[("rel7.txt", "7")]);
+
+        // Delete develop branch while on release/7.0.0
+        {
+            let git_repo = repo.repo();
+            let mut dev = git_repo
+                .find_branch("develop", git2::BranchType::Local)
+                .unwrap();
+            dev.delete().unwrap();
+        }
+        let master_before = repo
+            .repo()
+            .refname_to_id(&format!("refs/heads/{}", master))
+            .unwrap();
+
+        let err = gitflow_finish_release(repo.path_str(), "7.0.0".to_string(), None, Some(true))
+            .await
+            .expect_err("finish_release must fail when develop is missing");
+        assert!(matches!(err, GitnadoError::BranchNotFound(ref b) if b == "develop"));
+
+        let git_repo = repo.repo();
+        assert_eq!(
+            git_repo
+                .refname_to_id(&format!("refs/heads/{}", master))
+                .unwrap(),
+            master_before,
+            "master must not be merged when develop is missing"
+        );
+        assert!(
+            git_repo.find_reference("refs/tags/v7.0.0").is_err(),
+            "release tag must not be created when develop is missing"
+        );
+        assert_eq!(
+            repo.current_branch(),
+            "release/7.0.0",
+            "HEAD must remain on release branch"
+        );
     }
 }

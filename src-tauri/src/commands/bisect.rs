@@ -418,6 +418,13 @@ pub async fn bisect_start(
     crate::utils::blocking_git(move || {
         let repo_path = Path::new(&path);
 
+        if let Some(bad) = &bad_commit {
+            crate::utils::reject_flag_like(bad, "Bad commit")?;
+        }
+        if let Some(good) = &good_commit {
+            crate::utils::reject_flag_like(good, "Good commit")?;
+        }
+
         // Start bisect
         run_git_command(repo_path, &["bisect", "start"])?;
 
@@ -529,6 +536,10 @@ pub async fn bisect_bad(path: String, commit: Option<String>) -> Result<BisectSt
 
         let (term_bad, _) = session_terms(repo_path);
 
+        if let Some(c) = &commit {
+            crate::utils::reject_flag_like(c, "Commit")?;
+        }
+
         let args: Vec<&str> = match &commit {
             Some(c) => vec!["bisect", term_bad.as_str(), c.as_str()],
             None => vec!["bisect", term_bad.as_str()],
@@ -563,6 +574,10 @@ pub async fn bisect_good(path: String, commit: Option<String>) -> Result<BisectS
 
         let (_, term_good) = session_terms(repo_path);
 
+        if let Some(c) = &commit {
+            crate::utils::reject_flag_like(c, "Commit")?;
+        }
+
         let args: Vec<&str> = match &commit {
             Some(c) => vec!["bisect", term_good.as_str(), c.as_str()],
             None => vec!["bisect", term_good.as_str()],
@@ -594,6 +609,10 @@ pub async fn bisect_good(path: String, commit: Option<String>) -> Result<BisectS
 pub async fn bisect_skip(path: String, commit: Option<String>) -> Result<BisectStepResult> {
     crate::utils::blocking_git(move || {
         let repo_path = Path::new(&path);
+
+        if let Some(c) = &commit {
+            crate::utils::reject_flag_like(c, "Commit")?;
+        }
 
         let args: Vec<&str> = match &commit {
             Some(c) => vec!["bisect", "skip", c.as_str()],
@@ -1471,5 +1490,31 @@ Date:   Mon Jan 1 12:00:00 2024 +0000
             culprit_commit(&repo.path, "0000000000000000000000000000000000000000").is_none(),
             "status must stay Ok with no culprit rather than erroring"
         );
+    }
+
+    #[tokio::test]
+    async fn test_bisect_rejects_flag_like_commits() {
+        let repo = TestRepo::with_initial_commit();
+        assert!(
+            bisect_start(repo.path_str(), Some("--bad".to_string()), None)
+                .await
+                .is_err()
+        );
+        assert!(
+            bisect_start(repo.path_str(), None, Some("--good".to_string()))
+                .await
+                .is_err()
+        );
+        assert!(!is_bisect_active(&repo.path));
+
+        assert!(bisect_bad(repo.path_str(), Some("--flag".to_string()))
+            .await
+            .is_err());
+        assert!(bisect_good(repo.path_str(), Some("--flag".to_string()))
+            .await
+            .is_err());
+        assert!(bisect_skip(repo.path_str(), Some("--flag".to_string()))
+            .await
+            .is_err());
     }
 }

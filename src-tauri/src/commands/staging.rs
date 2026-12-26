@@ -452,11 +452,12 @@ pub async fn discard_changes(path: String, paths: Vec<String>) -> Result<()> {
             if in_index {
                 // Tracked - restore the worktree from the staged (index) version.
                 index_paths.push(file_path);
-            } else if !in_head {
-                // Untracked - need to delete it.
+            } else if !in_head || std::fs::symlink_metadata(&full_path).is_ok() {
+                // Untracked (or a new working-tree file recreated at a path whose
+                // deletion is already staged in the index) - need to delete it.
                 untracked_paths.push(full_path);
             }
-            // in_head && !in_index: staged deletion, nothing to discard.
+            // in_head && !in_index && absent on disk: staged deletion, nothing to discard.
         }
 
         // An untracked ENTRY can be an entire repository: libgit2 does not descend
@@ -2207,5 +2208,35 @@ mod tests {
         assert!(discard_hunk_by_index(repo.path_str(), "g.txt".into(), 5)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_discard_changes_removes_recreated_untracked_file_over_staged_deletion() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("add tracked file", &[("recreated.txt", "original\n")]);
+
+        // Delete tracked file and stage the deletion
+        std::fs::remove_file(repo.path.join("recreated.txt")).unwrap();
+        stage_files(repo.path_str(), vec!["recreated.txt".to_string()])
+            .await
+            .unwrap();
+
+        // Recreate a new untracked file at the same path
+        std::fs::write(repo.path.join("recreated.txt"), "brand new untracked\n").unwrap();
+
+        // Discarding the working-tree change should remove the recreated file
+        // while keeping the staged deletion in the index.
+        discard_changes(repo.path_str(), vec!["recreated.txt".to_string()])
+            .await
+            .unwrap();
+
+        assert!(
+            !repo.path.join("recreated.txt").exists(),
+            "recreated untracked file must be removed by discard_changes"
+        );
+        let status = get_status(repo.path_str()).await.unwrap();
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].path, "recreated.txt");
+        assert!(status[0].is_staged, "staged deletion must remain staged");
     }
 }

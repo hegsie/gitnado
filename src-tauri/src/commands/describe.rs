@@ -3,7 +3,6 @@
 //! Provides functionality to describe commits using tags
 
 use std::path::Path;
-use std::process::Command;
 use tauri::command;
 
 use crate::error::{GitnadoError, Result};
@@ -120,7 +119,7 @@ pub async fn describe(
         }
 
         // Build the git describe command
-        let mut cmd = Command::new("git");
+        let mut cmd = crate::utils::create_command("git");
         cmd.current_dir(&path);
         // Pinned to the C locale so the "nothing tags this commit" failure below
         // is recognizable by its wording on a machine with git's translations
@@ -163,6 +162,7 @@ pub async fn describe(
 
         // Add the commitish if provided (must be last)
         if let Some(ref commit) = commitish {
+            crate::utils::reject_flag_like(commit, "Commit")?;
             cmd.arg(commit);
         }
 
@@ -680,5 +680,27 @@ mod tests {
                 || desc.description.contains("master")
                 || desc.description.contains("main")
         );
+    }
+
+    #[tokio::test]
+    async fn test_describe_rejects_flag_like_commitish() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_tag("v1.0.0");
+
+        let err = describe(
+            repo.path_str(),
+            Some("--dirty=injected".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("must not start with '-'"));
     }
 }
