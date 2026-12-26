@@ -129,4 +129,41 @@ describe('gn-ssh-dialog', () => {
     const toasts = uiStore.getState().toasts;
     expect(toasts.some((t) => t.type === 'success' && t.message.includes('id_ed25519'))).to.be.true;
   });
+
+  it('guards against concurrent delete clicks and supports Enter-to-submit on generate form', async () => {
+    const el = await fixture<GnSshDialog>(
+      html`<gn-ssh-dialog ?open=${true}></gn-ssh-dialog>`,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    const internal = el as unknown as {
+      deletingKey: string | null;
+      handleDeleteKey: (key: SshKey) => Promise<void>;
+      activeTab: string;
+      generateEmail: string;
+      handleGenerateKey: () => Promise<void>;
+    };
+
+    // Simulate an in-flight delete; a second call should be a no-op
+    internal.deletingKey = 'id_ed25519';
+    await internal.handleDeleteKey(mockKeys[0]);
+    expect(mockKeys.length).to.equal(1);
+    internal.deletingKey = null;
+
+    // Switch to generate tab and press Enter on email input
+    internal.activeTab = 'generate';
+    internal.generateEmail = 'dev@example.com';
+    await el.updateComplete;
+
+    let generatedCalled = false;
+    internal.handleGenerateKey = async () => {
+      generatedCalled = true;
+    };
+
+    const emailInput = el.shadowRoot!.querySelector('input[type="email"]') as HTMLInputElement;
+    expect(emailInput).to.not.be.null;
+    emailInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(generatedCalled).to.be.true;
+  });
 });

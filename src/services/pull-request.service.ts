@@ -68,6 +68,10 @@ export interface SidebarPullRequest {
   sourceBranch: string;
   targetBranch: string;
   draft: boolean;
+  /** Optional head commit SHA when provided by the hosting API. */
+  headSha?: string;
+  /** Optional normalized PR state ('open' | 'closed' | 'merged'). */
+  state?: 'open' | 'closed' | 'merged';
   /**
    * Short merge/review status, ONLY where the provider's existing list command
    * already returns one (GitHub's `mergeable`, GitLab's `mergeStatus`). Null
@@ -224,16 +228,33 @@ export async function getProviderToken(
       return result.success ? (result.data ?? null) : null;
     }
     case 'gitlab': {
-      const account = getActiveProfilePreferredAccount('gitlab');
-      if (!account) return null;
-      // Refresh against the instance the ACCOUNT was created on, never the
-      // detected repo's instance — same guard as gn-gitlab-dialog.
-      const stored = getAccountById(account.id);
+      const targetInstance = normalizeProviderUrl(target.gitlab?.instanceUrl);
+      const preferred = getActiveProfilePreferredAccount('gitlab');
+      const allGitLab = unifiedProfileStore
+        .getState()
+        .accounts.filter((a) => a.integrationType === 'gitlab');
+      const candidates = preferred
+        ? [preferred, ...allGitLab.filter((a) => a.id !== preferred.id)]
+        : allGitLab;
+      // Never send a token configured for one GitLab instance to a different
+      // instance host (same guard as gn-gitlab-dialog).
+      const matching = candidates.find((candidate) => {
+        const stored = getAccountById(candidate.id) ?? candidate;
+        const accountInstance =
+          stored.config.type === 'gitlab'
+            ? normalizeProviderUrl(stored.config.instanceUrl)
+            : '';
+        if (!targetInstance) return true;
+        if (!accountInstance) return targetInstance === 'https://gitlab.com';
+        return accountInstance === targetInstance;
+      });
+      if (!matching) return null;
+      const stored = getAccountById(matching.id) ?? matching;
       const instanceUrl =
-        stored?.config.type === 'gitlab' ? stored.config.instanceUrl : undefined;
+        stored.config.type === 'gitlab' ? stored.config.instanceUrl : undefined;
       return credentialService.getFreshAccountToken(
         'gitlab',
-        account.id,
+        matching.id,
         'gitlab',
         instanceUrl || undefined,
       );
@@ -244,14 +265,59 @@ export async function getProviderToken(
       return credentialService.getFreshAccountToken('bitbucket', account.id, 'bitbucket');
     }
     case 'azure-devops': {
-      const account = getActiveProfilePreferredAccount('azure-devops');
-      const token = account
-        ? await credentialService.getFreshAccountToken('azure-devops', account.id, 'azure')
-        : null;
-      return token ?? (await credentialService.AzureDevOpsCredentials.getToken());
+      const targetOrg = normalizeProviderOrg(target.ado?.organization);
+      const preferred = getActiveProfilePreferredAccount('azure-devops');
+      const allAdo = unifiedProfileStore
+        .getState()
+        .accounts.filter((a) => a.integrationType === 'azure-devops');
+      const candidates = preferred
+        ? [preferred, ...allAdo.filter((a) => a.id !== preferred.id)]
+        : allAdo;
+      const getOrg = (candidate: (typeof candidates)[number]): string => {
+        const stored = getAccountById(candidate.id) ?? candidate;
+        return stored.config.type === 'azure-devops'
+          ? normalizeProviderOrg(stored.config.organization)
+          : '';
+      };
+      // Match the dialog's exact priority order:
+      // 1. exact organization match (preferred first, then others)
+      // 2. unscoped/blank organization account (preferred first, then others)
+      const exactMatch = targetOrg
+        ? candidates.find((c) => getOrg(c) === targetOrg)
+        : undefined;
+      const unscopedMatch = candidates.find((c) => !getOrg(c));
+      const matching = exactMatch ?? unscopedMatch;
+      if (matching) {
+        const token = await credentialService.getFreshAccountToken(
+          'azure-devops',
+          matching.id,
+          'azure',
+        );
+        if (token) return token;
+        // Account matched (exact or unscoped) but has no per-account token yet:
+        // fall back to legacy global ADO token just like gn-azure-devops-dialog.
+        return credentialService.AzureDevOpsCredentials.getToken();
+      }
+      // Fall back to legacy global ADO token only when no org-scoped accounts
+      // exist; if every account belongs to a different org, never leak it.
+      if (candidates.length === 0) {
+        return credentialService.AzureDevOpsCredentials.getToken();
+      }
+      return null;
     }
   }
 }
+
+function normalizeProviderUrl(url?: string | null): string {
+  return (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function normalizeProviderOrg(org?: string | null): string {
+  return (org ?? '').trim().toLowerCase();
+}
+
+const MAX_PAGINATION_PAGES = 50;
+const BITBUCKET_MAX_PAGELEN = 50;
 
 /**
  * Open requests for a detected provider, normalised.
@@ -264,6 +330,7 @@ export async function listOpenPullRequests(
   target: PullRequestProviderTarget,
   token: string | null,
   pageSize: number = SIDEBAR_PAGE_SIZE,
+  paginateAll: boolean = false,
 ): Promise<CommandResult<SidebarPullRequest[]>> {
   switch (target.provider) {
     case 'github': {
@@ -277,9 +344,27 @@ export async function listOpenPullRequests(
         token,
       );
       if (!result.success) return { success: false, error: result.error };
+      const allPrs = [...(result.data ?? [])];
+      let page = 1;
+      let lastBatchSize = allPrs.length;
+      while (paginateAll && lastBatchSize === pageSize && page < MAX_PAGINATION_PAGES) {
+        page += 1;
+        const next = await gitService.listPullRequests(
+          repo.owner,
+          repo.repo,
+          'open',
+          pageSize,
+          page,
+          token,
+        );
+        if (!next.success) return { success: false, error: next.error };
+        const items = next.data ?? [];
+        allPrs.push(...items);
+        lastBatchSize = items.length;
+      }
       return {
         success: true,
-        data: (result.data ?? []).map((pr) => ({
+        data: allPrs.map((pr) => ({
           key: `github-${pr.number}`,
           number: pr.number,
           title: pr.title,
@@ -305,6 +390,181 @@ export async function listOpenPullRequests(
         token,
       );
       if (!result.success) return { success: false, error: result.error };
+      const allPrs = [...(result.data ?? [])];
+      let page = 1;
+      let lastBatchSize = allPrs.length;
+      while (paginateAll && lastBatchSize === pageSize && page < MAX_PAGINATION_PAGES) {
+        page += 1;
+        const next = await gitService.listAdoPullRequests(
+          repo.organization,
+          repo.project,
+          repo.repository,
+          'active',
+          pageSize,
+          token,
+          (page - 1) * pageSize,
+        );
+        if (!next.success) return { success: false, error: next.error };
+        const items = next.data ?? [];
+        allPrs.push(...items);
+        lastBatchSize = items.length;
+      }
+      return {
+        success: true,
+        data: allPrs.map((pr) => ({
+          key: `ado-${pr.pullRequestId}`,
+          number: pr.pullRequestId,
+          title: pr.title,
+          author: pr.createdBy?.displayName || '',
+          url: pr.url,
+          sourceBranch: shortRef(pr.sourceRefName),
+          targetBranch: shortRef(pr.targetRefName),
+          draft: pr.isDraft,
+          headSha: pr.headSha ?? undefined,
+          status: null,
+        })),
+      };
+    }
+    case 'gitlab': {
+      const repo = target.gitlab!;
+      const result = await gitService.listGitLabMergeRequests(
+        repo.instanceUrl,
+        repo.projectPath,
+        'opened',
+        pageSize,
+        token,
+      );
+      if (!result.success) return { success: false, error: result.error };
+      const allMrs = [...(result.data ?? [])];
+      let page = 1;
+      let lastBatchSize = allMrs.length;
+      while (paginateAll && lastBatchSize === pageSize && page < MAX_PAGINATION_PAGES) {
+        page += 1;
+        const next = await gitService.listGitLabMergeRequests(
+          repo.instanceUrl,
+          repo.projectPath,
+          'opened',
+          pageSize,
+          token,
+          page,
+        );
+        if (!next.success) return { success: false, error: next.error };
+        const items = next.data ?? [];
+        allMrs.push(...items);
+        lastBatchSize = items.length;
+      }
+      return {
+        success: true,
+        data: allMrs.map((mr) => ({
+          key: `gitlab-${mr.iid}`,
+          number: mr.iid,
+          title: mr.title,
+          author: mr.author?.name || mr.author?.username || '',
+          url: mr.webUrl,
+          sourceBranch: mr.sourceBranch,
+          targetBranch: mr.targetBranch,
+          draft: mr.draft,
+          headSha: mr.headSha ?? undefined,
+          status: mr.mergeStatus === 'cannot_be_merged' ? 'Conflicts' : null,
+        })),
+      };
+    }
+    case 'bitbucket': {
+      const repo = target.bitbucket!;
+      const effectivePageSize = Math.min(pageSize, BITBUCKET_MAX_PAGELEN);
+      const result = await gitService.listBitbucketPullRequests(
+        repo.workspace,
+        repo.repoSlug,
+        'OPEN',
+        effectivePageSize,
+        token,
+      );
+      if (!result.success) return { success: false, error: result.error };
+      const allPrs = [...(result.data ?? [])];
+      let page = 1;
+      let lastBatchSize = allPrs.length;
+      while (paginateAll && lastBatchSize === effectivePageSize && page < MAX_PAGINATION_PAGES) {
+        page += 1;
+        const next = await gitService.listBitbucketPullRequests(
+          repo.workspace,
+          repo.repoSlug,
+          'OPEN',
+          effectivePageSize,
+          token,
+          page,
+        );
+        if (!next.success) return { success: false, error: next.error };
+        const items = next.data ?? [];
+        allPrs.push(...items);
+        lastBatchSize = items.length;
+      }
+      return {
+        success: true,
+        data: allPrs.map((pr) => ({
+          key: `bitbucket-${pr.id}`,
+          number: pr.id,
+          title: pr.title,
+          author: pr.author?.displayName || pr.author?.username || '',
+          url: pr.url,
+          sourceBranch: pr.sourceBranch,
+          targetBranch: pr.destinationBranch,
+          draft: false,
+          headSha: pr.headSha ?? undefined,
+          status: null,
+        })),
+      };
+    }
+  }
+}
+
+/**
+ * Recently merged requests for a detected provider, normalised for commit-graph badges.
+ */
+export async function listRecentMergedPullRequests(
+  target: PullRequestProviderTarget,
+  token: string | null,
+  pageSize: number = 20,
+): Promise<CommandResult<SidebarPullRequest[]>> {
+  switch (target.provider) {
+    case 'github': {
+      const repo = target.github!;
+      const result = await gitService.listPullRequests(
+        repo.owner,
+        repo.repo,
+        'closed',
+        pageSize,
+        1,
+        token,
+      );
+      if (!result.success) return { success: false, error: result.error };
+      return {
+        success: true,
+        data: (result.data ?? []).map((pr) => ({
+          key: `github-${pr.number}`,
+          number: pr.number,
+          title: pr.title,
+          author: pr.user?.name || pr.user?.login || '',
+          url: pr.htmlUrl,
+          sourceBranch: pr.headRef,
+          targetBranch: pr.baseRef,
+          draft: pr.draft,
+          headSha: pr.headSha,
+          state: pr.mergedAt ? 'merged' : 'closed',
+          status: null,
+        })),
+      };
+    }
+    case 'azure-devops': {
+      const repo = target.ado!;
+      const result = await gitService.listAdoPullRequests(
+        repo.organization,
+        repo.project,
+        repo.repository,
+        'completed',
+        pageSize,
+        token,
+      );
+      if (!result.success) return { success: false, error: result.error };
       return {
         success: true,
         data: (result.data ?? []).map((pr) => ({
@@ -316,6 +576,8 @@ export async function listOpenPullRequests(
           sourceBranch: shortRef(pr.sourceRefName),
           targetBranch: shortRef(pr.targetRefName),
           draft: pr.isDraft,
+          headSha: pr.headSha ?? undefined,
+          state: 'merged',
           status: null,
         })),
       };
@@ -325,7 +587,7 @@ export async function listOpenPullRequests(
       const result = await gitService.listGitLabMergeRequests(
         repo.instanceUrl,
         repo.projectPath,
-        'opened',
+        'merged',
         pageSize,
         token,
       );
@@ -341,7 +603,9 @@ export async function listOpenPullRequests(
           sourceBranch: mr.sourceBranch,
           targetBranch: mr.targetBranch,
           draft: mr.draft,
-          status: mr.mergeStatus === 'cannot_be_merged' ? 'Conflicts' : null,
+          headSha: mr.headSha ?? undefined,
+          state: 'merged',
+          status: null,
         })),
       };
     }
@@ -350,8 +614,8 @@ export async function listOpenPullRequests(
       const result = await gitService.listBitbucketPullRequests(
         repo.workspace,
         repo.repoSlug,
-        'OPEN',
-        pageSize,
+        'MERGED',
+        Math.min(pageSize, BITBUCKET_MAX_PAGELEN),
         token,
       );
       if (!result.success) return { success: false, error: result.error };
@@ -366,6 +630,8 @@ export async function listOpenPullRequests(
           sourceBranch: pr.sourceBranch,
           targetBranch: pr.destinationBranch,
           draft: false,
+          headSha: pr.headSha ?? undefined,
+          state: 'merged',
           status: null,
         })),
       };

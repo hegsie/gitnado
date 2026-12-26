@@ -316,14 +316,15 @@ describe('CanvasRenderer text truncation cache', () => {
 
 describe('CanvasRenderer optional columns', () => {
   type ColumnInternals = {
-    getRightColumnLayout(): {
+    getRightColumnLayout(messageColumnX?: number): {
       timeColumnX: number;
-      statsColumnX: number;
+      statsColumnX: number | null;
       dateColumnX: number | null;
       authorColumnX: number | null;
       messageRightEdge: number;
     };
     formatAbsoluteDate(timestamp: number): string;
+    ctx: CanvasRenderingContext2D;
   };
 
   it('reserves no space for author/date when disabled', () => {
@@ -332,7 +333,8 @@ describe('CanvasRenderer optional columns', () => {
 
     expect(layout.authorColumnX).to.be.null;
     expect(layout.dateColumnX).to.be.null;
-    expect(layout.messageRightEdge).to.equal(layout.statsColumnX - 8);
+    expect(layout.statsColumnX).to.be.a('number');
+    expect(layout.messageRightEdge).to.equal(layout.statsColumnX! - 8);
     renderer.destroy();
   });
 
@@ -342,11 +344,68 @@ describe('CanvasRenderer optional columns', () => {
 
     expect(layout.dateColumnX).to.be.a('number');
     expect(layout.authorColumnX).to.be.a('number');
-    expect(layout.dateColumnX!).to.be.lessThan(layout.statsColumnX);
+    expect(layout.statsColumnX).to.be.a('number');
+    expect(layout.dateColumnX!).to.be.lessThan(layout.statsColumnX!);
     expect(layout.authorColumnX!).to.be.lessThan(layout.dateColumnX!);
     // Message space shrinks to end before the author column
     expect(layout.messageRightEdge).to.equal(layout.authorColumnX! - 8);
     renderer.destroy();
+  });
+
+  it('reclaims stats column width for commit messages when showStatsColumn is false', () => {
+    const withStats = makeRenderer({ showStatsColumn: true, statsColumnWidth: 80 });
+    const withoutStats = makeRenderer({ showStatsColumn: false, statsColumnWidth: 80 });
+
+    const layoutWith = (withStats as unknown as ColumnInternals).getRightColumnLayout();
+    const layoutWithout = (withoutStats as unknown as ColumnInternals).getRightColumnLayout();
+
+    expect(layoutWithout.statsColumnX).to.be.null;
+    expect(layoutWithout.messageRightEdge).to.equal(layoutWithout.timeColumnX - 8);
+    expect(layoutWithout.messageRightEdge - layoutWith.messageRightEdge).to.equal(88);
+    expect(withoutStats.getColumnBoundaries(2, 20).statsStart).to.be.null;
+
+    // Rendering with showStatsColumn: false omits CHANGES header and row stats text
+    withoutStats.setCommitStats(
+      new Map([['c1', { additions: 12, deletions: 3, filesChanged: 1 }]])
+    );
+    const drawnTexts: string[] = [];
+    const internals = withoutStats as unknown as ColumnInternals;
+    const origFillText = internals.ctx.fillText.bind(internals.ctx);
+    internals.ctx.fillText = (text: string, x: number, y: number, maxWidth?: number) => {
+      drawnTexts.push(text);
+      origFillText(text, x, y, maxWidth);
+    };
+    withoutStats.render({
+      nodes: [
+        {
+          oid: 'c1',
+          row: 0,
+          lane: 0,
+          commit: { oid: 'c1', parentIds: [], timestamp: 1, message: 'hello', author: 'a' },
+          childLanes: [],
+          parentLanes: [],
+          colorIndex: 0,
+          hasMissingParents: false,
+        },
+      ],
+      edges: [],
+      range: { startRow: 0, endRow: 0, startLane: 0, endLane: 0 },
+      offsetX: 20,
+      scrollLeft: 0,
+      offsetY: 20,
+      refsByCommit: {},
+      authorEmails: {},
+      maxLane: 0,
+    });
+    internals.ctx.fillText = origFillText;
+
+    expect(drawnTexts).to.include('Graph');
+    expect(drawnTexts).to.include('Commit');
+    expect(drawnTexts).to.not.include('Changes');
+    expect(drawnTexts.some((t) => t.includes('+12'))).to.be.false;
+
+    withStats.destroy();
+    withoutStats.destroy();
   });
 
   it('drops optional columns instead of squeezing the message on narrow canvases', () => {
@@ -701,9 +760,24 @@ describe('CanvasRenderer graph column', () => {
     const column = renderer.getGraphColumnLayout(99, PADDING);
 
     expect(bounds.graphEnd).to.equal(column.right);
-    expect(bounds.refsEnd).to.equal(column.right + 20 + 22 + 8 + 200);
-    expect(bounds.refsEnd).to.be.lessThan(bounds.statsStart);
-    expect(bounds.statsStart).to.be.lessThan(1200);
+    expect(bounds.refsEnd).to.equal(column.right + 20 + 22 + 8 + 160);
+    expect(bounds.statsStart).to.be.a('number');
+    expect(bounds.refsEnd).to.be.lessThan(bounds.statsStart!);
+    expect(bounds.statsStart!).to.be.lessThan(1200);
+    renderer.destroy();
+  });
+
+  it('auto-yields the stats column on narrow viewports so commit subjects stay readable', () => {
+    const renderer = makeWideRenderer(660, { showStatsColumn: true });
+    const bounds = renderer.getColumnBoundaries(1, PADDING);
+    const internals = renderer as unknown as {
+      getRightColumnLayout(messageColumnX?: number): { statsColumnX: number | null; messageRightEdge: number };
+    };
+    const messageColumnX = bounds.refsEnd + 12;
+    const layout = internals.getRightColumnLayout(messageColumnX);
+
+    expect(layout.statsColumnX).to.equal(null);
+    expect(layout.messageRightEdge - messageColumnX).to.be.at.least(260);
     renderer.destroy();
   });
 
@@ -846,7 +920,7 @@ describe('CanvasRenderer graph column', () => {
       renderWide(renderer, scrollLeft);
       internals.ctx.fillText = originalFillText;
 
-      const expectedMessageX = column.right + 20 + 22 + 8 + 200 + 12;
+      const expectedMessageX = column.right + 20 + 22 + 8 + 160 + 12;
       expect(textXs, `scrollLeft ${scrollLeft}`).to.deep.equal([
         expectedMessageX,
         expectedMessageX,

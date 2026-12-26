@@ -53,7 +53,7 @@ async function setAllowlist(page: Page, allowlist: string[]): Promise<void> {
 }
 
 function fetchButton(page: Page) {
-  return page.locator('gn-context-dashboard').getByRole('button', { name: /Fetch/i });
+  return page.locator('gn-toolbar').getByRole('button', { name: /Fetch/i });
 }
 
 async function mockAliasOrigin(page: Page): Promise<void> {

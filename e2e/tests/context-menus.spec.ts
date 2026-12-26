@@ -36,15 +36,15 @@ async function rightClickOnCommitRow(
     graphHandle
   );
 
-  const box = await graphCanvas.boundingBox();
+  const box = await innerCanvas.boundingBox();
   if (!box) throw new Error('Canvas not found');
 
-  // Commits are rendered in rows, starting from top
-  // Row height is approximately 32px, header is ~32px
-  const rowHeight = 32;
-  const headerHeight = 32;
-  const commitX = box.x + 400; // Click in the commit message area
-  const commitY = box.y + headerHeight + (rowIndex * rowHeight) + (rowHeight / 2);
+  // Match gn-graph-canvas geometry (HEADER_HEIGHT=28, PADDING=20, default comfortable ROW_HEIGHT=36)
+  const headerHeight = 28;
+  const padding = 20;
+  const rowHeight = 36;
+  const commitX = box.x + Math.min(400, box.width / 2);
+  const commitY = box.y + headerHeight + padding + rowIndex * rowHeight;
 
   await page.mouse.click(commitX, commitY, { button });
 }
