@@ -202,6 +202,30 @@ pub async fn get_ssh_keys() -> Result<Vec<SshKey>> {
     Ok(keys)
 }
 
+/// Validate that an SSH key name is a single normal path component within `~/.ssh`
+fn validate_ssh_key_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed != name {
+        return Err(GitnadoError::OperationFailed(
+            "Invalid SSH key name: name cannot be empty or have leading/trailing whitespace"
+                .to_string(),
+        ));
+    }
+    let path = std::path::Path::new(name);
+    let mut components = path.components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(part)), None)
+            if part.to_str() == Some(name) && !name.contains('/') && !name.contains('\\') =>
+        {
+            Ok(())
+        }
+        _ => Err(GitnadoError::OperationFailed(format!(
+            "Invalid SSH key name '{}': must be a filename without path separators or '..'",
+            name
+        ))),
+    }
+}
+
 /// Generate a new SSH key
 #[command]
 pub async fn generate_ssh_key(
@@ -212,6 +236,12 @@ pub async fn generate_ssh_key(
 ) -> Result<SshKey> {
     let ssh_dir = get_ssh_dir();
 
+    // Determine and validate filename before touching the filesystem
+    let key_name = filename
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("id_{}", key_type.to_lowercase()));
+    validate_ssh_key_name(&key_name)?;
+
     // Create .ssh directory if it doesn't exist
     if !ssh_dir.exists() {
         fs::create_dir_all(&ssh_dir).map_err(|e| {
@@ -219,8 +249,6 @@ pub async fn generate_ssh_key(
         })?;
     }
 
-    // Determine filename
-    let key_name = filename.unwrap_or_else(|| format!("id_{}", key_type.to_lowercase()));
     let key_path = ssh_dir.join(&key_name);
 
     // Check if key already exists
@@ -494,6 +522,7 @@ pub async fn list_agent_keys() -> Result<Vec<String>> {
 /// Get the public key content for copying to clipboard/services
 #[command]
 pub async fn get_public_key_content(key_name: String) -> Result<String> {
+    validate_ssh_key_name(&key_name)?;
     let ssh_dir = get_ssh_dir();
     let public_path = ssh_dir.join(format!("{}.pub", key_name));
 
@@ -511,6 +540,7 @@ pub async fn get_public_key_content(key_name: String) -> Result<String> {
 /// Delete an SSH key pair
 #[command]
 pub async fn delete_ssh_key(key_name: String) -> Result<()> {
+    validate_ssh_key_name(&key_name)?;
     let ssh_dir = get_ssh_dir();
     let private_path = ssh_dir.join(&key_name);
     let public_path = ssh_dir.join(format!("{}.pub", key_name));
@@ -1108,5 +1138,33 @@ mod tests {
         assert!(!host.contains("github"));
         assert!(!host.contains("gitlab"));
         assert!(!host.contains("bitbucket"));
+    }
+
+    #[test]
+    fn test_validate_ssh_key_name() {
+        assert!(validate_ssh_key_name("id_ed25519").is_ok());
+        assert!(validate_ssh_key_name("id_rsa_work").is_ok());
+        assert!(validate_ssh_key_name("").is_err());
+        assert!(validate_ssh_key_name(" id_ed25519 ").is_err());
+        assert!(validate_ssh_key_name("../escaped").is_err());
+        assert!(validate_ssh_key_name("sub/id_ed25519").is_err());
+        assert!(validate_ssh_key_name("sub\\id_ed25519").is_err());
+        assert!(validate_ssh_key_name("/tmp/id_ed25519").is_err());
+        assert!(validate_ssh_key_name(".").is_err());
+        assert!(validate_ssh_key_name("..").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_ssh_commands_reject_path_traversal() {
+        assert!(generate_ssh_key(
+            "ed25519".to_string(),
+            "test@example.com".to_string(),
+            Some("../evil".to_string()),
+            None
+        )
+        .await
+        .is_err());
+        assert!(get_public_key_content("../evil".to_string()).await.is_err());
+        assert!(delete_ssh_key("../evil".to_string()).await.is_err());
     }
 }

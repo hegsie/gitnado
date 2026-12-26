@@ -39,8 +39,8 @@ async function openFeed(page: Page, overrides: Record<string, unknown> = {}): Pr
     get_worktrees: WORKTREES,
     get_status: STATUS,
     get_file_hunks: { filePath: 'src/net.ts', hunks: [HUNK], totalAdditions: 1, totalDeletions: 1 },
-    stage_hunk_by_index: null,
-    discard_hunk_by_index: null,
+    stage_hunk: null,
+    discard_hunk: null,
     stage_files: null,
     ...overrides,
   });
@@ -67,16 +67,28 @@ test.describe('Agent change feed', () => {
   test('Accept stages exactly that hunk in the worktree', async ({ page }) => {
     await openFeed(page);
     await hunkAction(page, 'src/net.ts', '0', 'accept').click();
-    await waitForCommand(page, 'stage_hunk_by_index');
-    expect((await findCommand(page, 'stage_hunk_by_index'))[0].args).toEqual({ path: WT, filePath: 'src/net.ts', hunkIndex: 0 });
+    await waitForCommand(page, 'stage_hunk');
+    const args = (await findCommand(page, 'stage_hunk'))[0].args as { repoPath: string; patch: string };
+    expect(args.repoPath).toBe(WT);
+    expect(args.patch).toContain('--- a/src/net.ts');
+    expect(args.patch).toContain('+++ b/src/net.ts');
+    expect(args.patch).toContain('@@ -10,2 +10,2 @@');
+    expect(args.patch).toContain('-const retries = 1;');
+    expect(args.patch).toContain('+const retries = 5;');
     await expect(feed(page).locator('.notice')).toHaveText('Accepted src/net.ts (lines 10-11)');
   });
 
   test('Revert reverts that hunk after confirming', async ({ page }) => {
     await openFeed(page);
     await hunkAction(page, 'src/net.ts', '0', 'revert').click();
-    await waitForCommand(page, 'discard_hunk_by_index');
-    expect((await findCommand(page, 'discard_hunk_by_index'))[0].args).toEqual({ path: WT, filePath: 'src/net.ts', hunkIndex: 0 });
+    await waitForCommand(page, 'discard_hunk');
+    const args = (await findCommand(page, 'discard_hunk'))[0].args as { repoPath: string; patch: string };
+    expect(args.repoPath).toBe(WT);
+    expect(args.patch).toContain('--- a/src/net.ts');
+    expect(args.patch).toContain('+++ b/src/net.ts');
+    expect(args.patch).toContain('@@ -10,2 +10,2 @@');
+    expect(args.patch).toContain('-const retries = 1;');
+    expect(args.patch).toContain('+const retries = 5;');
     await expect(feed(page).locator('.notice')).toHaveText('Reverted src/net.ts (lines 10-11)');
   });
 
@@ -89,7 +101,7 @@ test.describe('Agent change feed', () => {
 
   test('a failed accept is reported', async ({ page }) => {
     await openFeed(page);
-    await injectCommandError(page, 'stage_hunk_by_index', 'patch does not apply');
+    await injectCommandError(page, 'stage_hunk', 'patch does not apply');
     await hunkAction(page, 'src/net.ts', '0', 'accept').click();
     await expect(feed(page).locator('.error')).toHaveText('Could not accept the change: patch does not apply');
     await expect(page.locator('.toast.error', { hasText: 'patch does not apply' })).toBeVisible();

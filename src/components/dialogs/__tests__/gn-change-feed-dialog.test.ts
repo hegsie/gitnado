@@ -110,7 +110,9 @@ describe('gn-change-feed-dialog', () => {
     calls.length = 0;
     hunkButton(el, 'src/app.ts', '0', 'accept').click();
     await waitUntil(() => q(el, '.notice'), 'notice');
-    expect(calls.find((c) => c.command === 'stage_hunk_by_index')!.args).to.deep.equal({ path: WT, filePath: 'src/app.ts', hunkIndex: 0 });
+    const stageCall = calls.find((c) => c.command === 'stage_hunk')!;
+    expect(stageCall.args.repoPath).to.equal(WT);
+    expect(String(stageCall.args.patch)).to.include('--- a/src/app.ts\n+++ b/src/app.ts\n@@ -3,1 +3,1 @@');
     expect(q(el, '.notice').textContent).to.equal('Accepted src/app.ts (line 3)');
     expect(applied).to.deep.equal({ repositoryPath: REPO, worktreePath: WT });
     await waitUntil(() => calls.some((c) => c.command === 'get_status'), 'reloaded');
@@ -122,12 +124,14 @@ describe('gn-change-feed-dialog', () => {
     hunkButton(el, 'src/app.ts', '0', 'revert').click();
     await waitUntil(() => calls.some((c) => c.command === 'plugin:dialog|message'), 'asked');
     await new Promise((r) => setTimeout(r, 20));
-    expect(calls.some((c) => c.command === 'discard_hunk_by_index')).to.be.false;
+    expect(calls.some((c) => c.command === 'discard_hunk')).to.be.false;
 
     responses['plugin:dialog|message'] = 'Ok';
     hunkButton(el, 'src/app.ts', '0', 'revert').click();
-    await waitUntil(() => calls.some((c) => c.command === 'discard_hunk_by_index'), 'reverted');
-    expect(calls.find((c) => c.command === 'discard_hunk_by_index')!.args).to.deep.equal({ path: WT, filePath: 'src/app.ts', hunkIndex: 0 });
+    await waitUntil(() => calls.some((c) => c.command === 'discard_hunk'), 'reverted');
+    const discardCall = calls.find((c) => c.command === 'discard_hunk')!;
+    expect(discardCall.args.repoPath).to.equal(WT);
+    expect(String(discardCall.args.patch)).to.include('--- a/src/app.ts\n+++ b/src/app.ts\n@@ -3,1 +3,1 @@');
   });
 
   it('a new file is accepted and reverted as a whole', async () => {
@@ -143,7 +147,7 @@ describe('gn-change-feed-dialog', () => {
   });
 
   it('a failed accept is shown inline and as a toast', async () => {
-    responses.stage_hunk_by_index = new Error('patch does not apply');
+    responses.stage_hunk = new Error('patch does not apply');
     const el = await openFeed();
     hunkButton(el, 'src/app.ts', '0', 'accept').click();
     await waitUntil(() => q(el, '.error'), 'error');
@@ -204,5 +208,84 @@ describe('gn-change-feed-dialog', () => {
     await (el as unknown as { poll: (force: boolean) => Promise<void> }).poll(true);
     await el.updateComplete;
     expect(q(el, '.error')).to.be.null;
+  });
+
+  it('refuses to apply a hunk when the file hunks changed beneath the feed', async () => {
+    const el = await openFeed();
+    responses.get_file_hunks = () => ({
+      filePath: 'src/app.ts',
+      isStaged: false,
+      hunks: [
+        {
+          index: 0,
+          oldStart: 99,
+          oldLines: 1,
+          newStart: 99,
+          newLines: 1,
+          header: '@@ -99,1 +99,1 @@',
+          lines: [{ content: 'shifted', lineType: 'addition', oldLineNo: null, newLineNo: 99 }],
+        },
+      ],
+    });
+    hunkButton(el, 'src/app.ts', '0', 'accept').click();
+    await waitUntil(() => q(el, '.error'), 'stale hunk error');
+    expect(q(el, '.error').textContent).to.include('changed on disk while open');
+    expect(calls.some((c) => c.command === 'stage_hunk_by_index')).to.be.false;
+  });
+
+  it('supports Accept All, Revert All, and per-file Accept File / Revert File actions', async () => {
+    const hunk2 = { ...HUNK, index: 1, oldStart: 20, newStart: 20 };
+    responses.get_file_hunks = {
+      filePath: 'src/app.ts',
+      hunks: [HUNK, hunk2],
+      totalAdditions: 2,
+      totalDeletions: 2,
+    };
+    const el = await openFeed();
+
+    // Per-file Accept File / Revert File buttons appear when file has > 1 hunk
+    const acceptFileBtn = q(el, '.file[data-file="src/app.ts"] [data-action="accept-file"]') as HTMLButtonElement;
+    expect(acceptFileBtn).to.not.be.null;
+    acceptFileBtn.click();
+    await waitUntil(() => calls.some((c) => c.command === 'stage_files'), 'stage_files called for file');
+    expect(calls.find((c) => c.command === 'stage_files')!.args).to.deep.equal({
+      path: WT,
+      paths: ['src/app.ts'],
+    });
+    await waitUntil(() => !el.operationInFlight, 'accept-file finished');
+    await el.updateComplete;
+
+    // Accept All stages all changed files in the feed
+    calls.length = 0;
+    const acceptAllBtn = q(el, '[data-action="accept-all"]') as HTMLButtonElement;
+    expect(acceptAllBtn).to.not.be.null;
+    acceptAllBtn.click();
+    await waitUntil(() => calls.some((c) => c.command === 'stage_files'), 'stage_files called for all');
+    expect(calls.find((c) => c.command === 'stage_files')!.args).to.deep.equal({
+      path: WT,
+      paths: ['notes.md', 'src/app.ts'],
+    });
+    await waitUntil(() => !el.operationInFlight, 'accept-all finished');
+    await el.updateComplete;
+
+    // Revert All asks confirmation and discards all changed files
+    calls.length = 0;
+    const revertAllBtn = q(el, '[data-action="revert-all"]') as HTMLButtonElement;
+    expect(revertAllBtn).to.not.be.null;
+    revertAllBtn.click();
+    await waitUntil(() => calls.some((c) => c.command === 'discard_changes'), 'discard_changes called for all');
+    expect(calls.find((c) => c.command === 'discard_changes')!.args).to.deep.equal({
+      path: WT,
+      paths: ['notes.md', 'src/app.ts'],
+    });
+  });
+
+  it('fails closed when hunk verification fails instead of blindly applying by index', async () => {
+    const el = await openFeed();
+    calls.length = 0;
+    responses.get_file_hunks = () => Promise.reject(new Error('disk error'));
+    hunkButton(el, 'src/app.ts', '0', 'accept').click();
+    await waitUntil(() => q(el, '.error'), 'verification failure error');
+    expect(calls.some((c) => c.command === 'stage_hunk_by_index')).to.be.false;
   });
 });
