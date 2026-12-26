@@ -9,6 +9,13 @@ pub const ZERO_OID_SHA1: &str = "0000000000000000000000000000000000000000";
 pub const ZERO_OID_SHA256: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// Empty tree OID for SHA-1 repositories.
+pub const EMPTY_TREE_OID_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Empty tree OID for SHA-256 repositories.
+pub const EMPTY_TREE_OID_SHA256: &str =
+    "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+
 /// Parse a hex OID string using the repository's object format (SHA-1 or SHA-256).
 ///
 /// `git2::Oid::from_str` hardcodes `ObjectFormat::Sha1` even when `unstable-sha256`
@@ -22,6 +29,14 @@ pub fn zero_oid_str(repo: &Repository) -> &'static str {
     match repo.object_format() {
         ObjectFormat::Sha256 => ZERO_OID_SHA256,
         _ => ZERO_OID_SHA1,
+    }
+}
+
+/// Return the empty-tree OID hex string matching the repository's object format.
+pub fn empty_tree_oid_str(repo: &Repository) -> &'static str {
+    match repo.object_format() {
+        ObjectFormat::Sha256 => EMPTY_TREE_OID_SHA256,
+        _ => EMPTY_TREE_OID_SHA1,
     }
 }
 
@@ -52,6 +67,7 @@ mod tests {
         let (_dir, repo) = init_repo(ObjectFormat::Sha1);
         assert_eq!(full_oid_hex_len(&repo), 40);
         assert_eq!(zero_oid_str(&repo), ZERO_OID_SHA1);
+        assert_eq!(empty_tree_oid_str(&repo), EMPTY_TREE_OID_SHA1);
 
         let valid = "a".repeat(40);
         let oid = parse_oid(&repo, &valid).unwrap();
@@ -67,6 +83,7 @@ mod tests {
         let (_dir, repo) = init_repo(ObjectFormat::Sha256);
         assert_eq!(full_oid_hex_len(&repo), 64);
         assert_eq!(zero_oid_str(&repo), ZERO_OID_SHA256);
+        assert_eq!(empty_tree_oid_str(&repo), EMPTY_TREE_OID_SHA256);
 
         let valid = "a".repeat(64);
         let oid = parse_oid(&repo, &valid).unwrap();

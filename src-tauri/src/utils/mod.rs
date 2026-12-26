@@ -18,7 +18,10 @@ pub use command::{
 };
 pub use editor_command::{copy_file_editor_command, todo_action_editor_command, TODO_FORMAT_ARGS};
 pub use internal_refs::{is_internal_ref, push_visible_refs};
-pub use oid::{full_oid_hex_len, parse_oid, zero_oid_str, ZERO_OID_SHA1, ZERO_OID_SHA256};
+pub use oid::{
+    empty_tree_oid_str, full_oid_hex_len, parse_oid, zero_oid_str, EMPTY_TREE_OID_SHA1,
+    EMPTY_TREE_OID_SHA256, ZERO_OID_SHA1, ZERO_OID_SHA256,
+};
 
 /// True once `deadline` has passed. `None` means no deadline.
 ///

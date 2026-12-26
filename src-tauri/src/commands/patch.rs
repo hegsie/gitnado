@@ -35,7 +35,7 @@ pub async fn create_patch(
             // unapplyable "Binary files ... differ" placeholder.
             let mut diff_opts = git2::DiffOptions::new();
             diff_opts.show_binary(true);
-            diff_opts.id_abbrev(40);
+            diff_opts.id_abbrev(crate::utils::full_oid_hex_len(&repo) as u16);
             let mut diff = repo.diff_tree_to_tree(
                 parent.as_ref(),
                 Some(&commit.tree()?),
@@ -153,7 +153,7 @@ pub async fn apply_patch(path: String, patch_path: String, check_only: Option<bo
         let repo = git2::Repository::open(Path::new(&path))?;
         let patch_content = std::fs::read(&patch_path)?;
 
-        let diff = git2::Diff::from_buffer(&patch_content)?;
+        let diff = git2::Diff::from_buffer_ext(&patch_content, repo.object_format())?;
 
         if check_only.unwrap_or(false) {
             // Dry run - just check if patch applies cleanly. Without
@@ -182,7 +182,7 @@ pub async fn apply_patch_to_index(path: String, patch_path: String) -> Result<()
         let repo = git2::Repository::open(Path::new(&path))?;
         let patch_content = std::fs::read(&patch_path)?;
 
-        let diff = git2::Diff::from_buffer(&patch_content)?;
+        let diff = git2::Diff::from_buffer_ext(&patch_content, repo.object_format())?;
         repo.apply(&diff, git2::ApplyLocation::Index, None)?;
 
         Ok(())
