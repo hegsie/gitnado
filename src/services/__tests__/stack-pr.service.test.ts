@@ -222,8 +222,9 @@ describe('stack pull requests', () => {
         }];
       }
       if (command === 'list_bitbucket_pull_requests') {
+        expect(args.pagelen).to.be.at.most(50);
         if (!args.page || args.page === 1) {
-          return Array.from({ length: 100 }, (_, idx) => ({
+          return Array.from({ length: 50 }, (_, idx) => ({
             id: 100 + idx, title: `PR ${idx}`, sourceBranch: `other-${idx}`, destinationBranch: 'main',
             url: `https://bb/pr/${100 + idx}`, author: { displayName: 'me' },
           }));
@@ -335,5 +336,76 @@ describe('stack pull requests', () => {
     const ado = await listRecentMergedPullRequests(ADO, 'tok');
     expect(ado.data?.[0].state).to.equal('merged');
     expect(ado.data?.[0].sourceBranch).to.equal('feat-ado');
+  });
+
+  it('getProviderToken never sends a GitLab or ADO token to a different instance or organization', async () => {
+    const { getProviderToken } = await import('../pull-request.service.ts');
+    const { unifiedProfileStore } = await import('../../stores/unified-profile.store.ts');
+    const prevState = unifiedProfileStore.getState();
+
+    unifiedProfileStore.setState({
+      accounts: [
+        {
+          id: 'gl-public',
+          name: 'GitLab.com',
+          integrationType: 'gitlab',
+          isDefault: true,
+          cachedUser: null,
+          color: null,
+          urlPatterns: [],
+          config: { type: 'gitlab', instanceUrl: 'https://gitlab.com' },
+        },
+        {
+          id: 'ado-org-a',
+          name: 'ADO Org A',
+          integrationType: 'azure-devops',
+          isDefault: true,
+          cachedUser: null,
+          color: null,
+          urlPatterns: [],
+          config: { type: 'azure-devops', organization: 'org-a' },
+        },
+      ],
+      profiles: [],
+    });
+
+    mockInvoke = async (command, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      if (command === 'get_keyring_token') {
+        if (args.key === 'gitlab_token_gl-public') return 'gl-public-token';
+        if (args.key === 'azure-devops_token_ado-org-a') return 'ado-org-a-token';
+      }
+      return null;
+    };
+
+    try {
+      const foreignGitLab: PullRequestProviderTarget = {
+        provider: 'gitlab', providerName: 'GitLab', itemNoun: 'merge request', itemNounPlural: 'merge requests',
+        itemNounTitle: 'Merge Requests', repoLabel: 'grp/proj',
+        gitlab: { instanceUrl: 'https://gitlab.corp.local', projectPath: 'grp/proj' } as PullRequestProviderTarget['gitlab'],
+      };
+      expect(await getProviderToken(foreignGitLab)).to.be.null;
+
+      const matchingGitLab: PullRequestProviderTarget = {
+        ...foreignGitLab,
+        gitlab: { instanceUrl: 'https://gitlab.com/', projectPath: 'grp/proj' } as PullRequestProviderTarget['gitlab'],
+      };
+      expect(await getProviderToken(matchingGitLab)).to.equal('gl-public-token');
+
+      const foreignAdo: PullRequestProviderTarget = {
+        provider: 'azure-devops', providerName: 'Azure DevOps', itemNoun: 'pull request', itemNounPlural: 'pull requests',
+        itemNounTitle: 'Pull Requests', repoLabel: 'org-b/proj/repo',
+        ado: { organization: 'org-b', project: 'proj', repository: 'repo' } as PullRequestProviderTarget['ado'],
+      };
+      expect(await getProviderToken(foreignAdo)).to.be.null;
+
+      const matchingAdo: PullRequestProviderTarget = {
+        ...foreignAdo,
+        ado: { organization: 'ORG-A', project: 'proj', repository: 'repo' } as PullRequestProviderTarget['ado'],
+      };
+      expect(await getProviderToken(matchingAdo)).to.equal('ado-org-a-token');
+    } finally {
+      unifiedProfileStore.setState(prevState);
+    }
   });
 });

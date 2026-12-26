@@ -456,7 +456,9 @@ const SHELL_OUT_SUBCOMMANDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   // staging.rs — every hunk/line stage applies a patch to the index
   stage_hunk: ['apply'],
   unstage_hunk: ['apply'],
+  discard_hunk: ['apply'],
   stage_hunk_by_index: ['apply'],
+  discard_hunk_by_index: ['apply'],
   unstage_hunk_by_index: ['apply'],
   stage_lines: ['apply'],
   // remote.rs

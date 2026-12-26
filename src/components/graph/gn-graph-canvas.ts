@@ -1455,6 +1455,13 @@ export class GnGraphCanvas extends LitElement {
       // built, ONNX error) must not read as "no matches" — remember it so the
       // keyword block below still runs.
       let semanticFailed = false;
+      const hasStructuredFilters = Boolean(
+        this.searchFilter?.author ||
+          this.searchFilter?.filePath ||
+          this.searchFilter?.branch ||
+          this.searchFilter?.dateFrom ||
+          this.searchFilter?.dateTo,
+      );
       if (hasSearch && this.searchFilter?.searchMode === 'semantic' && this.searchFilter?.query) {
         // Semantic search via embedding index
         try {
@@ -1467,8 +1474,32 @@ export class GnGraphCanvas extends LitElement {
           // Abort if a newer load has started
           if (this.loadVersion !== currentVersion) return;
 
+          let allowedOids: Set<string> | null = null;
+          if (hasStructuredFilters) {
+            const filterResult = await searchCommits(repoPath, {
+              author: this.searchFilter?.author || undefined,
+              dateFrom: this.searchFilter?.dateFrom
+                ? new Date(this.searchFilter.dateFrom).getTime() / 1000
+                : undefined,
+              dateTo: this.searchFilter?.dateTo
+                ? new Date(this.searchFilter.dateTo).getTime() / 1000
+                : undefined,
+              filePath: this.searchFilter?.filePath || undefined,
+              branch: this.searchFilter?.branch || undefined,
+              limit: this.commitCount,
+            });
+            if (this.loadVersion !== currentVersion) return;
+            allowedOids = new Set(
+              filterResult.success && filterResult.data
+                ? filterResult.data.map((c) => c.oid)
+                : [],
+            );
+          }
+
           for (const result of semanticResults) {
-            this.matchedCommitOids.add(result.oid);
+            if (!allowedOids || allowedOids.has(result.oid)) {
+              this.matchedCommitOids.add(result.oid);
+            }
           }
           // Semantic search works again — re-arm the unavailable notice
           this.semanticFailureNotifiedFor = null;
@@ -1498,7 +1529,9 @@ export class GnGraphCanvas extends LitElement {
       if (
         hasSearch &&
         this.matchedCommitOids.size === 0 &&
-        (this.searchFilter?.searchMode !== 'semantic' || semanticFailed)
+        (this.searchFilter?.searchMode !== 'semantic' ||
+          semanticFailed ||
+          (!this.searchFilter?.query && hasStructuredFilters))
       ) {
         // Keyword search: try the search index first for faster results.
         // The index has no file or branch dimension, so a path/branch filter
@@ -1595,7 +1628,7 @@ export class GnGraphCanvas extends LitElement {
       } else {
         this.githubRepo = null;
         this.pullRequestsByCommit = {};
-        void this.loadNonGitHubPullRequests(repoPath);
+        void this.loadNonGitHubPullRequests(repoPath, currentVersion);
       }
 
       // Fetch the true total in the background (cheap: served from the
@@ -1943,15 +1976,27 @@ export class GnGraphCanvas extends LitElement {
    * Load pull/merge requests for non-GitHub providers (GitLab, Bitbucket, Azure DevOps)
    * and attach badges to commits matching their source branch ref.
    */
-  private async loadNonGitHubPullRequests(repoPath: string): Promise<void> {
+  private async loadNonGitHubPullRequests(
+    repoPath: string,
+    expectedLoadVersion: number = this.loadVersion,
+  ): Promise<void> {
     if (!repoPath) return;
     try {
       const target = await detectPullRequestProvider(repoPath);
-      if (this.repositoryPath !== repoPath || !target || target.provider === 'github') {
+      if (
+        this.loadVersion !== expectedLoadVersion ||
+        this.repositoryPath !== repoPath ||
+        !target ||
+        target.provider === 'github'
+      ) {
         return;
       }
       const token = await getProviderToken(target);
-      if (this.repositoryPath !== repoPath || !token) {
+      if (
+        this.loadVersion !== expectedLoadVersion ||
+        this.repositoryPath !== repoPath ||
+        !token
+      ) {
         return;
       }
 
@@ -1959,7 +2004,7 @@ export class GnGraphCanvas extends LitElement {
         listOpenPullRequests(target, token, 50),
         listRecentMergedPullRequests(target, token, 20),
       ]);
-      if (this.repositoryPath !== repoPath) {
+      if (this.loadVersion !== expectedLoadVersion || this.repositoryPath !== repoPath) {
         return;
       }
       if (!openResult.success && !mergedResult.success) {
@@ -1985,11 +2030,16 @@ export class GnGraphCanvas extends LitElement {
         }
         if (!sourceBranch) return;
         for (const [oid, refs] of Object.entries(this.refsByCommit)) {
-          const hasMatchingRef = refs.some(
-            (ref) =>
-              ref.shorthand === sourceBranch ||
-              ref.shorthand.endsWith('/' + sourceBranch),
-          );
+          const hasMatchingRef = refs.some((ref) => {
+            if (ref.refType === 'localBranch') {
+              return ref.shorthand === sourceBranch;
+            }
+            if (ref.refType === 'remoteBranch') {
+              const slashIdx = ref.shorthand.indexOf('/');
+              return slashIdx !== -1 && ref.shorthand.slice(slashIdx + 1) === sourceBranch;
+            }
+            return false;
+          });
           if (hasMatchingRef) {
             if (!prsByCommit[oid]) {
               prsByCommit[oid] = [];

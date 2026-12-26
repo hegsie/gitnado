@@ -332,28 +332,36 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
     const liveHunks: IndexedDiffHunk[] | undefined = Array.isArray(current.data)
       ? (current.data as IndexedDiffHunk[])
       : current.data?.hunks;
-    if (current.success && Array.isArray(liveHunks)) {
-      const candidate = liveHunks.find((h) => h.index === hunk.index);
-      const sameLines =
-        Boolean(candidate) &&
-        candidate!.oldStart === hunk.oldStart &&
-        candidate!.oldLines === hunk.oldLines &&
-        candidate!.newStart === hunk.newStart &&
-        candidate!.newLines === hunk.newLines &&
-        candidate!.lines.length === hunk.lines.length &&
-        candidate!.lines.every(
-          (l, idx) =>
-            l.lineType === hunk.lines[idx].lineType &&
-            l.content === hunk.lines[idx].content,
-        );
-      if (!sameLines) {
-        return {
-          success: false,
-          error: {
-            message: `Hunk in ${filePath} changed on disk while open — feed refreshed without applying`,
-          },
-        };
-      }
+    if (!current.success || !Array.isArray(liveHunks)) {
+      return {
+        success: false,
+        error: {
+          message:
+            current.error?.message ||
+            `Could not verify ${filePath} on disk — feed refreshed without applying`,
+        },
+      };
+    }
+    const candidate = liveHunks.find((h) => h.index === hunk.index);
+    const sameLines =
+      Boolean(candidate) &&
+      candidate!.oldStart === hunk.oldStart &&
+      candidate!.oldLines === hunk.oldLines &&
+      candidate!.newStart === hunk.newStart &&
+      candidate!.newLines === hunk.newLines &&
+      candidate!.lines.length === hunk.lines.length &&
+      candidate!.lines.every(
+        (l, idx) =>
+          l.lineType === hunk.lines[idx].lineType &&
+          l.content === hunk.lines[idx].content,
+      );
+    if (!sameLines) {
+      return {
+        success: false,
+        error: {
+          message: `Hunk in ${filePath} changed on disk while open — feed refreshed without applying`,
+        },
+      };
     }
     return apply(hunk.index);
   }
@@ -375,6 +383,7 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
 
   private async revert(file: FeedFile, hunk: IndexedDiffHunk | null): Promise<void> {
     if (this.busyKey) return;
+    const path = this.selected;
     const key = this.key(file, hunk);
     this.busyKey = key;
     let confirmed = false;
@@ -382,12 +391,11 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
       const what = hunk ? `this change to ${file.path} (${hunkRange(hunk)})` : file.isNew ? `the new file ${file.path}` : `every change to ${file.path}`;
       confirmed = await showConfirm('Revert change', `Revert ${what}? This cannot be undone.`, 'warning');
     } finally {
-      if (!confirmed) {
+      if (!confirmed || this.selected !== path) {
         this.busyKey = null;
       }
     }
-    if (!confirmed) return;
-    const path = this.selected;
+    if (!confirmed || this.selected !== path) return;
     await this.run(
       key,
       () =>
@@ -415,6 +423,7 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
 
   private async revertAll(): Promise<void> {
     if (this.busyKey || this.files.length === 0) return;
+    const path = this.selected;
     const paths = this.files.map((f) => f.path);
     this.busyKey = '__all__';
     let confirmed = false;
@@ -425,12 +434,11 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
         'warning',
       );
     } finally {
-      if (!confirmed) {
+      if (!confirmed || this.selected !== path) {
         this.busyKey = null;
       }
     }
-    if (!confirmed) return;
-    const path = this.selected;
+    if (!confirmed || this.selected !== path) return;
     await this.run(
       '__all__',
       () => gitService.discardChanges(path, paths),
@@ -542,6 +550,7 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
             <select
               class="worktree-select"
               .value=${this.selected}
+              ?disabled=${busy}
               @change=${(e: Event) => void this.selectWorktree((e.target as HTMLSelectElement).value)}
             >
               ${this.worktrees.length === 0 ? html`<option value=${this.pinnedRepoPath}>${this.pinnedRepoPath}</option>` : nothing}

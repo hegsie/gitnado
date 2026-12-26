@@ -228,16 +228,33 @@ export async function getProviderToken(
       return result.success ? (result.data ?? null) : null;
     }
     case 'gitlab': {
-      const account = getActiveProfilePreferredAccount('gitlab');
-      if (!account) return null;
-      // Refresh against the instance the ACCOUNT was created on, never the
-      // detected repo's instance — same guard as gn-gitlab-dialog.
-      const stored = getAccountById(account.id);
+      const targetInstance = normalizeProviderUrl(target.gitlab?.instanceUrl);
+      const preferred = getActiveProfilePreferredAccount('gitlab');
+      const allGitLab = unifiedProfileStore
+        .getState()
+        .accounts.filter((a) => a.integrationType === 'gitlab');
+      const candidates = preferred
+        ? [preferred, ...allGitLab.filter((a) => a.id !== preferred.id)]
+        : allGitLab;
+      // Never send a token configured for one GitLab instance to a different
+      // instance host (same guard as gn-gitlab-dialog).
+      const matching = candidates.find((candidate) => {
+        const stored = getAccountById(candidate.id) ?? candidate;
+        const accountInstance =
+          stored.config.type === 'gitlab'
+            ? normalizeProviderUrl(stored.config.instanceUrl)
+            : '';
+        if (!targetInstance) return true;
+        if (!accountInstance) return targetInstance === 'https://gitlab.com';
+        return accountInstance === targetInstance;
+      });
+      if (!matching) return null;
+      const stored = getAccountById(matching.id) ?? matching;
       const instanceUrl =
-        stored?.config.type === 'gitlab' ? stored.config.instanceUrl : undefined;
+        stored.config.type === 'gitlab' ? stored.config.instanceUrl : undefined;
       return credentialService.getFreshAccountToken(
         'gitlab',
-        account.id,
+        matching.id,
         'gitlab',
         instanceUrl || undefined,
       );
@@ -248,14 +265,51 @@ export async function getProviderToken(
       return credentialService.getFreshAccountToken('bitbucket', account.id, 'bitbucket');
     }
     case 'azure-devops': {
-      const account = getActiveProfilePreferredAccount('azure-devops');
-      const token = account
-        ? await credentialService.getFreshAccountToken('azure-devops', account.id, 'azure')
-        : null;
-      return token ?? (await credentialService.AzureDevOpsCredentials.getToken());
+      const targetOrg = normalizeProviderOrg(target.ado?.organization);
+      const preferred = getActiveProfilePreferredAccount('azure-devops');
+      const allAdo = unifiedProfileStore
+        .getState()
+        .accounts.filter((a) => a.integrationType === 'azure-devops');
+      const candidates = preferred
+        ? [preferred, ...allAdo.filter((a) => a.id !== preferred.id)]
+        : allAdo;
+      const matching = candidates.find((candidate) => {
+        const stored = getAccountById(candidate.id) ?? candidate;
+        const accountOrg =
+          stored.config.type === 'azure-devops'
+            ? normalizeProviderOrg(stored.config.organization)
+            : '';
+        if (!targetOrg || !accountOrg) return true;
+        return accountOrg === targetOrg;
+      });
+      if (matching) {
+        const token = await credentialService.getFreshAccountToken(
+          'azure-devops',
+          matching.id,
+          'azure',
+        );
+        if (token) return token;
+      }
+      // Only fall back to legacy global ADO token when no org-scoped accounts
+      // conflicted with the detected organization.
+      if (candidates.length === 0) {
+        return credentialService.AzureDevOpsCredentials.getToken();
+      }
+      return null;
     }
   }
 }
+
+function normalizeProviderUrl(url?: string | null): string {
+  return (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function normalizeProviderOrg(org?: string | null): string {
+  return (org ?? '').trim().toLowerCase();
+}
+
+const MAX_PAGINATION_PAGES = 50;
+const BITBUCKET_MAX_PAGELEN = 50;
 
 /**
  * Open requests for a detected provider, normalised.
@@ -285,7 +339,7 @@ export async function listOpenPullRequests(
       const allPrs = [...(result.data ?? [])];
       let page = 1;
       let lastBatchSize = allPrs.length;
-      while (paginateAll && lastBatchSize === pageSize && page < 10) {
+      while (paginateAll && lastBatchSize === pageSize && page < MAX_PAGINATION_PAGES) {
         page += 1;
         const next = await gitService.listPullRequests(
           repo.owner,
@@ -331,7 +385,7 @@ export async function listOpenPullRequests(
       const allPrs = [...(result.data ?? [])];
       let page = 1;
       let lastBatchSize = allPrs.length;
-      while (paginateAll && lastBatchSize === pageSize && page < 10) {
+      while (paginateAll && lastBatchSize === pageSize && page < MAX_PAGINATION_PAGES) {
         page += 1;
         const next = await gitService.listAdoPullRequests(
           repo.organization,
@@ -375,7 +429,7 @@ export async function listOpenPullRequests(
       const allMrs = [...(result.data ?? [])];
       let page = 1;
       let lastBatchSize = allMrs.length;
-      while (paginateAll && lastBatchSize === pageSize && page < 10) {
+      while (paginateAll && lastBatchSize === pageSize && page < MAX_PAGINATION_PAGES) {
         page += 1;
         const next = await gitService.listGitLabMergeRequests(
           repo.instanceUrl,
@@ -407,24 +461,25 @@ export async function listOpenPullRequests(
     }
     case 'bitbucket': {
       const repo = target.bitbucket!;
+      const effectivePageSize = Math.min(pageSize, BITBUCKET_MAX_PAGELEN);
       const result = await gitService.listBitbucketPullRequests(
         repo.workspace,
         repo.repoSlug,
         'OPEN',
-        pageSize,
+        effectivePageSize,
         token,
       );
       if (!result.success) return { success: false, error: result.error };
       const allPrs = [...(result.data ?? [])];
       let page = 1;
       let lastBatchSize = allPrs.length;
-      while (paginateAll && lastBatchSize === pageSize && page < 10) {
+      while (paginateAll && lastBatchSize === effectivePageSize && page < MAX_PAGINATION_PAGES) {
         page += 1;
         const next = await gitService.listBitbucketPullRequests(
           repo.workspace,
           repo.repoSlug,
           'OPEN',
-          pageSize,
+          effectivePageSize,
           token,
           page,
         );
@@ -547,7 +602,7 @@ export async function listRecentMergedPullRequests(
         repo.workspace,
         repo.repoSlug,
         'MERGED',
-        pageSize,
+        Math.min(pageSize, BITBUCKET_MAX_PAGELEN),
         token,
       );
       if (!result.success) return { success: false, error: result.error };

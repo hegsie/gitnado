@@ -452,9 +452,18 @@ pub async fn discard_changes(path: String, paths: Vec<String>) -> Result<()> {
             if in_index {
                 // Tracked - restore the worktree from the staged (index) version.
                 index_paths.push(file_path);
-            } else if !in_head || std::fs::symlink_metadata(&full_path).is_ok() {
-                // Untracked (or a new working-tree file recreated at a path whose
-                // deletion is already staged in the index) - need to delete it.
+            } else if !in_head {
+                // Pure untracked entry - delete it.
+                untracked_paths.push(full_path);
+            } else if let Ok(meta) = std::fs::symlink_metadata(&full_path) {
+                // File was deleted in the index (staged deletion) and recreated on disk.
+                // Never recursively delete a directory that replaced a staged file deletion.
+                if meta.file_type().is_dir() {
+                    return Err(crate::error::GitnadoError::OperationFailed(format!(
+                        "'{}' is now a directory replacing a staged file deletion — refusing to recursively delete it",
+                        file_path
+                    )));
+                }
                 untracked_paths.push(full_path);
             }
             // in_head && !in_index && absent on disk: staged deletion, nothing to discard.
@@ -579,6 +588,16 @@ pub async fn stage_hunk(repo_path: String, patch: String) -> Result<()> {
 #[command]
 pub async fn unstage_hunk(repo_path: String, patch: String) -> Result<()> {
     crate::utils::blocking_git(move || apply_patch_to_index(&repo_path, &patch, true)).await
+}
+
+/// Discard a specific unstaged hunk from the working tree using an explicit unified patch.
+///
+/// Unlike `discard_hunk_by_index`, this reverse-applies the exact displayed patch
+/// atomically so custom context lines, whitespace options, or concurrent disk edits
+/// can never silently revert a different hunk.
+#[command]
+pub async fn discard_hunk(repo_path: String, patch: String) -> Result<()> {
+    crate::utils::blocking_git(move || reverse_apply_to_worktree(&repo_path, &patch)).await
 }
 
 /// Write content to a file and optionally stage it
@@ -2238,5 +2257,77 @@ mod tests {
         assert_eq!(status.len(), 1);
         assert_eq!(status[0].path, "recreated.txt");
         assert!(status[0].is_staged, "staged deletion must remain staged");
+    }
+
+    #[tokio::test]
+    async fn test_discard_changes_refuses_directory_replacing_staged_deletion() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("add tracked file", &[("replaced", "original\n")]);
+
+        // Stage deletion of the tracked file, then create a directory at the same path
+        std::fs::remove_file(repo.path.join("replaced")).unwrap();
+        stage_files(repo.path_str(), vec!["replaced".to_string()])
+            .await
+            .unwrap();
+        std::fs::create_dir(repo.path.join("replaced")).unwrap();
+        std::fs::write(repo.path.join("replaced/keep.txt"), "important\n").unwrap();
+
+        let err = discard_changes(repo.path_str(), vec!["replaced".to_string()])
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("directory"),
+            "expected directory refusal error, got: {}",
+            err
+        );
+        assert!(
+            repo.path.join("replaced/keep.txt").exists(),
+            "directory contents must not be deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_reverts_exact_patch_and_rejects_stale_patch() {
+        let repo = TestRepo::with_initial_commit();
+        let initial = (1..=20)
+            .map(|i| format!("line {}", i))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        repo.create_commit("seed", &[("multi.txt", &initial)]);
+
+        let modified = initial
+            .replace("line 2\n", "line 2 edited\n")
+            .replace("line 18\n", "line 18 edited\n");
+        std::fs::write(repo.path.join("multi.txt"), &modified).unwrap();
+
+        // Build patch for only the second hunk (line 18) and discard via patch
+        let hunks = get_file_hunks(repo.path_str(), "multi.txt".to_string(), false)
+            .await
+            .unwrap();
+        assert_eq!(hunks.hunks.len(), 2);
+        let second_patch = build_hunk_patch("multi.txt", &hunks.hunks[1]);
+
+        discard_hunk(repo.path_str(), second_patch.clone())
+            .await
+            .unwrap();
+
+        let after = std::fs::read_to_string(repo.path.join("multi.txt")).unwrap();
+        assert!(
+            after.contains("line 2 edited\n"),
+            "first hunk must remain untouched"
+        );
+        assert!(
+            after.contains("line 18\n") && !after.contains("line 18 edited"),
+            "second hunk must be reverted"
+        );
+
+        // Re-applying the now-stale patch must fail instead of reverting hunk 0
+        assert!(discard_hunk(repo.path_str(), second_patch).await.is_err());
+        let after_stale = std::fs::read_to_string(repo.path.join("multi.txt")).unwrap();
+        assert!(
+            after_stale.contains("line 2 edited\n"),
+            "stale patch must never revert another hunk"
+        );
     }
 }

@@ -204,6 +204,8 @@ export class GnCommitComposerDialog extends GnRepoScopedDialogBase {
   close(): void {
     if (this.applying) return;
     this.loadGeneration++;
+    this.loading = false;
+    this.suggesting = false;
     this.open = false;
     this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }));
   }
@@ -212,6 +214,7 @@ export class GnCommitComposerDialog extends GnRepoScopedDialogBase {
     const repoPath = this.pinnedRepoPath;
     const gen = ++this.loadGeneration;
     this.loading = true;
+    this.suggesting = false;
     this.error = null;
     this.source = null;
     this.groups = [];

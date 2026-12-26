@@ -262,7 +262,9 @@ describe('gn-blame-view', () => {
       await new Promise((r) => setTimeout(r, 50));
       await el.updateComplete;
 
-      expect(el.commitOid).to.equal('deadbeefdeadbeefdeadbeefdeadbeefdeadbeef~1');
+      // Public commitOid prop stays unmutated while internal activeCommitOid tracks navigation
+      expect(el.commitOid).to.be.null;
+      expect(requestedCommits).to.deep.equal([undefined, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef~1']);
       expect(el.shadowRoot!.querySelector('.commit-badge code')?.textContent).to.equal('deadbee~1');
 
       // Step back a second time via context menu
@@ -292,16 +294,20 @@ describe('gn-blame-view', () => {
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 50));
       await el.updateComplete;
-      expect(el.commitOid).to.equal('deadbeefdeadbeefdeadbeefdeadbeefdeadbeef~1');
+      expect(requestedCommits[requestedCommits.length - 1]).to.equal(
+        'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef~1'
+      );
+      expect(el.shadowRoot!.querySelector('.commit-badge code')?.textContent).to.equal('deadbee~1');
 
-      // Latest button resets history and returns to null commitOid
+      // Latest button resets history and returns to null activeCommitOid
       const resetBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-reset-btn');
       expect(resetBtn).to.not.be.null;
       resetBtn!.click();
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 50));
       await el.updateComplete;
-      expect(el.commitOid).to.be.null;
+      expect(requestedCommits[requestedCommits.length - 1]).to.be.undefined;
+      expect(el.shadowRoot!.querySelector('.commit-badge')).to.be.null;
       expect(el.shadowRoot!.querySelector('.blame-back-btn')).to.be.null;
     });
 
@@ -467,9 +473,11 @@ describe('gn-blame-view', () => {
         filePath: 'src/old.ts',
         commitOid: '1111111111111111111111111111111111111111~1',
       });
-      expect(el.filePath).to.equal('src/ancient.ts');
+      // Public filePath prop stays bound to parent value while rendered activeFilePath reflects rename
+      expect(el.filePath).to.equal('src/main.ts');
+      expect(el.shadowRoot!.querySelector('.file-path')?.getAttribute('title')).to.equal('src/ancient.ts');
 
-      // Step once more so we can test both Back and Latest restoring filePath
+      // Step once more so we can test both Back and Latest restoring activeFilePath
       el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-prior-btn')!.click();
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 50));
@@ -480,9 +488,9 @@ describe('gn-blame-view', () => {
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 50));
       await el.updateComplete;
-      expect(el.filePath).to.equal('src/ancient.ts');
+      expect(el.shadowRoot!.querySelector('.file-path')?.getAttribute('title')).to.equal('src/ancient.ts');
 
-      // Latest restores original 'src/main.ts' and clears commitOid
+      // Latest restores original 'src/main.ts' and clears activeCommitOid
       el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-reset-btn')!.click();
       await el.updateComplete;
       await new Promise((r) => setTimeout(r, 50));

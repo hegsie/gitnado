@@ -427,14 +427,14 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
   @property({ type: String }) filePath = '';
   @property({ type: String }) commitOid: string | null = null;
 
+  @state() private activeFilePath = '';
+  @state() private activeCommitOid: string | null = null;
   @state() private lines: BlameLine[] = [];
   @state() private groups: BlameGroup[] = [];
   @state() private isLoading = false;
   @state() private error: string | null = null;
   @state() private contextMenu: BlameContextMenuState = { visible: false, x: 0, y: 0, group: null, line: null };
   @state() private blameHistory: BlameHistoryEntry[] = [];
-  private steppingBlame = false;
-  private syncingResolvedPath = false;
 
   private handleDocumentClick = (): void => {
     if (this.contextMenu.visible) {
@@ -456,23 +456,26 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
   private uniqueCommits: Set<string> = new Set();
   private loadSeq = 0;
 
+  willUpdate(changedProps: Map<string, unknown>): void {
+    if (
+      changedProps.has('filePath') ||
+      changedProps.has('repositoryPath') ||
+      changedProps.has('commitOid')
+    ) {
+      if (changedProps.has('filePath') || changedProps.has('repositoryPath')) {
+        this.blameHistory = [];
+      }
+      this.activeFilePath = this.filePath;
+      this.activeCommitOid = this.commitOid;
+    }
+  }
+
   updated(changedProps: Map<string, unknown>): void {
     if (
       changedProps.has('filePath') ||
       changedProps.has('repositoryPath') ||
       changedProps.has('commitOid')
     ) {
-      if (this.syncingResolvedPath) {
-        this.syncingResolvedPath = false;
-        return;
-      }
-      if (
-        (changedProps.has('filePath') || changedProps.has('repositoryPath')) &&
-        !this.steppingBlame
-      ) {
-        this.blameHistory = [];
-      }
-      this.steppingBlame = false;
       this.loadBlame();
     }
   }
@@ -481,7 +484,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
     const seq = ++this.loadSeq;
     this.contextMenu = { ...this.contextMenu, visible: false };
 
-    if (!this.repositoryPath || !this.filePath) {
+    if (!this.repositoryPath || !this.activeFilePath) {
       this.lines = [];
       this.processLinesIntoGroups();
       this.error = null;
@@ -490,8 +493,8 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
     }
 
     const repoPath = this.repositoryPath;
-    const filePath = this.filePath;
-    const commitOid = this.commitOid ?? undefined;
+    const filePath = this.activeFilePath;
+    const commitOid = this.activeCommitOid ?? undefined;
 
     this.isLoading = true;
     this.error = null;
@@ -505,9 +508,8 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
       if (seq !== this.loadSeq) return;
 
       if (result.success && result.data) {
-        if (result.data.path && result.data.path !== this.filePath) {
-          this.syncingResolvedPath = true;
-          this.filePath = result.data.path;
+        if (result.data.path && result.data.path !== this.activeFilePath) {
+          this.activeFilePath = result.data.path;
         }
         this.lines = result.data.lines;
         this.processLinesIntoGroups();
@@ -588,13 +590,13 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
     this.contextMenu = { ...this.contextMenu, visible: false };
     this.blameHistory = [
       ...this.blameHistory,
-      { commitOid: this.commitOid, filePath: this.filePath },
+      { commitOid: this.activeCommitOid, filePath: this.activeFilePath },
     ];
-    this.steppingBlame = true;
-    if (group.origPath && group.origPath !== this.filePath) {
-      this.filePath = group.origPath;
+    if (group.origPath && group.origPath !== this.activeFilePath) {
+      this.activeFilePath = group.origPath;
     }
-    this.commitOid = `${group.commitOid}~1`;
+    this.activeCommitOid = `${group.commitOid}~1`;
+    void this.loadBlame();
   }
 
   private handleBlameBack(): void {
@@ -602,17 +604,17 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
     const nextHistory = [...this.blameHistory];
     const prev = nextHistory.pop()!;
     this.blameHistory = nextHistory;
-    this.steppingBlame = true;
-    this.filePath = prev.filePath;
-    this.commitOid = prev.commitOid;
+    this.activeFilePath = prev.filePath;
+    this.activeCommitOid = prev.commitOid;
+    void this.loadBlame();
   }
 
   private handleBlameResetToLatest(): void {
     const rootFilePath = this.blameHistory[0]?.filePath ?? this.filePath;
     this.blameHistory = [];
-    this.steppingBlame = true;
-    this.filePath = rootFilePath;
-    this.commitOid = null;
+    this.activeFilePath = rootFilePath;
+    this.activeCommitOid = null;
+    void this.loadBlame();
   }
 
   private formatCommitBadge(commitSpec: string): string {
@@ -675,7 +677,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
   }
 
   private getFileName(): string {
-    return this.filePath.split('/').pop() || this.filePath;
+    return this.activeFilePath.split('/').pop() || this.activeFilePath;
   }
 
   render() {
@@ -687,7 +689,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
               <polyline points="14 2 14 8 20 8"></polyline>
             </svg>
-            <span class="file-path" title="${this.filePath}">${this.getFileName()}</span>
+            <span class="file-path" title="${this.activeFilePath}">${this.getFileName()}</span>
           </div>
           <button class="close-btn" @click=${this.handleClose} title="Close">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -711,7 +713,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
               <polyline points="14 2 14 8 20 8"></polyline>
             </svg>
-            <span class="file-path" title="${this.filePath}">${this.getFileName()}</span>
+            <span class="file-path" title="${this.activeFilePath}">${this.getFileName()}</span>
           </div>
           ${this.blameHistory.length > 0 ? html`
             <button
@@ -740,7 +742,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
       `;
     }
 
-    if (!this.filePath) {
+    if (!this.activeFilePath) {
       return html`<div class="empty">Select a file to view blame</div>`;
     }
 
@@ -751,7 +753,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
             <polyline points="14 2 14 8 20 8"></polyline>
           </svg>
-          <span class="file-path" title="${this.filePath}">${this.getFileName()}</span>
+          <span class="file-path" title="${this.activeFilePath}">${this.getFileName()}</span>
         </div>
         ${this.blameHistory.length > 0 ? html`
           <button
@@ -762,10 +764,10 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
             ← Back
           </button>
         ` : nothing}
-        ${this.commitOid ? html`
+        ${this.activeCommitOid ? html`
           <div class="commit-badge">
             <span>at</span>
-            <code>${this.formatCommitBadge(this.commitOid)}</code>
+            <code>${this.formatCommitBadge(this.activeCommitOid)}</code>
           </div>
           <button
             class="blame-nav-btn blame-reset-btn"

@@ -450,13 +450,15 @@ pub async fn list_bitbucket_pull_requests(
     )?;
 
     let state_param = state.unwrap_or_else(|| "OPEN".to_string());
+    // Bitbucket Cloud caps /pullrequests pagelen at 50 and returns HTTP 400 above it.
+    let clamped_pagelen = pagelen.map(|p| p.clamp(1, 50));
     let url = format!(
         "{}/repositories/{}/{}/pullrequests?state={}&{}{}",
         BITBUCKET_API_BASE,
         workspace,
         repo_slug,
         state_param,
-        pagelen_query_param(pagelen, LIST_DEFAULT_PAGELEN),
+        pagelen_query_param(clamped_pagelen, LIST_DEFAULT_PAGELEN),
         page_query_param(page)
     );
 

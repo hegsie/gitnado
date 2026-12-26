@@ -3455,13 +3455,11 @@ describe('gn-diff-view', () => {
       await new Promise((r) => setTimeout(r, 50));
       await el.updateComplete;
 
-      const discardCalls = findCommands('discard_hunk_by_index');
+      const discardCalls = findCommands('discard_hunk');
       expect(discardCalls.length).to.equal(1);
-      expect(discardCalls[0].args).to.deep.equal({
-        path: '/test/repo',
-        filePath: 'src/main.ts',
-        hunkIndex: 1,
-      });
+      const discardArgs = discardCalls[0].args as { repoPath?: string; patch?: string };
+      expect(discardArgs.repoPath).to.equal('/test/repo');
+      expect(String(discardArgs.patch)).to.include('@@ -10,2 +10,2 @@');
 
       // Declining confirmation cancels discard
       confirmAnswer = 'Cancel';
@@ -3470,7 +3468,18 @@ describe('gn-diff-view', () => {
       expect(discardBtn).to.not.be.null;
       discardBtn.click();
       await new Promise((r) => setTimeout(r, 50));
-      expect(findCommands('discard_hunk_by_index').length).to.equal(0);
+      expect(findCommands('discard_hunk').length).to.equal(0);
+
+      // Untracked files hide the Discard hunk button and ignore 'd'
+      const untrackedEl = await renderDiffView({
+        file: makeStatusEntry({ isStaged: false, status: 'untracked' }),
+      });
+      expect(untrackedEl.shadowRoot!.querySelector('.stage-btn.discard')).to.be.null;
+      clearHistory();
+      confirmAnswer = 'Ok';
+      untrackedEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(findCommands('discard_hunk').length).to.equal(0);
     });
 
     it('supports keyboard line-cursor navigation (j/k) and single-line staging (l/Enter/Space)', async () => {

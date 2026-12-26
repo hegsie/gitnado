@@ -1154,12 +1154,14 @@ export class GnReflogDialog extends LitElement {
             ? html`<div class="loading">Loading reflog...</div>`
             : this.entries.length === 0
               ? html`<div class="empty">No reflog entries found</div>`
-              : this.filteredEntries.length === 0
-                ? html`<div class="empty">No reflog entries match "${this.filterQuery}"</div>`
-                : html`
-                  <div class="entry-list">
-                    ${this.filteredEntries.map(entry => this.renderEntry(entry))}
-                  </div>
+              : html`
+                  ${this.filteredEntries.length === 0
+                    ? html`<div class="empty">No reflog entries match "${this.filterQuery}"</div>`
+                    : html`
+                        <div class="entry-list">
+                          ${this.filteredEntries.map(entry => this.renderEntry(entry))}
+                        </div>
+                      `}
                   <div class="list-footer">
                     ${this.hasMoreEntries
                       ? html`

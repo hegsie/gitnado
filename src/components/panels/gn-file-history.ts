@@ -412,8 +412,14 @@ export class GnFileHistory extends LitElement {
 
     if (inInput) return;
 
+    const onInteractive = e.composedPath().some(
+      (node) =>
+        node instanceof HTMLElement &&
+        (node.tagName === 'BUTTON' || node.tagName === 'A' || node.getAttribute('role') === 'button')
+    );
+
     const active = list.find((item) => item.commit.oid === this.selectedCommit) ?? list[0];
-    if (e.key === 'Enter' && active) {
+    if (e.key === 'Enter' && !onInteractive && active) {
       e.preventDefault();
       this.handleViewDiff(e, active);
       return;
@@ -706,11 +712,11 @@ export class GnFileHistory extends LitElement {
             ? html`<div class="error">${this.error}</div>`
           : this.entries.length === 0
             ? html`<div class="empty">No history found for this file</div>`
-          : filtered.length === 0
-            ? html`<div class="empty">No commits match "${this.filterQuery}"</div>`
             : html`
                 <div class="commit-list">
-                  ${filtered.map(entry => html`
+                  ${filtered.length === 0
+                    ? html`<div class="empty">No commits match "${this.filterQuery}"</div>`
+                    : filtered.map(entry => html`
                     <div
                       class="commit-item ${this.selectedCommit === entry.commit.oid ? 'selected' : ''}"
                       @click=${() => this.handleCommitClick(entry)}

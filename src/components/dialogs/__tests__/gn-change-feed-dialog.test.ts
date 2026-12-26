@@ -275,4 +275,13 @@ describe('gn-change-feed-dialog', () => {
       paths: ['notes.md', 'src/app.ts'],
     });
   });
+
+  it('fails closed when hunk verification fails instead of blindly applying by index', async () => {
+    const el = await openFeed();
+    calls.length = 0;
+    responses.get_file_hunks = () => Promise.reject(new Error('disk error'));
+    hunkButton(el, 'src/app.ts', '0', 'accept').click();
+    await waitUntil(() => q(el, '.error'), 'verification failure error');
+    expect(calls.some((c) => c.command === 'stage_hunk_by_index')).to.be.false;
+  });
 });

@@ -243,12 +243,15 @@ describe('gn-commit-composer-dialog', () => {
     const suggestPromise = (el as unknown as { suggest: () => Promise<void> }).suggest();
     await waitUntil(() => typeof resolveSuggest === 'function', 'suggest started');
     el.close();
+    expect((el as unknown as { suggesting: boolean }).suggesting).to.be.false;
+    expect((el as unknown as { loading: boolean }).loading).to.be.false;
     resolveSuggest({
       shouldSplit: true,
       explanation: '',
       groups: [{ label: 'stale', suggestedMessage: 'stale suggestion', files: ['a.ts', 'b.ts', 'c.ts'] }],
     });
     await suggestPromise;
+    expect((el as unknown as { suggesting: boolean }).suggesting).to.be.false;
     expect(qa(el, '.group:not(.unassigned) .message').some((i) => (i as HTMLInputElement).value === 'stale suggestion')).to.be.false;
   });
 });

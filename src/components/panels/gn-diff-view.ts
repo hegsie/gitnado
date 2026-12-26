@@ -1126,6 +1126,18 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     return false;
   }
 
+  private isFocusedOnInteractive(e: KeyboardEvent): boolean {
+    for (const node of e.composedPath()) {
+      if (node instanceof HTMLElement) {
+        const tag = node.tagName;
+        if (tag === 'BUTTON' || tag === 'A' || node.getAttribute('role') === 'button') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private handleKeydown = (e: KeyboardEvent): void => {
     if (this.isTypingInEditable(e)) return;
 
@@ -1136,6 +1148,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
       e.preventDefault();
       this.goToPrevHunk();
     } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      const onInteractive = this.isFocusedOnInteractive(e);
       if (e.key === ']') {
         e.preventDefault();
         this.goToNextHunk();
@@ -1149,7 +1162,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         e.preventDefault();
         this.moveActiveLineCursor(-1);
       } else if (
-        (e.key === 'l' || e.key === 'Enter') &&
+        (e.key === 'l' || (e.key === 'Enter' && !onInteractive)) &&
         this.activeLineIndex !== null &&
         this.file &&
         !this.commitFile &&
@@ -1160,6 +1173,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         void this.applyActiveCursorLine();
       } else if (
         e.key === ' ' &&
+        !onInteractive &&
         this.lineSelectionMode &&
         this.activeLineIndex !== null &&
         this.diff?.hunks[this.currentHunkIndex]?.lines[this.activeLineIndex]
@@ -1175,12 +1189,13 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         this.file &&
         !this.commitFile &&
         !this.file.isStaged &&
+        this.file.status !== 'untracked' &&
         !this.diffMutationInProgress &&
         this.diff?.hunks[this.currentHunkIndex]
       ) {
         e.preventDefault();
         e.stopPropagation();
-        void this.handleDiscardHunk(this.currentHunkIndex, e);
+        void this.handleDiscardHunk(this.diff.hunks[this.currentHunkIndex], e);
       } else if (
         e.key === 's' &&
         this.file &&
@@ -2365,27 +2380,31 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   }
 
   /**
-   * Discard a specific unstaged hunk by index (with confirmation)
+   * Discard a specific unstaged hunk by exact patch (with confirmation)
    */
-  private async handleDiscardHunk(hunkIndex: number, e: Event): Promise<void> {
+  private async handleDiscardHunk(hunk: DiffHunk, e: Event): Promise<void> {
     e.stopPropagation();
     const context = this.currentWorkingDiffContext();
-    if (!context || context.isStaged || this.diffMutationInProgress) return;
+    if (
+      !context ||
+      context.isStaged ||
+      this.file?.status === 'untracked' ||
+      this.diffMutationInProgress
+    ) {
+      return;
+    }
 
-    const confirmed = await showConfirm(
-      'Discard Hunk',
-      'Are you sure you want to discard the changes in this hunk? This action cannot be undone.',
-      'warning'
-    );
-    if (!confirmed || !this.isStillOnAppliedFile(context) || this.diffMutationInProgress) return;
-
+    const patch = this.buildHunkPatch(hunk);
     this.diffMutationInProgress = true;
     try {
-      const result = await gitService.discardHunkByIndex(
-        context.repositoryPath,
-        context.filePath,
-        hunkIndex
+      const confirmed = await showConfirm(
+        'Discard Hunk',
+        'Are you sure you want to discard the changes in this hunk? This action cannot be undone.',
+        'warning'
       );
+      if (!confirmed || !this.isStillOnAppliedFile(context)) return;
+
+      const result = await gitService.discardHunk(context.repositoryPath, patch);
       if (result.success) {
         this.dispatchEvent(new CustomEvent('status-changed', {
           bubbles: true,
@@ -3019,14 +3038,16 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
           Unstage
         </button>
       ` : html`
-        <button
-          class="stage-btn discard"
-          @click=${(e: Event) => this.handleDiscardHunk(hunkIndex, e)}
-          ?disabled=${this.diffMutationInProgress}
-          title="Discard this hunk (d)"
-        >
-          Discard
-        </button>
+        ${this.file?.status !== 'untracked' ? html`
+          <button
+            class="stage-btn discard"
+            @click=${(e: Event) => this.handleDiscardHunk(hunk, e)}
+            ?disabled=${this.diffMutationInProgress}
+            title="Discard this hunk (d)"
+          >
+            Discard
+          </button>
+        ` : nothing}
         <button
           class="stage-btn stage"
           @click=${(e: Event) => this.handleStageHunk(hunk, e)}
@@ -3434,17 +3455,18 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
               </svg>
               Stage hunk
             </button>
-            <button
-              class="context-menu-item"
-              @click=${(e: Event) => {
-                const idx = hunk && this.diff ? this.diff.hunks.indexOf(hunk) : -1;
-                this.contextMenu = { ...this.contextMenu, visible: false };
-                if (idx >= 0) void this.handleDiscardHunk(idx, e);
-              }}
-              ?disabled=${this.diffMutationInProgress}
-            >
-              Discard hunk
-            </button>
+            ${this.file?.status !== 'untracked' ? html`
+              <button
+                class="context-menu-item"
+                @click=${(e: Event) => {
+                  this.contextMenu = { ...this.contextMenu, visible: false };
+                  if (hunk) void this.handleDiscardHunk(hunk, e);
+                }}
+                ?disabled=${this.diffMutationInProgress}
+              >
+                Discard hunk
+              </button>
+            ` : nothing}
           `}
         ` : nothing}
       </div>
