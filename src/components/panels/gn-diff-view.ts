@@ -26,6 +26,12 @@ import { DiffVirtualScrollManager, DIFF_LINE_HEIGHT, type VisibleRange } from '.
 
 type DiffViewMode = 'unified' | 'split';
 
+export interface CommitDiffTarget {
+  commitOid: string;
+  filePath: string;
+  parentOid?: string;
+}
+
 // Default cap on the number of diff lines fetched from the backend. When a diff
 // exceeds this, the backend sets diff.truncated=true and we show a "Load full
 // diff" affordance that re-fetches with no limit.
@@ -394,7 +400,9 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         margin-left: var(--spacing-sm);
       }
 
-      .hunk.active {
+      .hunk.active,
+      .virtual-hunk-header.active,
+      .hunk-separator-split.active {
         border-left: 3px solid var(--color-primary);
       }
 
@@ -429,6 +437,17 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         background: var(--color-warning-bg);
         color: var(--color-warning);
         border-color: var(--color-warning);
+      }
+
+      .stage-btn.discard:hover {
+        background: var(--color-error-bg, rgba(248, 81, 73, 0.15));
+        color: var(--color-error);
+        border-color: var(--color-error);
+      }
+
+      .line.active-line {
+        outline: 1px solid var(--color-primary);
+        outline-offset: -1px;
       }
 
       /* The .stage-btn.stage:hover / .stage-btn.unstage:hover rules above are
@@ -1040,7 +1059,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
   @property({ type: String }) repositoryPath: string = '';
   @property({ type: Object }) file: StatusEntry | null = null;
-  @property({ type: Object }) commitFile: { commitOid: string; filePath: string } | null = null;
+  @property({ type: Object }) commitFile: CommitDiffTarget | null = null;
   @property({ type: Boolean }) hasPartialStaging = false;
 
   @state() private diff: DiffFile | null = null;
@@ -1073,6 +1092,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   @state() private selectedLines: Set<LineKey> = new Set();
   @state() private lineSelectionMode = false;
   @state() private currentHunkIndex = 0;
+  @state() private activeLineIndex: number | null = null;
   @state() private hasDiffTool = false;
   @state() private launchingDiffTool = false;
   // When true, load the diff without a line cap (set by "Load full diff").
@@ -1099,23 +1119,112 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     }
   };
 
+  private isTypingInEditable(e: KeyboardEvent): boolean {
+    if (this.editMode) return true;
+    for (const node of e.composedPath()) {
+      if (node instanceof HTMLElement) {
+        const tag = node.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || node.isContentEditable) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private isFocusedOnInteractive(e: KeyboardEvent): boolean {
+    for (const node of e.composedPath()) {
+      if (node instanceof HTMLElement) {
+        const tag = node.tagName;
+        if (tag === 'BUTTON' || tag === 'A' || node.getAttribute('role') === 'button') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private handleKeydown = (e: KeyboardEvent): void => {
+    if (this.isTypingInEditable(e)) return;
+
     if (e.altKey && e.key === 'ArrowDown') {
       e.preventDefault();
       this.goToNextHunk();
     } else if (e.altKey && e.key === 'ArrowUp') {
       e.preventDefault();
       this.goToPrevHunk();
-    } else if (e.key === ']' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') return;
-      e.preventDefault();
-      this.goToNextHunk();
-    } else if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') return;
-      e.preventDefault();
-      this.goToPrevHunk();
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      const onInteractive = this.isFocusedOnInteractive(e);
+      if (e.key === ']') {
+        e.preventDefault();
+        this.goToNextHunk();
+      } else if (e.key === '[') {
+        e.preventDefault();
+        this.goToPrevHunk();
+      } else if (e.key === 'j') {
+        e.preventDefault();
+        this.moveActiveLineCursor(1);
+      } else if (e.key === 'k') {
+        e.preventDefault();
+        this.moveActiveLineCursor(-1);
+      } else if (
+        (e.key === 'l' || (e.key === 'Enter' && !onInteractive)) &&
+        this.activeLineIndex !== null &&
+        this.file &&
+        !this.commitFile &&
+        !this.diffMutationInProgress
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.applyActiveCursorLine();
+      } else if (
+        e.key === ' ' &&
+        !onInteractive &&
+        this.lineSelectionMode &&
+        this.activeLineIndex !== null &&
+        this.diff?.hunks[this.currentHunkIndex]?.lines[this.activeLineIndex]
+      ) {
+        e.preventDefault();
+        this.toggleLineSelection(
+          this.currentHunkIndex,
+          this.activeLineIndex,
+          this.diff.hunks[this.currentHunkIndex].lines[this.activeLineIndex]
+        );
+      } else if (
+        e.key === 'd' &&
+        this.file &&
+        !this.commitFile &&
+        !this.file.isStaged &&
+        this.file.status !== 'untracked' &&
+        !this.diffMutationInProgress &&
+        this.diff?.hunks[this.currentHunkIndex]
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.handleDiscardHunk(this.diff.hunks[this.currentHunkIndex], e);
+      } else if (
+        e.key === 's' &&
+        this.file &&
+        !this.commitFile &&
+        !this.file.isStaged &&
+        !this.diffMutationInProgress &&
+        this.diff?.hunks[this.currentHunkIndex]
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.handleStageHunk(this.diff.hunks[this.currentHunkIndex], e);
+      } else if (
+        e.key === 'u' &&
+        this.file &&
+        !this.commitFile &&
+        this.file.isStaged &&
+        !this.diffMutationInProgress &&
+        this.diff?.hunks[this.currentHunkIndex]
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.handleUnstageHunk(this.diff.hunks[this.currentHunkIndex], e);
+      }
     }
   };
 
@@ -1165,6 +1274,11 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     if (changedProperties.has('diff')) {
       this.buildFlatLines();
       this.diffScrollTop = 0;
+      const maxHunkIdx = Math.max(0, (this.diff?.hunks.length ?? 1) - 1);
+      if (this.currentHunkIndex > maxHunkIdx) {
+        this.currentHunkIndex = maxHunkIdx;
+      }
+      this.activeLineIndex = null;
     }
   }
 
@@ -1196,7 +1310,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
       this.exitEditModeOnFileChange();
       const previousFile = changedProperties.get('file') as StatusEntry | null | undefined;
       const previousCommitFile = changedProperties.get('commitFile') as
-        | { commitOid: string; filePath: string }
+        | CommitDiffTarget
         | null
         | undefined;
       const editContextChanged =
@@ -1207,6 +1321,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
             previousFile?.isConflicted !== this.file?.isConflicted)) ||
         (changedProperties.has('commitFile') &&
           (previousCommitFile?.commitOid !== this.commitFile?.commitOid ||
+            previousCommitFile?.parentOid !== this.commitFile?.parentOid ||
             previousCommitFile?.filePath !== this.commitFile?.filePath));
       if (editContextChanged) this.editRequestId++;
 
@@ -1220,16 +1335,16 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         this.currentHunkIndex = 0;
       }
 
-      if (this.commitFile) {
-        await this.loadCommitDiff();
-      } else if (this.file) {
-        await this.loadWorkingDiff();
-      } else {
+      if (!this.repositoryPath || (!this.commitFile && !this.file)) {
         this.diffRequestId++;
         this.loadedWorkingDiffContext = null;
         this.diff = null;
         this.error = null;
         this.loading = false;
+      } else if (this.commitFile) {
+        await this.loadCommitDiff();
+      } else {
+        await this.loadWorkingDiff();
       }
     }
     if (changedProperties.has('repositoryPath') && this.repositoryPath) {
@@ -1263,6 +1378,8 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         filePath,
         this.file?.isStaged,
         this.commitFile?.commitOid,
+        this.commitFile?.parentOid,
+        this.commitFile ? this.diff?.oldPath ?? undefined : undefined,
       );
       if (result.success && result.data?.success) {
         showToast('Diff tool completed', 'success');
@@ -1410,8 +1527,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     if (!this.repositoryPath || !this.commitFile) return;
     const requestId = ++this.diffRequestId;
     const repositoryPath = this.repositoryPath;
-    const commitOid = this.commitFile.commitOid;
-    const filePath = this.commitFile.filePath;
+    const { commitOid, filePath, parentOid } = this.commitFile;
     this.loadedWorkingDiffContext = null;
 
     this.loading = true;
@@ -1423,18 +1539,20 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     try {
       // Initialize highlighter and detect language
       await this.initCodeLanguage(filePath);
+      if (requestId !== this.diffRequestId) return;
 
       const result = await gitService.getCommitFileDiff(
         repositoryPath,
         commitOid,
         filePath,
         this.showFullDiff ? undefined : DEFAULT_MAX_DIFF_LINES,
-        this.diffRenderOptions()
+        this.diffRenderOptions(),
+        parentOid
       );
 
       if (requestId !== this.diffRequestId) return;
       if (result.success) {
-        this.diff = result.data!;
+        this.diff = result.data ?? null;
       } else {
         this.error = result.error?.message ?? 'Failed to load diff';
       }
@@ -2277,6 +2395,97 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     }
   }
 
+  /**
+   * Discard a specific unstaged hunk by exact patch (with confirmation)
+   */
+  private async handleDiscardHunk(hunk: DiffHunk, e: Event): Promise<void> {
+    e.stopPropagation();
+    const context = this.currentWorkingDiffContext();
+    if (
+      !context ||
+      context.isStaged ||
+      this.file?.status === 'untracked' ||
+      this.diffMutationInProgress
+    ) {
+      return;
+    }
+
+    const patch = this.buildHunkPatch(hunk);
+    this.diffMutationInProgress = true;
+    try {
+      const confirmed = await showConfirm(
+        'Discard Hunk',
+        'Are you sure you want to discard the changes in this hunk? This action cannot be undone.',
+        'warning'
+      );
+      if (!confirmed || !this.isStillOnAppliedFile(context)) return;
+
+      const result = await gitService.discardHunk(context.repositoryPath, patch);
+      if (result.success) {
+        this.dispatchEvent(new CustomEvent('status-changed', {
+          bubbles: true,
+          composed: true,
+        }));
+        if (this.isStillOnAppliedFile(context)) {
+          this.selectedLines = new Set();
+          await this.loadWorkingDiff();
+          this.clearIfFullyApplied(context);
+        }
+      } else {
+        showToast(`Failed to discard hunk: ${result.error?.message ?? 'Unknown error'}`, 'error');
+      }
+    } catch (err) {
+      showToast(`Failed to discard hunk: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error');
+    } finally {
+      this.diffMutationInProgress = false;
+    }
+  }
+
+  private moveActiveLineCursor(delta: 1 | -1): void {
+    const hunk = this.diff?.hunks[this.currentHunkIndex];
+    if (!hunk) return;
+    const changeableIndices: number[] = [];
+    hunk.lines.forEach((line, idx) => {
+      if (line.origin === 'addition' || line.origin === 'deletion') {
+        changeableIndices.push(idx);
+      }
+    });
+    if (changeableIndices.length === 0) return;
+
+    if (this.activeLineIndex === null) {
+      this.activeLineIndex =
+        delta === 1 ? changeableIndices[0] : changeableIndices[changeableIndices.length - 1];
+      return;
+    }
+
+    const pos = changeableIndices.indexOf(this.activeLineIndex);
+    const nextPos =
+      pos === -1
+        ? 0
+        : (pos + delta + changeableIndices.length) % changeableIndices.length;
+    this.activeLineIndex = changeableIndices[nextPos];
+  }
+
+  private async applyActiveCursorLine(): Promise<void> {
+    if (this.activeLineIndex === null || !this.diff || !this.file || this.commitFile) return;
+    const hunk = this.diff.hunks[this.currentHunkIndex];
+    const line = hunk?.lines[this.activeLineIndex];
+    if (!hunk || !line) return;
+
+    this.contextMenu = {
+      visible: false,
+      x: 0,
+      y: 0,
+      line,
+      hunk,
+    };
+    if (this.file.isStaged) {
+      await this.handleContextUnstageLine();
+    } else {
+      await this.handleContextStageLine();
+    }
+  }
+
   private getLineClass(origin: string): string {
     switch (origin) {
       case 'addition':
@@ -2306,23 +2515,41 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   private goToNextHunk(): void {
     if (this.totalHunks === 0) return;
     this.currentHunkIndex = (this.currentHunkIndex + 1) % this.totalHunks;
+    this.activeLineIndex = null;
     this.scrollToHunk(this.currentHunkIndex);
   }
 
   private goToPrevHunk(): void {
     if (this.totalHunks === 0) return;
     this.currentHunkIndex = (this.currentHunkIndex - 1 + this.totalHunks) % this.totalHunks;
+    this.activeLineIndex = null;
     this.scrollToHunk(this.currentHunkIndex);
   }
 
   private scrollToHunk(index: number): void {
+    const virtualContainer = this.shadowRoot?.querySelector<HTMLElement>(
+      '.diff-virtualized-container'
+    );
+    if (virtualContainer) {
+      const flatIdx = this.flatLines.findIndex(
+        (item) => item.type === 'hunk-header' && item.hunkIndex === index
+      );
+      if (flatIdx >= 0) {
+        const nextScrollTop = flatIdx * DIFF_LINE_HEIGHT;
+        virtualContainer.scrollTop = nextScrollTop;
+        this.diffScrollTop = nextScrollTop;
+      }
+      return;
+    }
+
     const container = this.shadowRoot?.querySelector('.diff-content') ??
       this.shadowRoot?.querySelector('.split-container');
     if (!container) return;
 
     const hunks = container.querySelectorAll('.hunk');
     const separators = container.querySelectorAll('.hunk-separator');
-    const target = hunks[index] ?? separators[index];
+    const splitSeparators = container.querySelectorAll(`[data-hunk-index="${index}"]`);
+    const target = hunks[index] ?? separators[index] ?? splitSeparators[0];
     if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -2332,7 +2559,9 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   private handleLineContextMenu(e: MouseEvent, line: DiffLine, hunk: DiffHunk): void {
     e.preventDefault();
     e.stopPropagation();
-    this.contextMenu = { visible: true, x: e.clientX, y: e.clientY, line, hunk };
+    const x = Math.min(e.clientX, Math.max(0, window.innerWidth - 200));
+    const y = Math.min(e.clientY, Math.max(0, window.innerHeight - 160));
+    this.contextMenu = { visible: true, x, y, line, hunk };
   }
 
   private async handleContextCopyLine(): Promise<void> {
@@ -2591,8 +2820,13 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     const hunk = this.diff?.hunks[item.hunkIndex];
 
     if (item.type === 'hunk-header') {
+      const isActive = item.hunkIndex === this.currentHunkIndex;
       return html`
-        <div class="line virtual-hunk-header" style="height: ${DIFF_LINE_HEIGHT}px; line-height: ${DIFF_LINE_HEIGHT}px;">
+        <div
+          class="line virtual-hunk-header ${isActive ? 'active' : ''}"
+          data-hunk-index="${item.hunkIndex}"
+          style="height: ${DIFF_LINE_HEIGHT}px; line-height: ${DIFF_LINE_HEIGHT}px;"
+        >
           <div class="line-numbers">
             <span class="line-no old"></span>
             <span class="line-no new"></span>
@@ -2686,9 +2920,12 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
       contentHtml = this.renderHighlightedContent(line.content);
     }
 
+    const isActiveLine =
+      hunkIndex === this.currentHunkIndex && this.activeLineIndex === lineIndex;
+
     return html`
       <div
-        class="line ${lineClass} ${isSelected ? 'selected' : ''}"
+        class="line ${lineClass} ${isSelected ? 'selected' : ''} ${isActiveLine ? 'active-line' : ''}"
         @contextmenu=${(e: MouseEvent) => this.handleLineContextMenu(e, line, hunk)}
         @click=${handleClick}
       >
@@ -2817,6 +3054,16 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
           Unstage
         </button>
       ` : html`
+        ${this.file?.status !== 'untracked' ? html`
+          <button
+            class="stage-btn discard"
+            @click=${(e: Event) => this.handleDiscardHunk(hunk, e)}
+            ?disabled=${this.diffMutationInProgress}
+            title="Discard this hunk (d)"
+          >
+            Discard
+          </button>
+        ` : nothing}
         <button
           class="stage-btn stage"
           @click=${(e: Event) => this.handleStageHunk(hunk, e)}
@@ -2959,9 +3206,13 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   private renderSplitHunkSeparator(sl: SplitLine, side: 'left' | 'right') {
     // Only show stage/unstage button for working directory diffs (not commit diffs)
     const showStageButton = this.file !== null && !this.commitFile;
+    const isActive = sl.hunkIndex === this.currentHunkIndex;
 
     return html`
-      <div class="hunk-separator-split">
+      <div
+        class="hunk-separator-split ${isActive ? 'active' : ''}"
+        data-hunk-index="${sl.hunkIndex}"
+      >
         <div class="hunk-separator-line"></div>
         ${side === 'right' && showStageButton
           ? html`<div class="hunk-actions">${this.renderHunkActions(sl.hunk, sl.hunkIndex)}</div>`
@@ -3220,6 +3471,18 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
               </svg>
               Stage hunk
             </button>
+            ${this.file?.status !== 'untracked' ? html`
+              <button
+                class="context-menu-item"
+                @click=${(e: Event) => {
+                  this.contextMenu = { ...this.contextMenu, visible: false };
+                  if (hunk) void this.handleDiscardHunk(hunk, e);
+                }}
+                ?disabled=${this.diffMutationInProgress}
+              >
+                Discard hunk
+              </button>
+            ` : nothing}
           `}
         ` : nothing}
       </div>
@@ -3265,6 +3528,8 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
           .status=${this.diff.status}
           .staged=${staged}
           .commitOid=${commitOid}
+          .parentOid=${this.commitFile?.parentOid}
+          .oldPath=${this.diff.oldPath ?? undefined}
         ></gn-image-diff>
       `;
     }
@@ -3363,7 +3628,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
               <button
                 class="view-btn"
                 @click=${this.goToPrevHunk}
-                title="Previous change (Alt+Up)"
+                title="Previous change ([ or Alt+Up)"
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polyline points="18 15 12 9 6 15"></polyline>
@@ -3373,7 +3638,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
               <button
                 class="view-btn"
                 @click=${this.goToNextHunk}
-                title="Next change (Alt+Down)"
+                title="Next change (] or Alt+Down)"
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polyline points="6 9 12 15 18 9"></polyline>

@@ -2603,6 +2603,12 @@ mod tests {
                 .has_available_provider_for_tier(AiTaskTier::CodeReview)
                 .await
         );
+
+        // Clearing a task route removes it and persists to disk
+        service.set_task_route(AiTaskTier::FastText, None).unwrap();
+        assert!(!service
+            .get_task_routes()
+            .contains_key(&AiTaskTier::FastText));
     }
 
     #[tokio::test]

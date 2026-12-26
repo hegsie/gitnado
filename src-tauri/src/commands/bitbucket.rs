@@ -50,6 +50,13 @@ fn pagelen_query_param(pagelen: Option<u32>, default_pagelen: u32) -> String {
     format!("pagelen={}", pagelen.unwrap_or(default_pagelen))
 }
 
+fn page_query_param(page: Option<u32>) -> String {
+    match page {
+        Some(p) if p > 1 => format!("&page={}", p),
+        _ => String::new(),
+    }
+}
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -94,6 +101,7 @@ pub struct BitbucketPullRequest {
     pub source_branch: String,
     pub destination_branch: String,
     pub url: String,
+    pub head_sha: Option<String>,
 }
 
 /// Create pull request input
@@ -425,11 +433,13 @@ fn parse_bitbucket_url(url: &str) -> Option<(String, String)> {
 
 /// List pull requests for a repository
 #[command]
+#[allow(clippy::too_many_arguments)]
 pub async fn list_bitbucket_pull_requests(
     workspace: String,
     repo_slug: String,
     state: Option<String>,
     pagelen: Option<u32>,
+    page: Option<u32>,
     token: Option<String>,
     username: Option<String>,
     app_password: Option<String>,
@@ -441,13 +451,16 @@ pub async fn list_bitbucket_pull_requests(
     )?;
 
     let state_param = state.unwrap_or_else(|| "OPEN".to_string());
+    // Bitbucket Cloud caps /pullrequests pagelen at 50 and returns HTTP 400 above it.
+    let clamped_pagelen = pagelen.map(|p| p.clamp(1, 50));
     let url = format!(
-        "{}/repositories/{}/{}/pullrequests?state={}&{}",
+        "{}/repositories/{}/{}/pullrequests?state={}&{}{}",
         BITBUCKET_API_BASE,
         workspace,
         repo_slug,
         state_param,
-        pagelen_query_param(pagelen, LIST_DEFAULT_PAGELEN)
+        pagelen_query_param(clamped_pagelen, LIST_DEFAULT_PAGELEN),
+        page_query_param(page)
     );
 
     tracing::debug!(
@@ -507,6 +520,13 @@ pub async fn list_bitbucket_pull_requests(
     #[derive(Deserialize)]
     struct ApiBranch {
         branch: ApiBranchName,
+        #[serde(default)]
+        commit: Option<ApiCommit>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommit {
+        hash: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -541,6 +561,7 @@ pub async fn list_bitbucket_pull_requests(
             source_branch: pr.source.branch.name,
             destination_branch: pr.destination.branch.name,
             url: pr.links.html.href,
+            head_sha: pr.source.commit.and_then(|c| c.hash),
         })
         .collect())
 }
@@ -611,6 +632,13 @@ pub async fn get_bitbucket_pull_request(
     #[derive(Deserialize)]
     struct ApiBranch {
         branch: ApiBranchName,
+        #[serde(default)]
+        commit: Option<ApiCommit>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommit {
+        hash: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -642,6 +670,7 @@ pub async fn get_bitbucket_pull_request(
         source_branch: pr.source.branch.name,
         destination_branch: pr.destination.branch.name,
         url: pr.links.html.href,
+        head_sha: pr.source.commit.and_then(|c| c.hash),
     })
 }
 
@@ -979,6 +1008,13 @@ pub async fn create_bitbucket_pull_request(
     #[derive(Deserialize)]
     struct ApiBranch {
         branch: ApiBranchName,
+        #[serde(default)]
+        commit: Option<ApiCommit>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommit {
+        hash: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -1010,6 +1046,7 @@ pub async fn create_bitbucket_pull_request(
         source_branch: pr.source.branch.name,
         destination_branch: pr.destination.branch.name,
         url: pr.links.html.href,
+        head_sha: pr.source.commit.and_then(|c| c.hash),
     })
 }
 
@@ -1826,6 +1863,9 @@ mod tests {
         // No caller size falls back to this file's default.
         assert_eq!(pagelen_query_param(None, 30), "pagelen=30");
         assert_eq!(pagelen_query_param(None, 20), "pagelen=20");
+        assert_eq!(page_query_param(None), "");
+        assert_eq!(page_query_param(Some(1)), "");
+        assert_eq!(page_query_param(Some(2)), "&page=2");
     }
 
     // ========================================================================
@@ -2240,6 +2280,7 @@ mod tests {
             source_branch: "feature".to_string(),
             destination_branch: "main".to_string(),
             url: "https://bitbucket.org/workspace/repo/pull-requests/123".to_string(),
+            head_sha: Some("a1b2c3d4e5f6".to_string()),
         };
 
         assert_eq!(pr.id, 123);
@@ -2265,6 +2306,7 @@ mod tests {
             source_branch: "hotfix".to_string(),
             destination_branch: "main".to_string(),
             url: "https://bitbucket.org/workspace/repo/pull-requests/456".to_string(),
+            head_sha: None,
         };
 
         assert!(pr.description.is_none());

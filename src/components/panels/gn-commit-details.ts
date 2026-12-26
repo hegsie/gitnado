@@ -328,6 +328,26 @@ export class GnCommitDetails extends LitElement {
         gap: var(--spacing-xs);
       }
 
+      .compare-parent {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--spacing-xs);
+        margin-bottom: var(--spacing-sm);
+        color: var(--color-text-secondary);
+        font-size: var(--font-size-xs);
+      }
+
+      .compare-parent select {
+        max-width: 100%;
+        font: inherit;
+        color: var(--color-text-primary);
+        background: var(--color-bg-primary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        padding: var(--spacing-xs);
+      }
+
       .parent-oid {
         font-family: var(--font-family-mono);
         font-size: var(--font-size-xs);
@@ -749,6 +769,9 @@ export class GnCommitDetails extends LitElement {
   @property({ type: String }) githubRepo: string = '';
 
   @state() private files: CommitFileEntry[] = [];
+  @property({ attribute: false }) comparisonParent?: string;
+  @state() private parentOid?: string;
+  private filesRequestId = 0;
   @state() private loadingFiles = false;
   @state() private filesError: string | null = null;
   @state() private selectedFilePath: string | null = null;
@@ -827,13 +850,23 @@ export class GnCommitDetails extends LitElement {
 
   protected override willUpdate(changedProperties: Map<string, unknown>): void {
     super.willUpdate(changedProperties);
-    const repoChanged =
-      changedProperties.has('repositoryPath') && this.repositoryPath !== '';
+    const repoChanged = changedProperties.has('repositoryPath');
     const prevCommit = changedProperties.get('commit') as Commit | null | undefined;
     const commitChanged =
       changedProperties.has('commit') && prevCommit?.oid !== this.commit?.oid;
     if (repoChanged || commitChanged) {
       this.bodyExpanded = false;
+      this.selectedFilePath = null;
+    }
+    if (repoChanged || commitChanged || changedProperties.has('comparisonParent')) {
+      const parents = this.commit?.parentIds;
+      this.parentOid = parents && parents.length > 1
+        ? parents.find((id) => id === this.comparisonParent) ?? parents[0]
+        : undefined;
+    }
+    if (repoChanged || commitChanged || changedProperties.has('parentOid')) {
+      this.contextMenu = { ...this.contextMenu, visible: false, file: null };
+      void this.loadFiles();
     }
   }
 
@@ -854,29 +887,19 @@ export class GnCommitDetails extends LitElement {
     const repositoryChanged =
       changedProperties.has('repositoryPath') && this.repositoryPath !== '';
     if (repositoryChanged) {
-      // The file menu acts on the entry it was opened over but resolves the
-      // repo from `this.repositoryPath` at click time. A keyboard tab switch
-      // produces no document click, and the panel merely renders its empty
-      // state while `commit` is null — so an armed menu would come back over
-      // the NEW repo the moment a commit is selected, and Restore/Open would
-      // join repo B's path with repo A's file.
-      this.contextMenu = { ...this.contextMenu, visible: false };
+      this.currentCommitOid = null;
       this.showAiExplain = false;
       this.resetNotesState();
       this.refreshNotes();
     }
 
-    // Load files when commit changes
-    if (changedProperties.has('commit') && this.commit && this.repositoryPath) {
+    if ((repositoryChanged || changedProperties.has('commit')) && this.commit && this.repositoryPath) {
       if (this.commit.oid !== this.currentCommitOid) {
-        log.debug('commit changed, loading files for:', this.commit.oid);
         this.stashNoteDraft();
         this.currentCommitOid = this.commit.oid;
-        this.selectedFilePath = null;
         this.signatureInfo = null;
         this.authorAvatarUrl = null;
         this.showAiExplain = false;
-        this.loadFiles();
         this.loadCommitMetadata();
         this.parseIssueRefs();
         void this.loadAgentAttribution();
@@ -948,8 +971,12 @@ export class GnCommitDetails extends LitElement {
   }
 
   private async loadFiles(): Promise<void> {
+    // A → B → A can happen before either previous parent request settles.
+    const requestId = ++this.filesRequestId;
+    this.files = [];
+    this.filesError = null;
     if (!this.repositoryPath || !this.commit) {
-      log.debug('loadFiles: missing repositoryPath or commit', { repositoryPath: this.repositoryPath, commit: this.commit?.oid });
+      this.loadingFiles = false;
       return;
     }
 
@@ -957,28 +984,13 @@ export class GnCommitDetails extends LitElement {
     const commitOid = this.commit.oid;
     log.debug('loadFiles: loading files for commit', commitOid);
     this.loadingFiles = true;
-    this.files = [];
-    this.filesError = null;
-
-    try {
-      const result = await gitService.getCommitFiles(repoPath, commitOid);
-      if (this.repositoryPath !== repoPath || this.commit?.oid !== commitOid) return;
-      log.debug('loadFiles: result', result);
-      if (result.success && result.data) {
-        this.files = result.data;
-        log.debug('loadFiles: loaded', this.files.length, 'files');
-      } else {
-        console.error('loadFiles: failed', result.error);
-        this.filesError = result.error?.message ?? 'Failed to load changed files';
-      }
-    } catch (err) {
-      if (this.repositoryPath !== repoPath || this.commit?.oid !== commitOid) return;
-      console.error('Failed to load commit files:', err);
-      this.filesError = err instanceof Error ? err.message : 'Failed to load changed files';
-    } finally {
-      if (this.repositoryPath === repoPath && this.commit?.oid === commitOid) {
-        this.loadingFiles = false;
-      }
+    const result = await gitService.getCommitFiles(repoPath, commitOid, this.parentOid);
+    if (requestId !== this.filesRequestId) return;
+    this.loadingFiles = false;
+    if (result.success && result.data) {
+      this.files = result.data;
+    } else {
+      this.filesError = result.error?.message ?? 'Failed to load changed files';
     }
   }
 
@@ -1417,6 +1429,17 @@ export class GnCommitDetails extends LitElement {
     );
   }
 
+  private handleDiffParentChange(event: Event): void {
+    const parentOid = (event.currentTarget as HTMLSelectElement).value;
+    if (!this.commit?.parentIds.includes(parentOid)) return;
+    this.parentOid = parentOid;
+    this.dispatchEvent(new CustomEvent('diff-parent-changed', {
+      detail: { repositoryPath: this.repositoryPath, commitOid: this.commit.oid, parentOid },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
   private handleFileClick(file: CommitFileEntry): void {
     this.selectedFilePath = file.path;
     this.dispatchEvent(
@@ -1425,6 +1448,7 @@ export class GnCommitDetails extends LitElement {
           commitOid: this.commit?.oid,
           filePath: file.path,
           status: file.status,
+          ...(this.parentOid && { parentOid: this.parentOid }),
         },
         bubbles: true,
         composed: true,
@@ -1985,6 +2009,19 @@ export class GnCommitDetails extends LitElement {
 
         <div class="section">
           <div class="section-title">Files Changed (${this.files.length})</div>
+          ${this.commit.parentIds.length > 1 ? html`
+            <label class="compare-parent">
+              Compare against
+              <select @change=${this.handleDiffParentChange} title=${this.parentOid!}>
+                ${this.commit.parentIds.map((oid, index) => html`
+                  <option value=${oid} .selected=${oid === this.parentOid}
+                    aria-label="Parent ${index + 1}: ${oid}">
+                    Parent ${index + 1} · ${oid.slice(0, 7)}
+                  </option>
+                `)}
+              </select>
+            </label>
+          ` : nothing}
           ${this.loadingFiles
             ? html`<div class="loading-files">Loading files...</div>`
             : this.filesError

@@ -1,6 +1,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
+import { showToast } from '../../services/notification.service.ts';
 import * as aiService from '../../services/ai.service.ts';
 import type {
   AiLedgerEntry,
@@ -338,9 +339,6 @@ export class GnAiRoutingLedger extends LitElement {
   }
 
   private isCompletelyLocal(): boolean {
-    if (this.privacySummary.totalCalls > 0) {
-      return this.privacySummary.cloudCalls === 0;
-    }
     const configuredProviders: AiProviderType[] = [];
     if (this.activeProvider) {
       configuredProviders.push(this.activeProvider);
@@ -348,7 +346,11 @@ export class GnAiRoutingLedger extends LitElement {
     for (const route of Object.values(this.taskRoutes)) {
       if (route) configuredProviders.push(route.provider);
     }
-    return configuredProviders.every((p) => aiService.isLocalProvider(p));
+    const routesLocal = configuredProviders.every((p) => aiService.isLocalProvider(p));
+    if (this.privacySummary.totalCalls > 0) {
+      return this.privacySummary.cloudCalls === 0 && routesLocal;
+    }
+    return routesLocal;
   }
 
   public async handleTierProviderChange(tier: AiTaskTier, providerValue: string): Promise<void> {
@@ -361,6 +363,8 @@ export class GnAiRoutingLedger extends LitElement {
         const updated = { ...this.taskRoutes };
         delete updated[tier];
         this.taskRoutes = updated;
+      } else {
+        showToast(res.error?.message || 'Failed to update AI task route', 'error');
       }
       return;
     }
@@ -375,6 +379,8 @@ export class GnAiRoutingLedger extends LitElement {
     const res = await aiService.setAiTaskRoute(tier, route);
     if (res.success) {
       this.taskRoutes = { ...this.taskRoutes, [tier]: route };
+    } else {
+      showToast(res.error?.message || 'Failed to update AI task route', 'error');
     }
   }
 
@@ -389,6 +395,8 @@ export class GnAiRoutingLedger extends LitElement {
     const res = await aiService.setAiTaskRoute(tier, route);
     if (res.success) {
       this.taskRoutes = { ...this.taskRoutes, [tier]: route };
+    } else {
+      showToast(res.error?.message || 'Failed to update AI task route', 'error');
     }
   }
 
