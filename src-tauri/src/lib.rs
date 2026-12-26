@@ -41,11 +41,47 @@ fn is_wayland_session(
     wayland_display: Option<&str>,
     gdk_backend: Option<&str>,
 ) -> bool {
-    if gdk_backend.is_some_and(|backend| backend.eq_ignore_ascii_case("x11")) {
-        return false;
+    let has_wayland_env = xdg_session_type
+        .is_some_and(|session| session.eq_ignore_ascii_case("wayland"))
+        || wayland_display.is_some_and(|display| !display.trim().is_empty());
+
+    if let Some(backend_list) = gdk_backend {
+        let backends: Vec<&str> = backend_list
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        if !backends.is_empty() {
+            for backend in backends {
+                if backend.eq_ignore_ascii_case("wayland") {
+                    return true;
+                }
+                if backend == "*" {
+                    return has_wayland_env;
+                }
+                if backend.eq_ignore_ascii_case("x11") {
+                    return false;
+                }
+            }
+            return false;
+        }
     }
-    xdg_session_type.is_some_and(|session| session.eq_ignore_ascii_case("wayland"))
-        || wayland_display.is_some_and(|display| !display.trim().is_empty())
+
+    has_wayland_env
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_appmenu_gtk_module(entry: &str) -> bool {
+    let file_name = std::path::Path::new(entry)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(entry);
+    let without_lib = file_name.strip_prefix("lib").unwrap_or(file_name);
+    let normalized = without_lib
+        .strip_suffix(".so")
+        .or_else(|| without_lib.strip_suffix(".la"))
+        .unwrap_or(without_lib);
+    normalized == "appmenu-gtk-module"
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -58,7 +94,7 @@ fn strip_appmenu_gtk_module(gtk_modules: &str) -> Option<String> {
     let filtered: Vec<&str> = modules
         .iter()
         .copied()
-        .filter(|module| *module != "appmenu-gtk-module")
+        .filter(|module| !is_appmenu_gtk_module(module))
         .collect();
     if filtered.len() == modules.len() {
         None
@@ -67,9 +103,10 @@ fn strip_appmenu_gtk_module(gtk_modules: &str) -> Option<String> {
     }
 }
 
-/// Remove `appmenu-gtk-module` from `GTK_MODULES` on Linux Wayland sessions before
-/// GTK initializes. That X11-oriented module causes infinite recursion / stack
-/// overflow in GTK3 when Gitnado installs its application menu under GNOME Wayland.
+/// Remove `appmenu-gtk-module` from `GTK_MODULES` and `GTK3_MODULES` on Linux
+/// Wayland sessions before GTK initializes. That X11-oriented module causes
+/// infinite recursion / stack overflow in GTK3 when Gitnado installs its
+/// application menu under GNOME Wayland.
 #[cfg(target_os = "linux")]
 fn sanitize_gtk_modules() {
     let xdg_session_type = std::env::var("XDG_SESSION_TYPE").ok();
@@ -84,12 +121,14 @@ fn sanitize_gtk_modules() {
         return;
     }
 
-    if let Ok(gtk_modules) = std::env::var("GTK_MODULES") {
-        if let Some(sanitized) = strip_appmenu_gtk_module(&gtk_modules) {
-            if sanitized.is_empty() {
-                std::env::remove_var("GTK_MODULES");
-            } else {
-                std::env::set_var("GTK_MODULES", sanitized);
+    for var_name in ["GTK_MODULES", "GTK3_MODULES"] {
+        if let Ok(gtk_modules) = std::env::var(var_name) {
+            if let Some(sanitized) = strip_appmenu_gtk_module(&gtk_modules) {
+                if sanitized.is_empty() {
+                    std::env::remove_var(var_name);
+                } else {
+                    std::env::set_var(var_name, sanitized);
+                }
             }
         }
     }
@@ -1101,11 +1140,19 @@ mod tests {
         assert!(is_wayland_session(Some("wayland"), None, None));
         assert!(is_wayland_session(Some("Wayland"), None, None));
         assert!(is_wayland_session(None, Some("wayland-0"), None));
+        assert!(is_wayland_session(None, None, Some("wayland")));
+        assert!(is_wayland_session(None, None, Some("wayland,x11")));
+        assert!(is_wayland_session(
+            Some("wayland"),
+            Some("wayland-0"),
+            Some("*")
+        ));
         assert!(is_wayland_session(
             Some("wayland"),
             Some("wayland-0"),
             Some("wayland")
         ));
+        assert!(is_wayland_session(Some("wayland"), None, Some("  ")));
     }
 
     #[test]
@@ -1121,6 +1168,17 @@ mod tests {
             Some("wayland-0"),
             Some("X11")
         ));
+        assert!(!is_wayland_session(
+            Some("wayland"),
+            Some("wayland-0"),
+            Some("x11,wayland")
+        ));
+        assert!(!is_wayland_session(
+            Some("wayland"),
+            Some("wayland-0"),
+            Some("broadway")
+        ));
+        assert!(!is_wayland_session(Some("x11"), None, Some("*")));
         assert!(!is_wayland_session(None, Some("  "), None));
         assert!(!is_wayland_session(None, None, None));
     }
@@ -1142,6 +1200,20 @@ mod tests {
         assert_eq!(
             strip_appmenu_gtk_module("gail::appmenu-gtk-module:atk-bridge:"),
             Some("gail:atk-bridge".to_string())
+        );
+        assert_eq!(
+            strip_appmenu_gtk_module(
+                "gail:/usr/lib/x86_64-linux-gnu/gtk-3.0/modules/libappmenu-gtk-module.so:atk-bridge"
+            ),
+            Some("gail:atk-bridge".to_string())
+        );
+        assert_eq!(
+            strip_appmenu_gtk_module("libappmenu-gtk-module.so:appmenu-gtk-module.so:gail"),
+            Some("gail".to_string())
+        );
+        assert_eq!(
+            strip_appmenu_gtk_module(" appmenu-gtk-module.la : gail : appmenu-gtk-module "),
+            Some("gail".to_string())
         );
     }
 
