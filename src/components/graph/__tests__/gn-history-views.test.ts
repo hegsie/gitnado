@@ -671,8 +671,7 @@ describe('Shared history host', () => {
     via.value = oid(5);
     via.dispatchEvent(new Event('change'));
     await nextFrame();
-    expect(root.querySelector('[role=status]')!.textContent).to.include('History incomplete');
-    expect(root.querySelector('[role=status]')!.textContent).not.to.include('First integration');
+    expect(root.querySelector<HTMLButtonElement>('[role=status] button')!.title).to.contain(oid(6));
     await command(el, 'back');
     expect(root.querySelector<HTMLSelectElement>('.info select')!.value).to.equal(oid(4));
     await command(el, 'forward');

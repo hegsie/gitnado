@@ -46,10 +46,16 @@ export function traceToTarget(
     // A gap before the candidate merge could conceal an earlier integration.
     let integration = source;
     while (!mainline.has(integration)) integration = next.get(integration)!;
-    const provisional =
-      incomplete &&
-      integration !== source &&
-      history.ancestry([history.byOid.get(integration)!.parentIds[0]]).missing.size > 0;
+    let provisional = false;
+    if (incomplete && integration !== source) {
+      const base = history.byOid.get(integration)!.parentIds[0];
+      const earlier = history.ancestry([base]);
+      const sourceHistory = history.ancestry([source]);
+      // A boundary already known to be older than the source cannot hide it.
+      provisional = [...earlier.missing].some(
+        (id) => !sourceHistory.missing.has(id) && !(id !== source && sourceHistory.loaded.has(id)),
+      );
+    }
     if (!provisional) route.integration = integration;
     route.alternatives = history.childrenOf(source).filter((id) => next.has(id));
     if (via && route.alternatives.includes(via)) next.set(source, via);

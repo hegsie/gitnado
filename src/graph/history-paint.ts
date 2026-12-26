@@ -104,11 +104,14 @@ export function paintScene(
       const ay = y + a.y * zoom;
       const bx = x + b.x * zoom;
       const by = y + b.y * zoom;
+      const track = scene.tracks.get(edge);
+      const ty = track === undefined ? ay : y + track * zoom;
+      const pad = mode === 'atlas' ? 32 : 0;
       if (
-        Math.max(ax, bx) < 0 ||
-        Math.min(ax, bx) > width ||
-        Math.max(ay, by) < 0 ||
-        Math.min(ay, by) > height
+        Math.max(ax, bx) < -pad ||
+        Math.min(ax, bx) > width + pad ||
+        Math.max(ay, by, ty) < -pad ||
+        Math.min(ay, by, ty) > height + pad
       )
         continue;
       const line = edge.number === 1 ? b.line : a.line;
@@ -120,11 +123,15 @@ export function paintScene(
       if (mode === 'river') {
         ctx.bezierCurveTo(middle, ay, middle, by, bx, by);
       } else if (mode === 'metro') {
-        for (const [tx, ty] of metroTrack(a, b)) ctx.lineTo(x + tx * zoom, y + ty * zoom);
+        for (const [tx, ty] of metroTrack(a, b, track)) ctx.lineTo(x + tx * zoom, y + ty * zoom);
       } else {
-        ctx.lineTo(bx, by);
-        endpoint(a, bx - ax, by - ay);
-        endpoint(b, ax - bx, ay - by);
+        // Two interleaved collinear edges must not paint a shared segment.
+        const bend = Math.min(0.35, 64 / Math.hypot(bx - ax, by - ay));
+        const cx = middle - (by - ay) * bend;
+        const cy = (ay + by) / 2 + (bx - ax) * bend;
+        ctx.quadraticCurveTo(cx, cy, bx, by);
+        endpoint(a, cx - ax, cy - ay);
+        endpoint(b, cx - bx, cy - by);
       }
       ctx.strokeStyle = theme.background;
       ctx.lineWidth = size + 4;

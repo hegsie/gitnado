@@ -40,6 +40,7 @@ export interface District {
 export interface HistoryScene {
   points: Station[];
   edges: Connection[];
+  tracks: Map<Connection, number>;
   byOid: Map<string, Station>;
   groups: Map<string, string[]>;
   districts: District[];
@@ -149,24 +150,48 @@ function paths(scene: HistoryScene, input: SceneInput): void {
 
 const binSize = 512;
 
-/** Metro stations occupy a 112 x 100 grid. Use the gaps between columns
- * for vertical travel and a parallel track between rows for long crossings. */
-export function metroTrack(a: Station, b: Station): [number, number][] {
-  if (a.y === b.y) {
-    if (b.x - a.x <= 112) return [[b.x, b.y]];
-    return [
-      [a.x + 40, a.y - 40],
-      [b.x - 40, b.y - 40],
-      [b.x, b.y],
-    ];
+/** Pack overlapping spans into separate tracks in each inter-lane gap. */
+function routeMetro(scene: HistoryScene): void {
+  const gaps = new Map<number, number[]>();
+  for (const edge of scene.edges) {
+    const a = scene.byOid.get(edge.parent)!;
+    const b = scene.byOid.get(edge.child)!;
+    if (a.y === b.y && b.x - a.x <= 112) continue;
+    const gap = a.y + (b.y > a.y ? 50 : -50);
+    const ends = gaps.get(gap) ?? [];
+    const free = ends.findIndex((end) => end >= b.x);
+    const slot = free < 0 ? ends.length : free;
+    ends[slot] = a.x;
+    gaps.set(gap, ends);
+    scene.tracks.set(edge, slot);
   }
-  const direction = Math.sign(b.y - a.y);
-  const track = a.y + direction * 40;
+  const offsets = new Map<number, number>();
+  let extra = 0;
+  for (let lane = 0; lane <= scene.bottom; lane += 100) {
+    offsets.set(lane, extra);
+    extra += Math.max(0, (gaps.get(lane + 50)?.length ?? 0) - 1) * 12;
+  }
+  for (const [edge, slot] of scene.tracks) {
+    const a = scene.byOid.get(edge.parent)!;
+    const b = scene.byOid.get(edge.child)!;
+    const gap = a.y + (b.y > a.y ? 50 : -50);
+    const track = gap < 0 ? gap - slot * 12 : gap + offsets.get(gap - 50)! + slot * 12;
+    scene.tracks.set(edge, track);
+    scene.top = Math.min(scene.top, track);
+  }
+  for (const point of scene.points) point.y += offsets.get(point.y)!;
+}
+
+export function metroTrack(a: Station, b: Station, track?: number): [number, number][] {
+  if (track === undefined) return [[b.x, b.y]];
+  const direction = Math.sign(track - a.y);
+  const approach = Math.sign(b.y - track);
   return [
-    [a.x + 40, track],
+    [a.x + 36, a.y + direction * 36],
+    [a.x + 36, track],
     [b.x - 48, track],
-    [b.x - 36, track + direction * 12],
-    [b.x - 36, b.y - direction * 20],
+    [b.x - 36, track + approach * 12],
+    [b.x - 36, b.y - approach * 20],
     [b.x - 16, b.y],
     [b.x, b.y],
   ];
@@ -184,6 +209,7 @@ export function buildScene(input: SceneInput): HistoryScene {
   const scene: HistoryScene = {
     points: [],
     edges: [],
+    tracks: new Map(),
     byOid: new Map(),
     groups: new Map(),
     districts: [],
@@ -196,13 +222,9 @@ export function buildScene(input: SceneInput): HistoryScene {
   };
   if (input.mode === 'atlas') atlas(scene, input);
   else paths(scene, input);
-  for (const [i, p] of scene.points.entries()) {
+  for (const p of scene.points) {
     for (const oid of p.members ?? [p.oid]) scene.byOid.set(oid, p);
-    scene.left = Math.min(scene.left, p.x);
-    scene.right = Math.max(scene.right, p.x);
     scene.bottom = Math.max(scene.bottom, p.y);
-    scene.top = Math.min(scene.top, p.y);
-    insert(scene, Math.floor(p.x / binSize), Math.floor(p.y / binSize), i);
   }
   for (const commit of input.commits) {
     const to = scene.byOid.get(commit.oid)!;
@@ -214,17 +236,30 @@ export function buildScene(input: SceneInput): HistoryScene {
         continue;
       }
       if (from === to) continue;
-      const code = -scene.edges.push({ parent, child: commit.oid, number: index + 1 });
-      const x1 = Math.floor(Math.min(from.x, to.x) / binSize);
-      const x2 = Math.floor(Math.max(from.x, to.x) / binSize);
-      const y1 = Math.floor(Math.min(from.y, to.y) / binSize);
-      const y2 = Math.floor(Math.max(from.y, to.y) / binSize);
-      if ((x2 - x1 + 1) * (y2 - y1 + 1) > 32) scene.longEdges.push(code);
-      else
-        for (let x = x1; x <= x2; x++) {
-          for (let y = y1; y <= y2; y++) insert(scene, x, y, code);
-        }
+      scene.edges.push({ parent, child: commit.oid, number: index + 1 });
     }
+  }
+  if (input.mode === 'metro') routeMetro(scene);
+  for (const [i, p] of scene.points.entries()) {
+    scene.left = Math.min(scene.left, p.x);
+    scene.right = Math.max(scene.right, p.x);
+    scene.bottom = Math.max(scene.bottom, p.y);
+    insert(scene, Math.floor(p.x / binSize), Math.floor(p.y / binSize), i);
+  }
+  for (const [i, edge] of scene.edges.entries()) {
+    const from = scene.byOid.get(edge.parent)!;
+    const to = scene.byOid.get(edge.child)!;
+    const track = scene.tracks.get(edge) ?? from.y;
+    const code = -i - 1;
+    const x1 = Math.floor(Math.min(from.x, to.x) / binSize);
+    const x2 = Math.floor(Math.max(from.x, to.x) / binSize);
+    const y1 = Math.floor(Math.min(from.y, to.y, track) / binSize);
+    const y2 = Math.floor(Math.max(from.y, to.y, track) / binSize);
+    if ((x2 - x1 + 1) * (y2 - y1 + 1) > 32) scene.longEdges.push(code);
+    else
+      for (let x = x1; x <= x2; x++) {
+        for (let y = y1; y <= y2; y++) insert(scene, x, y, code);
+      }
   }
   return scene;
 }

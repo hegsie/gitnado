@@ -27,8 +27,16 @@ function input(): SceneInput {
 }
 
 describe('History geometry', () => {
-  it('breaks Atlas ancestry strokes beside unrelated stations but connects real endpoints', () => {
-    const commits = [commit(3, 1), commit(2), commit(1)];
+  it('separates interleaved Atlas edges without connecting the middle two stations', () => {
+    const commits = [
+      commit(7, 5),
+      commit(6, 4),
+      commit(5),
+      commit(4),
+      commit(3),
+      commit(2),
+      commit(1),
+    ];
     const history = new HistoryIndex();
     history.replace(commits, {});
     const scene = buildScene({
@@ -43,7 +51,7 @@ describe('History geometry', () => {
     paintScene(ctx, 400, 300, {
       mode: 'atlas',
       scene,
-      camera: { x: 200, y: 134, zoom: 1 },
+      camera: { x: 200, y: 179, zoom: 1 },
       history,
       theme: { ...getThemeFromCSS(), background: '#ffffff', laneColors: ['#000000'] },
       selected: new Set(),
@@ -53,21 +61,33 @@ describe('History geometry', () => {
       unclassified: '',
       font: 12,
     });
-    const red = (x: number) => ctx.getImageData(x, 150, 1, 1).data[0];
-    expect(red(107)).to.equal(0);
-    expect(red(170)).to.be.lessThan(100);
-    expect(red(190)).to.equal(255);
-    expect(red(210)).to.equal(255);
-    expect(red(293)).to.equal(0);
+    const red = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data[0];
+    expect(red(93, 144)).to.equal(0);
+    expect(red(200, 150)).to.be.greaterThan(200);
+    expect(red(161, 123)).to.be.lessThan(100);
+    expect(red(238, 123)).to.be.lessThan(100);
+    expect(red(307, 144)).to.equal(0);
   });
 
   it('detours around a reused lane between non-adjacent Metro stops', () => {
-    const station = { oid: 'a', x: 0, y: 0, line: 'a', interchange: false };
-    expect(metroTrack(station, { ...station, x: 224 })).to.deep.equal([
-      [40, -40],
-      [184, -40],
-      [224, 0],
-    ]);
+    const commits = [
+      commit(8, 3, 4),
+      commit(7, 6, 5),
+      commit(6, 2),
+      commit(5, 3),
+      commit(4, 3),
+      commit(3, 1),
+      commit(2, 1),
+      commit(1),
+    ];
+    const scene = buildScene({
+      ...input(),
+      mode: 'metro',
+      target: oid(8),
+      commits: commits.map((c, i) => ({ ...c, author: 'A', timestamp: 8 - i })),
+    });
+    const track = (id: number) => scene.tracks.get(scene.edges.find((e) => e.parent === oid(id))!)!;
+    expect(Math.abs(track(2) - track(4))).to.be.at.least(12);
   });
 
   it('keeps Metro tracks away from unrelated stations at forks and multi-lane crossings', () => {
@@ -82,11 +102,12 @@ describe('History geometry', () => {
         target: commits[0].oid,
         commits: commits.map((c) => ({ ...c, author: 'A', timestamp: 0 })),
       });
-      for (const { parent, child } of scene.edges) {
+      for (const edge of scene.edges) {
+        const { parent, child } = edge;
         const start = scene.byOid.get(parent)!;
         const end = scene.byOid.get(child)!;
         let { x, y } = start;
-        for (const [tx, ty] of metroTrack(start, end)) {
+        for (const [tx, ty] of metroTrack(start, end, scene.tracks.get(edge))) {
           const dx = tx - x,
             dy = ty - y;
           expect(!dx || !dy || Math.abs(dx) === Math.abs(dy)).to.be.true;
@@ -204,6 +225,8 @@ describe('Metro route truth', () => {
     traceToTarget(history, new Set(history.byOid.keys()), oid(id), oid(tip), via);
 
   it('distinguishes all three equivalent patches and the nested integration', () => {
+    expect(trace(20, 15).status).to.equal('no-path');
+    history.append([commit(1, 99)]);
     expect(trace(20, 22)).to.deep.equal({
       status: 'integrated',
       stops: [20, 21, 22].map(oid),
@@ -215,7 +238,7 @@ describe('Metro route truth', () => {
     expect(trace(9, 22).integration).to.equal(oid(12));
     expect(trace(3, 22).status).to.equal('on-target');
     expect(trace(22, 22).stops).to.deep.equal([oid(22)]);
-    expect(trace(20, 15).status).to.equal('no-path');
+    expect(trace(20, 15).status).to.equal('incomplete');
     expect(trace(20, 23).status).to.equal('incomplete');
     expect(trace(23, 22).status).to.equal('incomplete');
   });
