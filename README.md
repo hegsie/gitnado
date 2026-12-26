@@ -33,7 +33,7 @@ Gitnado aims to be a fast, privacy-first alternative to existing Git clients lik
 
 Gitnado is built for developers who value **privacy, performance, and control**:
 
-- **🔒 Privacy-First**: No telemetry, no analytics, no cloud dependencies. Your code and workflow stay on your machine. The only third-party lookup is the opt-in "Show Avatars" setting, which sends an MD5 hash of each commit author's email address to gravatar.com; it is off by default and is blocked by Offline Mode and by the remote allowlist.
+- **🔒 Privacy-First**: No telemetry, no analytics, no cloud dependencies. Your code and workflow stay on your machine. Apart from the services you connect yourself, Gitnado contacts only GitHub to check for updates and, if you turn on the opt-in "Show Avatars" setting, gravatar.com (with an MD5 hash of each commit author's email address). Offline Mode and the remote allowlist block both. See the [privacy policy](https://gitnado.dev/privacy/).
 - **⚡ Performance**: Built with Rust and native Git libraries for blazing-fast operations, even with large repositories (100k+ commits).
 - **🆓 Free & Open Source**: MIT licensed, no account required, no subscription fees, no feature paywalls.
 - **🌐 Cross-Platform**: Native apps for macOS, Windows, and Linux with consistent UX.
@@ -72,6 +72,9 @@ Gitnado is built for developers who value **privacy, performance, and control**:
 
 ### Commit Graph
 <img src="docs/screenshots/commit-graph.png" alt="Commit Graph" width="800">
+
+Switch between [Classic, River, Atlas and Metro](docs/history-views.md) without losing
+the selected commit or changing branches. Classic is the default.
 
 ### Diff Viewer
 <img src="docs/screenshots/diff-viewer.png" alt="Diff Viewer" width="800">
@@ -387,6 +390,12 @@ Press `Cmd/Ctrl+P` to open the command palette and quickly access any feature wi
 | Refresh | `Cmd+R` | `Ctrl+R` |
 | Stage/Unstage File | `Space` | `Space` |
 | Search | `Cmd+F` | `Ctrl+F` |
+| History: Classic / River / Atlas / Metro | `1` / `2` / `3` / `4` | `1` / `2` / `3` / `4` |
+| Next / previous history view | `N` / `P` | `N` / `P` |
+| History back / forward | `,` / `.` | `,` / `.` |
+| Reset history view preference to Classic | `0` | `0` |
+
+With a repository open, use **View → History view** or search for “history” in the command palette. Both mark the active view. History shortcuts leave typing, menus and dialogs alone.
 
 > **Tip**: Press `?` anywhere in the app to see all available keyboard shortcuts.
 

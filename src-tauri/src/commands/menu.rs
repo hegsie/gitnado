@@ -1,18 +1,21 @@
 //! Application menu command handlers
 //!
-//! The menu's structure is static (see `crate::menu`); its enabled state and
-//! the accelerator shown on each item are not. Both depend on state only the
-//! frontend has — whether a repository is open, and what the user has rebound
-//! their keyboard shortcuts to — so the frontend pushes them here.
+//! The menu's structure is static (see `crate::menu`); the frontend supplies
+//! the enabled state, active history view and current keyboard bindings.
 
 use tauri::{AppHandle, Manager};
 
 use crate::error::{GitnadoError, Result};
 use crate::menu::{AppMenuState, MenuItemUpdate};
 
-/// Update the enabled state and accelerator of application menu items.
+/// Update application menu items for the active repository.
 #[tauri::command]
-pub fn sync_app_menu(app: AppHandle, items: Vec<MenuItemUpdate>) -> Result<()> {
+pub fn sync_app_menu(
+    app: AppHandle,
+    items: Vec<MenuItemUpdate>,
+    history_mode: Option<String>,
+    history_labels: Option<std::collections::HashMap<String, String>>,
+) -> Result<()> {
     // `try_state` rather than `state`: the menu is not installed when the menu
     // build failed at startup (or on a platform without one), and a missing
     // state must be a plain error the frontend can log, not a panic that takes
@@ -21,7 +24,11 @@ pub fn sync_app_menu(app: AppHandle, items: Vec<MenuItemUpdate>) -> Result<()> {
         .try_state::<AppMenuState>()
         .ok_or_else(|| GitnadoError::OperationFailed("application menu is not available".into()))?;
 
-    state.apply(&items)
+    state.apply_with_history(
+        &items,
+        history_mode.as_deref(),
+        &history_labels.unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state, query } from 'lit/decorators.js';
-import { localized, msg } from '@lit/localize';
+import { localized, msg, LOCALE_STATUS_EVENT } from '@lit/localize';
 import { sharedStyles } from './styles/shared-styles.ts';
 import { repositoryStore, uiStore, type OpenRepository } from './stores/index.ts';
 import {
@@ -9,6 +9,7 @@ import {
   type ConflictDialogContext,
 } from './stores/dialog.store.ts';
 import { registerDefaultShortcuts, keyboardService } from './services/keyboard.service.ts';
+import { isOverlayOpen } from './utils/overlay-stack.ts';
 import {
   MENU_ACTION_EVENT,
   resolveMenuAction,
@@ -79,7 +80,7 @@ import './components/toolbar/gn-toolbar.ts';
 import './components/welcome/gn-welcome.ts';
 import './components/graph/gn-graph-canvas.ts';
 import './components/panels/gn-diff-view.ts';
-import type { GnDiffView } from './components/panels/gn-diff-view.ts';
+import type { CommitDiffTarget, GnDiffView } from './components/panels/gn-diff-view.ts';
 import './components/panels/gn-blame-view.ts';
 import './components/panels/gn-output-panel.ts';
 import './components/panels/gn-terminal-panel.ts';
@@ -238,10 +239,11 @@ export class AppShell extends LitElement {
     sharedStyles,
     css`
       :host {
+        position: relative;
         display: flex;
         flex-direction: column;
-        height: 100vh;
-        width: 100vw;
+        height: 100%;
+        width: 100%;
         overflow: hidden;
         background: var(--color-bg-primary);
         color: var(--color-text-primary);
@@ -253,8 +255,8 @@ export class AppShell extends LitElement {
         left: 16px;
         z-index: 10000;
         padding: 8px 16px;
-        background: var(--color-accent);
-        color: white;
+        background: var(--color-primary);
+        color: var(--color-text-inverse);
         text-decoration: none;
         border-radius: 0 0 6px 6px;
         font-size: 14px;
@@ -355,6 +357,8 @@ export class AppShell extends LitElement {
       .main-content {
         display: flex;
         flex: 1;
+        min-height: 0;
+        min-width: 0;
         overflow: hidden;
       }
 
@@ -428,36 +432,36 @@ export class AppShell extends LitElement {
         align-items: center;
         gap: var(--spacing-sm);
         padding: var(--spacing-xs) var(--spacing-md);
-        background: var(--color-warning-bg, #3d3000);
-        border-bottom: 1px solid var(--color-warning-border, #665200);
-        color: var(--color-warning-text, #ffd700);
+        background: var(--color-warning-bg);
+        border-bottom: 1px solid var(--color-warning);
+        color: var(--color-text-primary);
         font-size: var(--font-size-sm);
       }
 
       .operation-banner.cherrypick {
-        background: var(--color-info-bg, #002d4d);
-        border-color: var(--color-info-border, #004d80);
-        color: var(--color-info-text, #66b3ff);
+        background: var(--color-info-bg);
+        border-color: var(--color-info);
+        color: var(--color-text-primary);
       }
 
       .operation-banner.merge {
-        background: var(--color-success-bg, #0d3d0d);
-        border-color: var(--color-success-border, #1a661a);
-        color: var(--color-success-text, #66ff66);
+        background: var(--color-success-bg);
+        border-color: var(--color-success);
+        color: var(--color-text-primary);
       }
 
       .operation-banner.rebase,
       .operation-banner.rebase-interactive,
       .operation-banner.rebase-merge {
-        background: var(--color-warning-bg, #3d3000);
-        border-color: var(--color-warning-border, #665200);
-        color: var(--color-warning-text, #ffd700);
+        background: var(--color-warning-bg);
+        border-color: var(--color-warning);
+        color: var(--color-text-primary);
       }
 
       .operation-banner.revert {
-        background: var(--color-error-bg, #3d0d0d);
-        border-color: var(--color-error-border, #661a1a);
-        color: var(--color-error-text, #ff6666);
+        background: var(--color-error-bg);
+        border-color: var(--color-error);
+        color: var(--color-text-primary);
       }
 
       .operation-icon {
@@ -471,42 +475,42 @@ export class AppShell extends LitElement {
       }
 
       .operation-btn {
-        padding: var(--spacing-xxs) var(--spacing-sm);
-        border: 1px solid currentColor;
+        padding: var(--spacing-xs) var(--spacing-sm);
+        border: 1px solid var(--color-border-strong);
         border-radius: var(--radius-sm);
         background: transparent;
         color: inherit;
         font-size: var(--font-size-xs);
         cursor: pointer;
-        transition: background-color 0.15s;
+        transition: background-color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .operation-btn:hover {
-        background: rgba(255, 255, 255, 0.1);
+        background: var(--color-bg-hover);
       }
 
       .operation-btn-primary {
-        background: rgba(255, 255, 255, 0.15);
-        border-color: rgba(255, 255, 255, 0.3);
+        background: var(--color-bg-tertiary);
+        border-color: var(--color-border-strong);
       }
 
       .operation-btn-primary:hover {
-        background: rgba(255, 255, 255, 0.25);
+        background: var(--color-bg-hover);
       }
 
       .operation-abort-btn {
-        padding: var(--spacing-xxs) var(--spacing-sm);
-        border: 1px solid currentColor;
+        padding: var(--spacing-xs) var(--spacing-sm);
+        border: 1px solid var(--color-border-strong);
         border-radius: var(--radius-sm);
         background: transparent;
         color: inherit;
         font-size: var(--font-size-xs);
         cursor: pointer;
-        transition: background-color 0.15s;
+        transition: background-color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .operation-abort-btn:hover {
-        background: rgba(255, 255, 255, 0.1);
+        background: var(--color-bg-hover);
       }
 
       .operation-banner-actions {
@@ -570,7 +574,7 @@ export class AppShell extends LitElement {
         background: transparent;
         color: var(--color-text-secondary);
         cursor: pointer;
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast);
         flex-shrink: 0;
       }
 
@@ -616,12 +620,14 @@ export class AppShell extends LitElement {
         align-items: center;
         justify-content: space-between;
         gap: var(--spacing-md);
-        height: 28px;
+        height: 26px;
+        min-width: 0;
+        /* Keep overflow visible so gn-context-dashboard's upward .profile-dropdown isn't clipped; :host clips viewport overflow. */
         padding: 0 var(--spacing-sm);
-        background: var(--color-bg-tertiary);
+        background: var(--color-bg-secondary);
         border-top: 1px solid var(--color-border);
         font-size: var(--font-size-xs);
-        color: var(--color-text-secondary);
+        color: var(--color-text-tertiary);
         flex-shrink: 0;
       }
 
@@ -736,6 +742,7 @@ export class AppShell extends LitElement {
 
   @state() activeRepository: OpenRepository | null = null;
   @state() selectedCommit: Commit | null = null;
+  @state() private comparisonParent?: string;
   @state() private selectedCommitRefs: RefInfo[] = [];
   /**
    * Every commit in the graph's current selection (Ctrl/Shift+click), primary
@@ -752,7 +759,7 @@ export class AppShell extends LitElement {
   // (`dialogs.isOpen('diff')`); these payload fields stay here because they are
   // re-derived from every status refresh, not fixed at open time.
   @state() private diffFile: StatusEntry | null = null;
-  @state() private diffCommitFile: { commitOid: string; filePath: string } | null = null;
+  @state() private diffCommitFile: CommitDiffTarget | null = null;
   @state() private diffFilePartiallyStaged = false;
   @state() private worktreeDialogInitialBranch = '';
 
@@ -770,6 +777,7 @@ export class AppShell extends LitElement {
 
   // Search/filter
   @state() private searchFilter: SearchFilter | null = null;
+  private readonly historySearches = new Map<string, SearchFilter>();
 
   // Commit context menu
   @state() private contextMenu: {
@@ -1358,6 +1366,7 @@ export class AppShell extends LitElement {
     });
     // A later repo at the same path must not flash this repo's graph
     evictGraphCache(path);
+    this.historySearches.delete(path);
     this.staleRepoPaths.delete(path);
     this.focusFetchInFlight.delete(path);
     const pendingHydration = this.badgeHydrationTimers.get(path);
@@ -1802,9 +1811,15 @@ export class AppShell extends LitElement {
       const repoChanged = this.activeRepository?.repository.path !== newActiveRepo?.repository.path;
       this.activeRepository = newActiveRepo;
 
-      // Repository-scoped menu items must be greyed out the moment the last
-      // tab closes, and live again the moment one opens.
-      this.syncAppMenuState(state.openRepositories.length > 0);
+      // The graph hasn't restored the incoming tab's view until it renders.
+      // Disable repository items immediately when the last tab closes.
+      if (repoChanged && newActiveRepo) {
+        void this.updateComplete
+          .then(() => this.graphCanvas?.updateComplete)
+          .then(() => this.syncAppMenuState(this.hasOpenRepository(), true));
+      } else {
+        this.syncAppMenuState(state.openRepositories.length > 0);
+      }
 
       // Every repo-scoped dialog must die with the last repository.      //
       // These dialogs render inside the `${this.activeRepository ? ...}` block,
@@ -2071,6 +2086,7 @@ export class AppShell extends LitElement {
         this.paletteTrackedFiles = [];
         // Clear selected commit and refs
         this.selectedCommit = null;
+        this.comparisonParent = undefined;
         this.selectedCommitRefs = [];
         // The graph clears its own selection on a repository switch without
         // announcing it (there is no commit to announce), so the multi-select
@@ -2097,8 +2113,7 @@ export class AppShell extends LitElement {
         this.contextMenu = { ...this.contextMenu, visible: false };
         this.refContextMenu = { ...this.refContextMenu, visible: false };
 
-        // Clear search filter
-        this.searchFilter = null;
+        this.searchFilter = newActiveRepo ? this.historySearches.get(newActiveRepo.repository.path) ?? null : null;
 
         // Load profile for new repository and check integration
         if (newActiveRepo) {
@@ -2237,6 +2252,7 @@ export class AppShell extends LitElement {
 
     // Register keyboard shortcuts
     registerDefaultShortcuts({
+      historyCommand: (command) => this.handleAppMenuAction(`history-${command}`),
       navigateUp: () => this.graphCanvas?.navigatePrevious?.(),
       navigateDown: () => this.graphCanvas?.navigateNext?.(),
       navigateFirst: () => this.graphCanvas?.navigateFirst?.(),
@@ -4650,6 +4666,10 @@ export class AppShell extends LitElement {
   }
 
   private handleCommitSelected(e: CustomEvent<CommitSelectedEvent>): void {
+    if (this.selectedCommit?.oid !== e.detail.commit?.oid) {
+      this.comparisonParent = this.diffCommitFile?.commitOid === e.detail.commit?.oid
+        ? this.diffCommitFile?.parentOid : undefined;
+    }
     this.selectedCommit = e.detail.commit;
     this.selectedCommitRefs = e.detail.refs;
     // A plain click sends a one-commit list, which IS the "selection cleared
@@ -4805,7 +4825,7 @@ export class AppShell extends LitElement {
     dialogs.open('diff');
   }
 
-  private handleCommitFileSelected(e: CustomEvent<{ commitOid: string; filePath: string }>): void {
+  private handleCommitFileSelected(e: CustomEvent<CommitDiffTarget>): void {
     // Close blame if open
     dialogs.close('blame');
     this.blameFile = null;
@@ -4817,9 +4837,21 @@ export class AppShell extends LitElement {
     this.diffCommitFile = {
       commitOid: e.detail.commitOid,
       filePath: e.detail.filePath,
+      ...(e.detail.parentOid && { parentOid: e.detail.parentOid }),
     };
     this.diffFile = null;
     dialogs.open('diff');
+  }
+
+  private handleDiffParentChanged(
+    e: CustomEvent<{ commitOid: string; parentOid: string; repositoryPath: string }>
+  ): void {
+    const { commitOid, parentOid, repositoryPath } = e.detail;
+    if (this.activeRepository?.repository.path !== repositoryPath || this.selectedCommit?.oid !== commitOid) return;
+    this.comparisonParent = parentOid;
+    if (this.diffCommitFile?.commitOid === commitOid) {
+      this.diffCommitFile = { ...this.diffCommitFile, parentOid };
+    }
   }
 
   /**
@@ -4868,7 +4900,8 @@ export class AppShell extends LitElement {
       return this.diffFile.isStaged ? 'Staged Changes' : 'Working Changes';
     }
     if (this.diffCommitFile) {
-      return `Commit ${this.diffCommitFile.commitOid.substring(0, 7)}`;
+      const { commitOid, parentOid } = this.diffCommitFile;
+      return `Commit ${commitOid.slice(0, 7)}${parentOid ? ` vs ${parentOid.slice(0, 7)}` : ''}`;
     }
     return 'Diff';
   }
@@ -4910,10 +4943,10 @@ export class AppShell extends LitElement {
     // Optional chaining: a shell that has never rendered has no renderRoot,
     // and the dispatch below must still happen.
     const panel = this.renderRoot?.querySelector('gn-right-panel') as
-      | (LitElement & { showChanges?: () => void })
+      | (LitElement & { showChanges?: (expandComposer?: boolean) => void })
       | null;
     await panel?.updateComplete;
-    panel?.showChanges?.();
+    panel?.showChanges?.(true);
     await panel?.updateComplete;
     window.dispatchEvent(new CustomEvent('trigger-amend', { detail: { commit } }));
   }
@@ -5191,13 +5224,11 @@ export class AppShell extends LitElement {
   }
 
   private handleSearchChange(e: CustomEvent<{ filter: SearchFilter }>): void {
-    // The graph canvas receives this via the reactive `.searchFilter`
-    // template binding, so it stays in sync automatically — including being
-    // cleared to null when the active repo changes (tab switch). Pushing it
-    // imperatively here instead would leave the canvas holding the previous
-    // repo's filter on switch, dimming the new repo's graph for a query the
-    // user never applied to it.
-    this.searchFilter = e.detail.filter;
+    const path = this.activeRepository?.repository.path;
+    if (!path) return;
+    const filter = e.detail.filter;
+    this.searchFilter = filter;
+    this.historySearches.set(path, filter);
   }
 
   /**
@@ -5297,9 +5328,16 @@ export class AppShell extends LitElement {
     this.appMenuWatchDispose = startAcceleratorWatch();
 
     // Rebinding a shortcut in Settings must re-print it on the menu.
-    this.appMenuShortcutUnsubscribe = keyboardService.addSettingsChangeListener(() => {
-      this.syncAppMenuState(this.hasOpenRepository(), true);
-    });
+    const refresh = () => this.syncAppMenuState(this.hasOpenRepository(), true);
+    const unsubscribe = keyboardService.addSettingsChangeListener(refresh);
+    const localeChanged = (event: WindowEventMap[typeof LOCALE_STATUS_EVENT]) => {
+      if (event.detail.status === 'ready') refresh();
+    };
+    window.addEventListener(LOCALE_STATUS_EVENT, localeChanged);
+    this.appMenuShortcutUnsubscribe = () => {
+      unsubscribe();
+      window.removeEventListener(LOCALE_STATUS_EVENT, localeChanged);
+    };
 
     try {
       const unlisten = await listenToEvent<string>(MENU_ACTION_EVENT, (id) => {
@@ -5330,7 +5368,7 @@ export class AppShell extends LitElement {
   private syncAppMenuState(hasRepository: boolean, force = false): void {
     if (!force && this.appMenuHasRepository === hasRepository) return;
     this.appMenuHasRepository = hasRepository;
-    void syncAppMenu(hasRepository).then((result) => {
+    void syncAppMenu(hasRepository, this.graphCanvas?.historyMode).then((result) => {
       if (!result.success) {
         // A stale menu is not worth interrupting the user for, but it must not
         // disappear silently either.
@@ -5342,6 +5380,7 @@ export class AppShell extends LitElement {
   /** Run the action a native menu item stands for. */
   private handleAppMenuAction(id: string): void {
     if (shouldSuppressMenuAction(id)) return;
+    if (id.startsWith('history-') && isOverlayOpen()) return;
 
     const action = resolveMenuAction(id, this.getPaletteCommands(), this.appMenuShellHandlers());
     if (!action) {
@@ -6219,6 +6258,7 @@ export class AppShell extends LitElement {
       ${this.renderWindowDropOverlay()}
 
       <gn-toolbar
+        .historyFilter=${this.searchFilter}
         @open-settings=${() => { dialogs.open('settings'); }}
         @open-shortcuts=${() => { dialogs.open('shortcuts'); }}
         @open-command-palette=${() => {
@@ -6363,6 +6403,9 @@ export class AppShell extends LitElement {
                 <div class="graph-area">
                   <gn-graph-canvas
                     repositoryPath=${this.activeRepository.repository.path}
+                    ?inert=${dialogs.isOpen('diff') || dialogs.isOpen('blame') || dialogs.isOpen('fileHistory')
+                      || this.contextMenu.visible || this.refContextMenu.visible}
+                    .shallow=${this.activeRepository.repository.isShallow}
                     .searchFilter=${this.searchFilter}
                     @commit-selected=${this.handleCommitSelected}
                     @commit-context-menu=${this.handleCommitContextMenu}
@@ -6371,6 +6414,7 @@ export class AppShell extends LitElement {
                     @copy-sha=${this.handleCopySha}
                     @graph-notice=${this.handleGraphNotice}
                     @graph-commits-changed=${this.handleGraphCommitsChanged}
+                    @history-mode-changed=${() => this.syncAppMenuState(this.hasOpenRepository(), true)}
                   ></gn-graph-canvas>
                 </div>
 
@@ -6467,6 +6511,7 @@ export class AppShell extends LitElement {
                   @file-selected=${this.handleFileSelected}
                   @select-commit=${this.handleSelectCommit}
                   @commit-file-selected=${this.handleCommitFileSelected}
+                  @diff-parent-changed=${this.handleDiffParentChanged}
                   @show-blame=${this.handleShowBlame}
                   @show-file-history=${this.handleShowFileHistory}
                   @copy-sha=${this.handleCopySha}
@@ -6476,6 +6521,7 @@ export class AppShell extends LitElement {
                 >
                   <gn-right-panel
                     .commit=${this.selectedCommit}
+                    .comparisonParent=${this.comparisonParent}
                     .refs=${this.selectedCommitRefs}
                     @open-settings=${() => { dialogs.open('settings'); }}
                     @tab-changed=${(e: CustomEvent) => { this.activeRightPanelTab = e.detail?.tab; }}
@@ -6490,6 +6536,7 @@ export class AppShell extends LitElement {
                 ${this.renderRemoteBadges()}
               </div>
               <gn-context-dashboard
+                ?hideRemoteActions=${true}
                 @open-profile-manager=${() => { dialogs.open('profileManager'); }}
                 @open-github=${() => this.openIntegrationStandalone('github')}
                 @open-gitlab=${() => this.openIntegrationStandalone('gitlab')}

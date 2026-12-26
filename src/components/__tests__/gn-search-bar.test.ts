@@ -119,7 +119,7 @@ describe('gn-search-bar', () => {
 
       const input = getInput(el);
       expect(input).to.not.be.null;
-      expect(input.placeholder).to.equal('Search commits...');
+      expect(input.placeholder).to.equal('Search commits…');
     });
 
     it('renders a filter button (advanced filters toggle)', async () => {

@@ -3,7 +3,22 @@
  * Global keyboard shortcut handling for the application
  */
 
+import { msg } from '@lit/localize';
 import { isOverlayOpen } from '../utils/overlay-stack.ts';
+
+// Unmodified keys avoid Cmd/Ctrl+digits (tabs), Alt+arrows and brackets
+// (diff hunks), and platform-specific browser and desktop accelerators.
+export const HISTORY_COMMANDS = [
+  { command: 'classic', key: '1', label: () => msg('History view: Classic') },
+  { command: 'river', key: '2', label: () => msg('History view: River') },
+  { command: 'atlas', key: '3', label: () => msg('History view: Atlas') },
+  { command: 'metro', key: '4', label: () => msg('History view: Metro') },
+  { command: 'next', key: 'n', label: () => msg('Next history view') },
+  { command: 'previous', key: 'p', label: () => msg('Previous history view') },
+  { command: 'reset', key: '0', label: () => msg('Reset history view preference') },
+  { command: 'back', key: ',', label: () => msg('History: Back') },
+  { command: 'forward', key: '.', label: () => msg('History: Forward') },
+] as const;
 
 export interface Shortcut {
   key: string;
@@ -143,8 +158,7 @@ class KeyboardService {
     // modifier your layout requires, and on some layouts that is not Shift at
     // all. Including it would make the same keypress hash differently
     // depending on the layout — and made the "?" shortcut match only when the
-    // event happened to carry shiftKey. Letters and digits still need it,
-    // since "shift+a" and "a" are genuinely different bindings.
+    // event happened to carry shiftKey. Digits can also require Shift (AZERTY).
     // Caselessness, not "non-alphanumeric". The ASCII test this replaced was
     // true for ' ' — collapsing Shift+Space onto Space and making Shift+Space
     // unbindable — and for every accented or non-Latin letter, so Shift+ü and
@@ -364,12 +378,13 @@ class KeyboardService {
       const defaultBinding = this.defaultBindings.get(id);
       if (defaultBinding) {
         const customBinding = this.customBindings.get(id);
+        const history = HISTORY_COMMANDS.find(({ command }) => id === `history-${command}`);
         result.push({
           id,
           binding: customBinding ?? defaultBinding,
           defaultBinding,
-          description: metadata.description,
-          category: metadata.category,
+          description: history ? history.label() : metadata.description,
+          category: history ? msg('History view') : metadata.category,
           isCustomized: !!customBinding,
         });
       }
@@ -580,6 +595,26 @@ class KeyboardService {
 
     const shortcut = this.shortcuts.get(key);
 
+    // A custom Ctrl/Cmd binding must respect the same focus boundaries as
+    // the single-key defaults. Check before preventDefault, including shadow DOM.
+    if (
+      this.keyToId.get(key)?.startsWith('history-') &&
+      (isInInput ||
+        isInTerminal ||
+        isOverlayOpen() ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        path.some(
+          (el) =>
+            el instanceof HTMLElement &&
+            el.matches(
+              'dialog, [role="dialog"], [role="alertdialog"], [role^="menu"], [role="textbox"], .context-menu, .export-menu'
+            )
+        ))
+    ) {
+      return;
+    }
+
     if (shortcut) {
       e.preventDefault();
       e.stopPropagation();
@@ -661,7 +696,7 @@ class KeyboardService {
   /**
    * Format a shortcut for display
    */
-  formatShortcut(shortcut: Shortcut): string {
+  formatShortcut(shortcut: ShortcutBinding): string {
     const isMac = navigator.platform.toLowerCase().includes('mac');
     const parts: string[] = [];
 
@@ -705,6 +740,7 @@ export const keyboardService = new KeyboardService();
 
 // Default shortcuts
 export function registerDefaultShortcuts(actions: {
+  historyCommand?: (command: string) => void;
   navigateUp: () => void;
   navigateDown: () => void;
   navigateFirst?: () => void;
@@ -745,6 +781,18 @@ export function registerDefaultShortcuts(actions: {
     openSearch: actions.search,
     select: actions.selectCommit,
   });
+
+  const historyCommand = actions.historyCommand;
+  if (historyCommand) {
+    for (const { command, key, label } of HISTORY_COMMANDS) {
+      keyboardService.register(`history-${command}`, {
+        key,
+        action: () => historyCommand(command),
+        description: label(),
+        category: msg('History view'),
+      });
+    }
+  }
 
   // Navigation
   keyboardService.register('nav-up', {

@@ -87,7 +87,7 @@ export class GnWorktreeList extends LitElement {
       .worktree-list {
         list-style: none;
         margin: 0;
-        padding: 0;
+        padding: 4px 0;
       }
 
       .worktree-item {
@@ -95,11 +95,14 @@ export class GnWorktreeList extends LitElement {
         position: relative;
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 5px 10px;
+        gap: 8px;
+        margin: 2px 6px;
+        padding: calc(var(--density-spacing, 8px) * 0.75) 8px;
+        border-radius: var(--radius-sm);
+        border: 1px solid transparent;
         cursor: pointer;
         font-size: var(--font-size-sm);
-        border-left: 2px solid transparent;
+        transition: background var(--transition-fast), border-color var(--transition-fast);
       }
 
       .worktree-item:hover {
@@ -108,7 +111,11 @@ export class GnWorktreeList extends LitElement {
 
       .worktree-item.current {
         background: var(--color-primary-bg);
-        border-left-color: var(--color-primary);
+        border-color: color-mix(in srgb, var(--color-primary) 26%, transparent);
+      }
+
+      .worktree-item.current:hover {
+        background: color-mix(in srgb, var(--color-primary) 16%, var(--color-bg-hover));
       }
 
       .worktree-item.prunable {
@@ -158,28 +165,30 @@ export class GnWorktreeList extends LitElement {
       }
 
       .badge {
-        padding: 0 4px;
-        border-radius: var(--radius-xs);
-        font-size: 9px;
+        padding: 1px 6px;
+        border-radius: var(--radius-full);
+        font-size: 10px;
         line-height: 14px;
         font-weight: var(--font-weight-medium);
         flex-shrink: 0;
       }
 
       .badge.current {
-        background: var(--color-primary);
-        color: #fff;
+        background: color-mix(in srgb, var(--color-primary) 18%, transparent);
+        color: var(--color-primary);
+        border: 1px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
       }
 
       .badge.open-tab {
         background: var(--color-bg-tertiary);
         color: var(--color-primary);
-        border: 1px solid var(--color-primary);
+        border: 1px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
       }
 
       .badge.main {
         background: var(--color-bg-tertiary);
         color: var(--color-text-secondary);
+        border: 1px solid var(--color-border);
       }
 
       .badge.locked {
@@ -193,25 +202,20 @@ export class GnWorktreeList extends LitElement {
       }
 
       .row-actions {
-        position: absolute;
-        right: 6px;
-        top: 50%;
-        transform: translateY(-50%);
         display: flex;
         align-items: center;
         gap: 2px;
-        padding: 2px 4px;
-        border-radius: var(--radius-sm);
-        background: var(--color-bg-hover);
-        box-shadow: -8px 0 8px var(--color-bg-hover);
+        flex-shrink: 0;
+        max-width: 0;
+        overflow: hidden;
         opacity: 0;
         pointer-events: none;
-        transition: opacity var(--transition-fast);
-        flex-shrink: 0;
+        transition: opacity var(--transition-fast), max-width var(--transition-fast);
       }
 
       .worktree-item:hover .row-actions,
       .worktree-item:focus-within .row-actions {
+        max-width: 84px;
         opacity: 1;
         pointer-events: auto;
       }
@@ -220,14 +224,15 @@ export class GnWorktreeList extends LitElement {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 22px;
-        height: 22px;
+        width: 24px;
+        height: 24px;
         padding: 0;
         border: none;
         border-radius: var(--radius-sm);
         background: transparent;
         color: var(--color-text-secondary);
         cursor: pointer;
+        transition: background var(--transition-fast), color var(--transition-fast);
       }
 
       .row-action-btn:hover:not(:disabled) {
@@ -253,10 +258,10 @@ export class GnWorktreeList extends LitElement {
       .worktree-footer-actions {
         display: flex;
         flex-wrap: wrap;
-        gap: 4px;
-        padding: 4px 8px;
+        gap: 6px;
+        padding: 6px 8px;
         border-bottom: 1px solid var(--color-border);
-        background: var(--color-bg-secondary);
+        background: transparent;
       }
 
       .worktree-btn {
@@ -266,15 +271,16 @@ export class GnWorktreeList extends LitElement {
         gap: 4px;
         flex: 1;
         min-width: 0;
-        padding: 3px 6px;
+        padding: 4px 8px;
         border: 1px solid var(--color-border);
         border-radius: var(--radius-sm);
         background: transparent;
         color: var(--color-text-secondary);
         font-family: inherit;
-        font-size: 11px;
+        font-size: var(--font-size-xs);
         white-space: nowrap;
         cursor: pointer;
+        transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .worktree-btn:hover:not(:disabled) {
