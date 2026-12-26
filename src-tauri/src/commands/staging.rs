@@ -1383,12 +1383,16 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         // accepting patches from any UI whitespace setting.
         let mut live_mode_hunks: Vec<std::collections::HashSet<(usize, usize, usize, usize)>> =
             Vec::with_capacity(4);
-        for (ignore_ws, ignore_ws_change, ignore_ws_eol) in [
+        let mut default_diff_strips_cr = false;
+        for (mode_idx, (ignore_ws, ignore_ws_change, ignore_ws_eol)) in [
             (false, false, false),
             (true, false, false),
             (false, true, false),
             (false, false, true),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mut mode_hunks: std::collections::HashSet<(usize, usize, usize, usize)> =
                 std::collections::HashSet::new();
             let mut diff_opts = git2::DiffOptions::new();
@@ -1401,6 +1405,25 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 .ignore_whitespace_change(ignore_ws_change)
                 .ignore_whitespace_eol(ignore_ws_eol);
             let live_diff = repo.diff_index_to_workdir(None, Some(&mut diff_opts))?;
+            let mut line_cb = |_delta: git2::DiffDelta<'_>,
+                               _hunk: Option<git2::DiffHunk<'_>>,
+                               line: git2::DiffLine<'_>| {
+                if mode_idx == 0 && line.origin() == '+' {
+                    if let Some(new_lineno) = line.new_lineno() {
+                        let idx = (new_lineno as usize).saturating_sub(1);
+                        let terminated = idx + 1 < orig_line_count || orig_trailing_newline;
+                        let filtered = line.content().strip_suffix(b"\n").unwrap_or(line.content());
+                        if terminated
+                            && idx < file_lines.len()
+                            && file_lines[idx].ends_with(b"\r")
+                            && !filtered.ends_with(b"\r")
+                        {
+                            default_diff_strips_cr = true;
+                        }
+                    }
+                }
+                true
+            };
             let _ = live_diff.foreach(
                 &mut |_, _| true,
                 None,
@@ -1413,7 +1436,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     ));
                     true
                 }),
-                None,
+                Some(&mut line_cb),
             );
             live_mode_hunks.push(mode_hunks);
         }
@@ -1450,7 +1473,16 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
 
         // Validate every hunk against BOTH the index (`-old`), the working tree
         // (`+new`), and the live unstaged diff in a single whitespace mode.
+        let mut seen_change_runs: std::collections::HashSet<(usize, usize, usize, usize)> =
+            std::collections::HashSet::new();
         for hunk in &fp.hunks {
+            for run in &hunk.change_runs {
+                if !seen_change_runs.insert(*run) {
+                    return Err(crate::error::GitnadoError::OperationFailed(
+                        "Malformed patch: overlapping hunk ranges".to_string(),
+                    ));
+                }
+            }
             if !hunk.change_runs.is_empty()
                 && !live_mode_hunks
                     .iter()
@@ -1543,18 +1575,69 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 {
                     return Err(mismatch_err());
                 }
+                if !default_diff_strips_cr && hunk.old_count > 0 {
+                    for (old_off, maybe_new_off) in hunk.old_context_new_idx.iter().enumerate() {
+                        if let Some(new_off) = *maybe_new_off {
+                            let old_idx = hunk.old_start - 1 + old_off;
+                            let wt_idx = start_idx + new_off;
+                            let wt_terminated =
+                                wt_idx + 1 < orig_line_count || orig_trailing_newline;
+                            let in_default_diff =
+                                live_mode_hunks[0].iter().any(|&(_, _, ns, nc)| {
+                                    nc > 0 && wt_idx + 1 >= ns && wt_idx + 1 < ns + nc
+                                });
+                            if wt_terminated
+                                && !in_default_diff
+                                && file_lines[wt_idx].ends_with(b"\r")
+                                && !index_lines[old_idx].ends_with(b"\r")
+                            {
+                                default_diff_strips_cr = true;
+                                break;
+                            }
+                        }
+                    }
+                }
                 for (i, exp) in hunk.expected_new.iter().enumerate() {
                     let wt_idx = start_idx + i;
                     let wt_terminated = wt_idx + 1 < orig_line_count || orig_trailing_newline;
                     if !line_matches_expected(
                         &file_lines[wt_idx],
                         exp,
-                        wt_terminated && worktree_uses_crlf,
+                        wt_terminated && (worktree_uses_crlf || default_diff_strips_cr),
                     ) {
                         return Err(mismatch_err());
                     }
                 }
             }
+        }
+
+        // Reject overlapping old-side (index) ranges across hunks in the same file.
+        let mut old_ranges: Vec<(usize, usize)> = fp
+            .hunks
+            .iter()
+            .map(|h| {
+                if h.old_count == 0 {
+                    (h.old_start, h.old_start)
+                } else {
+                    let s = h.old_start - 1;
+                    (s, s + h.old_count)
+                }
+            })
+            .collect();
+        old_ranges.sort_unstable();
+        let mut prev_old_end = 0usize;
+        let mut prev_old_was_zero = false;
+        for (old_start, old_end) in old_ranges {
+            let is_zero = old_start == old_end;
+            if old_start < prev_old_end
+                || (is_zero && prev_old_was_zero && old_start == prev_old_end)
+            {
+                return Err(crate::error::GitnadoError::OperationFailed(
+                    "Malformed patch: overlapping hunk ranges".to_string(),
+                ));
+            }
+            prev_old_end = old_end;
+            prev_old_was_zero = is_zero;
         }
 
         // Apply verified hunks directly in descending working-tree offset order
@@ -4385,5 +4468,84 @@ mod tests {
             "must reject stale symlink patch when target EOF newline state differs"
         );
         assert_eq!(std::fs::read_link(&link).unwrap().to_str(), Some("new\n"));
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_mixed_eol_with_git_text_normalization() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit(
+            "seed",
+            &[
+                (".gitattributes", "*.txt text\n"),
+                ("attr_mixed.txt", "old\nother\n"),
+                ("autocrlf_mixed.txt", "a\nold\nc\n"),
+            ],
+        );
+
+        // Case 1: `.gitattributes` `*.txt text` strips CR on `+new\r\n` in mixed-EOL worktree.
+        std::fs::write(repo.path.join("attr_mixed.txt"), "new\r\nother\n").unwrap();
+        let attr_patch =
+            "--- a/attr_mixed.txt\n+++ b/attr_mixed.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n other\n";
+        discard_hunk(repo.path_str(), attr_patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("attr_mixed.txt")).unwrap(),
+            b"old\nother\n"
+        );
+
+        // Case 2: `core.autocrlf=true` strips CR on context lines (`a\r\n`, `c\r\n`) while `+new\n` is LF.
+        let _ = std::process::Command::new("git")
+            .current_dir(&repo.path)
+            .args(["config", "core.autocrlf", "true"])
+            .output()
+            .unwrap();
+        std::fs::write(repo.path.join("autocrlf_mixed.txt"), "a\r\nnew\nc\r\n").unwrap();
+        let ac_patch =
+            "--- a/autocrlf_mixed.txt\n+++ b/autocrlf_mixed.txt\n@@ -1,3 +1,3 @@\n a\n-old\n+new\n c\n";
+        discard_hunk(repo.path_str(), ac_patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("autocrlf_mixed.txt")).unwrap(),
+            b"a\r\nold\nc\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_mixed_context_and_zero_context_duplicate_deletions() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit(
+            "seed",
+            &[("dup_ctx1.txt", "a\nb\n"), ("dup_ctx2.txt", "a\nb\nc\n")],
+        );
+
+        std::fs::write(repo.path.join("dup_ctx1.txt"), "b\n").unwrap();
+        let patch1 =
+            "--- a/dup_ctx1.txt\n+++ b/dup_ctx1.txt\n@@ -1,2 +1 @@\n-a\n b\n@@ -1 +0,0 @@\n-a\n";
+        assert!(
+            discard_hunk(repo.path_str(), patch1.to_string())
+                .await
+                .is_err(),
+            "must reject duplicate deletion across context-bearing and zero-context hunks at start"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("dup_ctx1.txt")).unwrap(),
+            "b\n"
+        );
+
+        std::fs::write(repo.path.join("dup_ctx2.txt"), "a\nc\n").unwrap();
+        let patch2 =
+            "--- a/dup_ctx2.txt\n+++ b/dup_ctx2.txt\n@@ -1,2 +1,1 @@\n a\n-b\n@@ -2 +1,0 @@\n-b\n";
+        assert!(
+            discard_hunk(repo.path_str(), patch2.to_string())
+                .await
+                .is_err(),
+            "must reject duplicate deletion across context-bearing and zero-context hunks in middle"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("dup_ctx2.txt")).unwrap(),
+            "a\nc\n"
+        );
     }
 }
