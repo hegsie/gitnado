@@ -481,7 +481,7 @@ fn commit_has_signature(repo_path: &Path, oid: &str) -> bool {
         Ok(r) => r,
         Err(_) => return false,
     };
-    let oid = match git2::Oid::from_str(oid) {
+    let oid = match crate::utils::parse_oid(&repo, oid) {
         Ok(o) => o,
         Err(_) => return false,
     };

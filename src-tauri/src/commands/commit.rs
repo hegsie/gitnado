@@ -214,7 +214,7 @@ pub async fn is_head_published(path: String) -> Result<bool> {
 pub async fn get_commit_message(path: String, oid: String) -> Result<String> {
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
-        let oid = git2::Oid::from_str(&oid)?;
+        let oid = crate::utils::parse_oid(&repo, &oid)?;
         let commit = repo
             .find_commit(oid)
             .map_err(|_| GitnadoError::CommitNotFound(oid.to_string()))?;

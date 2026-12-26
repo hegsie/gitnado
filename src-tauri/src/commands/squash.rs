@@ -82,9 +82,9 @@ pub async fn squash_commits(
         }
 
         // Parse the OIDs
-        let from = git2::Oid::from_str(&from_oid)
+        let from = crate::utils::parse_oid(&repo, &from_oid)
             .map_err(|_| GitnadoError::CommitNotFound(from_oid.clone()))?;
-        let to = git2::Oid::from_str(&to_oid)
+        let to = crate::utils::parse_oid(&repo, &to_oid)
             .map_err(|_| GitnadoError::CommitNotFound(to_oid.clone()))?;
 
         // Find the commits
@@ -286,7 +286,7 @@ pub async fn fixup_commit(
         }
 
         // Parse the target OID
-        let target = git2::Oid::from_str(&target_oid)
+        let target = crate::utils::parse_oid(&repo, &target_oid)
             .map_err(|_| GitnadoError::CommitNotFound(target_oid.clone()))?;
 
         let target_commit = repo

@@ -502,8 +502,8 @@ pub async fn edit_commit_date(
         crate::utils::blocking_git(move || {
             let repo = git2::Repository::open(Path::new(&path))?;
 
-            let target_oid =
-                git2::Oid::from_str(&oid).map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;
+            let target_oid = crate::utils::parse_oid(&repo, &oid)
+                .map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;
             let target_commit = repo
                 .find_commit(target_oid)
                 .map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;
@@ -568,7 +568,7 @@ pub async fn edit_commit_date(
         crate::utils::blocking_git(move || {
             // For HEAD commit, recreate it with updated dates using git2
             let repo = git2::Repository::open(Path::new(&path))?;
-            let target_oid = git2::Oid::from_str(&oid)?;
+            let target_oid = crate::utils::parse_oid(&repo, &oid)?;
             let target_commit = repo.find_commit(target_oid)?;
 
             let old_oid = target_oid.to_string();
@@ -658,8 +658,8 @@ async fn edit_commit_date_with_rebase(
     // operation in the repository may have left pointing somewhere else.
     let (parent_oid_str, pre_rebase_head) = {
         let repo = git2::Repository::open(Path::new(path))?;
-        let target_oid =
-            git2::Oid::from_str(oid).map_err(|_| GitnadoError::CommitNotFound(oid.to_string()))?;
+        let target_oid = crate::utils::parse_oid(&repo, oid)
+            .map_err(|_| GitnadoError::CommitNotFound(oid.to_string()))?;
         let target_commit = repo
             .find_commit(target_oid)
             .map_err(|_| GitnadoError::CommitNotFound(oid.to_string()))?;
@@ -863,8 +863,8 @@ pub async fn reword_commit(path: String, oid: String, message: String) -> Result
             let repo = git2::Repository::open(Path::new(&path))?;
 
             // Verify the commit exists
-            let target_oid =
-                git2::Oid::from_str(&oid).map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;
+            let target_oid = crate::utils::parse_oid(&repo, &oid)
+                .map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;
             let target_commit = repo
                 .find_commit(target_oid)
                 .map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;

@@ -283,7 +283,7 @@ fn resolve_sequence<'repo>(
     let mut commits = Vec::with_capacity(commit_oids.len());
 
     for commit_oid in commit_oids {
-        let oid = git2::Oid::from_str(commit_oid)
+        let oid = crate::utils::parse_oid(repo, commit_oid)
             .map_err(|_| GitnadoError::CommitNotFound(commit_oid.clone()))?;
         let commit = repo
             .find_commit(oid)
@@ -428,7 +428,7 @@ pub async fn cherry_pick(
     ensure_index_matches_head(&repo)?;
 
     // Find the commit to cherry-pick
-    let oid = git2::Oid::from_str(&commit_oid)
+    let oid = crate::utils::parse_oid(&repo, &commit_oid)
         .map_err(|_| GitnadoError::CommitNotFound(commit_oid.clone()))?;
     let commit = repo
         .find_commit(oid)
@@ -552,7 +552,7 @@ pub async fn continue_cherry_pick(path: String) -> Result<Commit> {
     let original_oid_str = std::fs::read_to_string(&cherry_pick_head_path)?
         .trim()
         .to_string();
-    let original_oid = git2::Oid::from_str(&original_oid_str)
+    let original_oid = crate::utils::parse_oid(&repo, &original_oid_str)
         .map_err(|_| GitnadoError::CommitNotFound(original_oid_str.clone()))?;
     let original_commit = repo.find_commit(original_oid)?;
 
@@ -663,7 +663,7 @@ pub async fn abort_cherry_pick(path: String) -> Result<()> {
     // If this was a multi-commit sequence, rewind HEAD to the commit the
     // sequence started from so already-applied picks are removed too.
     if let Ok(head_str) = std::fs::read_to_string(repo.path().join(CHERRY_PICK_SEQUENCE_HEAD)) {
-        if let Ok(pre_seq_oid) = git2::Oid::from_str(head_str.trim()) {
+        if let Ok(pre_seq_oid) = crate::utils::parse_oid(&repo, head_str.trim()) {
             let head_ref = repo.head()?;
             if head_ref.is_branch() {
                 let branch_name = head_ref.shorthand().unwrap_or("HEAD");
@@ -699,7 +699,7 @@ pub async fn revert(path: String, commit_oid: String, mainline: Option<u32>) -> 
     ensure_index_matches_head(&repo)?;
 
     // Find the commit to revert
-    let oid = git2::Oid::from_str(&commit_oid)
+    let oid = crate::utils::parse_oid(&repo, &commit_oid)
         .map_err(|_| GitnadoError::CommitNotFound(commit_oid.clone()))?;
     let commit = repo
         .find_commit(oid)
@@ -820,7 +820,7 @@ pub async fn continue_revert(path: String) -> Result<Commit> {
     let original_oid_str = std::fs::read_to_string(&revert_head_path)?
         .trim()
         .to_string();
-    let original_oid = git2::Oid::from_str(&original_oid_str)
+    let original_oid = crate::utils::parse_oid(&repo, &original_oid_str)
         .map_err(|_| GitnadoError::CommitNotFound(original_oid_str.clone()))?;
     let original_commit = repo.find_commit(original_oid)?;
 

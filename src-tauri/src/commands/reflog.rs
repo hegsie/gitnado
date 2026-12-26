@@ -140,7 +140,7 @@ pub async fn reset_to_reflog(
             (oid_str, msg, ts, auth)
         };
 
-        let target_oid = git2::Oid::from_str(&target_oid_str)?;
+        let target_oid = crate::utils::parse_oid(&repo, &target_oid_str)?;
         let target_commit = repo.find_commit(target_oid)?;
 
         // Determine reset type

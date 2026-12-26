@@ -536,7 +536,7 @@ pub(super) fn replay_hunks(replay: &str, size: usize, has_base: bool) -> Option<
 #[command]
 pub async fn get_blob_content(path: String, oid: String) -> Result<String> {
     let repo = git2::Repository::open(Path::new(&path))?;
-    let blob_oid = git2::Oid::from_str(&oid)?;
+    let blob_oid = crate::utils::parse_oid(&repo, &oid)?;
     let blob = repo.find_blob(blob_oid)?;
 
     if blob.is_binary() {

@@ -335,7 +335,7 @@ pub fn restore_checkpoint_in(repo: &Repository, id: &str) -> Result<RestoreCheck
     let head_now_id = head_now.as_ref().map(|c| c.id().to_string());
     let staged_tree = trailer(target.message().unwrap_or(""), INDEX_TRAILER)
         .filter(|_| restored.head_oid == head_now_id)
-        .and_then(|oid| Oid::from_str(oid).ok())
+        .and_then(|oid| crate::utils::parse_oid(repo, oid).ok())
         .and_then(|oid| repo.find_commit(oid).ok())
         .map(|c| c.tree())
         .transpose()?;

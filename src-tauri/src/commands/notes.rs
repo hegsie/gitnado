@@ -25,7 +25,7 @@ pub async fn get_note(
     let repo = git2::Repository::open(Path::new(&path))?;
     let notes_ref = notes_ref.as_deref().unwrap_or("refs/notes/commits");
 
-    let oid = git2::Oid::from_str(&commit_oid)
+    let oid = crate::utils::parse_oid(&repo, &commit_oid)
         .map_err(|_| GitnadoError::CommitNotFound(commit_oid.clone()))?;
 
     let result = match repo.find_note(Some(notes_ref), oid) {
@@ -85,7 +85,7 @@ pub async fn set_note(
     let notes_ref = notes_ref.as_deref().unwrap_or("refs/notes/commits");
     let force = force.unwrap_or(true);
 
-    let oid = git2::Oid::from_str(&commit_oid)
+    let oid = crate::utils::parse_oid(&repo, &commit_oid)
         .map_err(|_| GitnadoError::CommitNotFound(commit_oid.clone()))?;
 
     let sig = repo.signature()?;
@@ -109,7 +109,7 @@ pub async fn remove_note(
     let repo = git2::Repository::open(Path::new(&path))?;
     let notes_ref = notes_ref.as_deref().unwrap_or("refs/notes/commits");
 
-    let oid = git2::Oid::from_str(&commit_oid)
+    let oid = crate::utils::parse_oid(&repo, &commit_oid)
         .map_err(|_| GitnadoError::CommitNotFound(commit_oid.clone()))?;
 
     let sig = repo.signature()?;

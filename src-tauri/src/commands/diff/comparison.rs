@@ -24,10 +24,10 @@ impl CommitComparison {
         &self,
         repo: &'repo git2::Repository,
     ) -> Result<(git2::Commit<'repo>, Option<git2::Commit<'repo>>)> {
-        let commit = repo.find_commit(git2::Oid::from_str(&self.oid)?)?;
+        let commit = repo.find_commit(crate::utils::parse_oid(repo, &self.oid)?)?;
         let parent = match &self.parent_oid {
             Some(oid) => {
-                let oid = git2::Oid::from_str(oid)?;
+                let oid = crate::utils::parse_oid(repo, oid)?;
                 if !commit.parent_ids().any(|id| id == oid) {
                     return Err(GitnadoError::OperationFailed(
                         "Comparison base is not a parent of this commit".into(),

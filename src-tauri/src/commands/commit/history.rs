@@ -158,7 +158,7 @@ pub async fn get_commit_history(
         revwalk.set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)?;
 
         if let Some(ref oid_str) = start_oid {
-            let start = git2::Oid::from_str(oid_str)?;
+            let start = crate::utils::parse_oid(&repo, oid_str)?;
             revwalk.push(start)?;
         } else {
             let head = match repo.head() {
@@ -205,7 +205,7 @@ pub async fn get_commit_total(path: String) -> Result<usize> {
 pub async fn get_commit(path: String, oid: String) -> Result<Commit> {
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
-        let oid = git2::Oid::from_str(&oid)?;
+        let oid = crate::utils::parse_oid(&repo, &oid)?;
         let commit = repo
             .find_commit(oid)
             .map_err(|_| GitnadoError::CommitNotFound(oid.to_string()))?;

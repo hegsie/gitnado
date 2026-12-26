@@ -18,7 +18,7 @@ pub async fn create_patch(
         let mut patch_files = Vec::new();
 
         for (i, oid_str) in commit_oids.iter().enumerate() {
-            let oid = git2::Oid::from_str(oid_str)
+            let oid = crate::utils::parse_oid(&repo, oid_str)
                 .map_err(|_| GitnadoError::CommitNotFound(oid_str.clone()))?;
             let commit = repo.find_commit(oid)?;
 

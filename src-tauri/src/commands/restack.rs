@@ -191,7 +191,12 @@ impl GhostWorktree {
         if out.status.success() {
             let head = git(&self.path, &["rev-parse", "HEAD"])?;
             let sha = String::from_utf8_lossy(&head.stdout).trim().to_string();
-            return Oid::from_str(&sha)
+            let format = if sha.len() == 64 {
+                git2::ObjectFormat::Sha256
+            } else {
+                git2::ObjectFormat::Sha1
+            };
+            return Oid::from_str_ext(&sha, format)
                 .map(Ok)
                 .map_err(|e| GitnadoError::OperationFailed(format!("Bad rebase result: {e}")));
         }

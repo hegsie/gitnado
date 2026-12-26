@@ -394,7 +394,7 @@ pub async fn undo_last_action(path: String) -> Result<UndoAction> {
         }
 
         // Perform a mixed reset to the previous state
-        let target_oid = git2::Oid::from_str(&target_oid_str)?;
+        let target_oid = crate::utils::parse_oid(&repo, &target_oid_str)?;
         let target_commit = repo.find_commit(target_oid)?;
         repo.reset(target_commit.as_object(), git2::ResetType::Mixed, None)?;
 
@@ -470,7 +470,7 @@ fn undo_checkout(
     }
 
     // Otherwise the previous location was a detached commit; restore it detached.
-    let oid = git2::Oid::from_str(fallback_oid_str)?;
+    let oid = crate::utils::parse_oid(repo, fallback_oid_str)?;
     let commit = repo.find_commit(oid)?;
     repo.checkout_tree(commit.as_object(), None)?;
     repo.set_head_detached(oid)?;
@@ -537,7 +537,7 @@ pub async fn redo_last_action(path: String) -> Result<UndoAction> {
         ensure_resettable(&repo)?;
 
         // Perform a mixed reset to the redo target (undo always used a mixed reset).
-        let target_oid = git2::Oid::from_str(&redo_target)?;
+        let target_oid = crate::utils::parse_oid(&repo, &redo_target)?;
         let target_commit = repo.find_commit(target_oid)?;
         repo.reset(target_commit.as_object(), git2::ResetType::Mixed, None)?;
 

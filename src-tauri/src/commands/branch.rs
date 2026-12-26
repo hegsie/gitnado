@@ -305,7 +305,7 @@ pub async fn delete_remote_branch(
         let remote_oid = repo
             .refname_to_id(&format!("refs/remotes/{}", tracking_name))
             .map(|o| o.to_string())
-            .unwrap_or_else(|_| crate::commands::hooks::ZERO_OID.to_string());
+            .unwrap_or_else(|_| crate::utils::zero_oid_str(&repo).to_string());
 
         crate::commands::hooks::run_pre_push_branch_delete(
             &repo,
