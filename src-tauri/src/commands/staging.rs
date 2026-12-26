@@ -1631,6 +1631,18 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     .collect()
             };
 
+            if hunk.new_count == 0
+                && touches_eof
+                && !orig_trailing_newline
+                && splice_start > 0
+                && hunk.old_count > 0
+                && !file_lines[splice_start - 1].ends_with(b"\r")
+                && (index_lines[hunk.old_start - 2].ends_with(b"\r")
+                    || (worktree_uses_crlf && !patch_converts_lf_to_crlf))
+            {
+                file_lines[splice_start - 1].push(b'\r');
+            }
+
             file_lines.splice(splice_start..splice_end, restored);
             trailing_newline = next_trailing_newline;
         }
@@ -4114,6 +4126,30 @@ mod tests {
             std::fs::read(repo.path.join("del_eof_lf_idx.txt")).unwrap(),
             b"x\r\na\r\nb\r\n",
             "must restore CRLF separator on unterminated EOF context line in CRLF worktree over LF index"
+        );
+
+        // Zero-context (-U0) counterparts for both CRLF index and LF-index/CRLF-worktree.
+        std::fs::write(repo.path.join("del_eof_crlf.txt"), "p\r\na").unwrap();
+        let patch_crlf_u0 = "--- a/del_eof_crlf.txt\n+++ b/del_eof_crlf.txt\n@@ -3 +2,0 @@\n-b\r\n";
+        discard_hunk(repo.path_str(), patch_crlf_u0.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("del_eof_crlf.txt")).unwrap(),
+            b"p\r\na\r\nb\r\n",
+            "zero-context EOF deletion must restore CRLF separator on surviving predecessor"
+        );
+
+        std::fs::write(repo.path.join("del_eof_lf_idx.txt"), "x\r\na").unwrap();
+        let patch_lf_idx_u0 =
+            "--- a/del_eof_lf_idx.txt\n+++ b/del_eof_lf_idx.txt\n@@ -3 +2,0 @@\n-b\n";
+        discard_hunk(repo.path_str(), patch_lf_idx_u0.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("del_eof_lf_idx.txt")).unwrap(),
+            b"x\r\na\r\nb\r\n",
+            "zero-context EOF deletion must restore CRLF separator in CRLF worktree over LF index"
         );
     }
 }
