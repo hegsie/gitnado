@@ -1473,6 +1473,11 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
 
         // Validate every hunk against BOTH the index (`-old`), the working tree
         // (`+new`), and the live unstaged diff in a single whitespace mode.
+        let mut default_diff_new_ranges: Vec<(usize, usize)> = live_mode_hunks[0]
+            .iter()
+            .filter_map(|&(_, _, ns, nc)| (nc > 0).then_some((ns, ns + nc)))
+            .collect();
+        default_diff_new_ranges.sort_unstable();
         let mut seen_change_runs: std::collections::HashSet<(usize, usize, usize, usize)> =
             std::collections::HashSet::new();
         for hunk in &fp.hunks {
@@ -1582,17 +1587,19 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                             let wt_idx = start_idx + new_off;
                             let wt_terminated =
                                 wt_idx + 1 < orig_line_count || orig_trailing_newline;
-                            let in_default_diff =
-                                live_mode_hunks[0].iter().any(|&(_, _, ns, nc)| {
-                                    nc > 0 && wt_idx + 1 >= ns && wt_idx + 1 < ns + nc
-                                });
                             if wt_terminated
-                                && !in_default_diff
                                 && file_lines[wt_idx].ends_with(b"\r")
                                 && !index_lines[old_idx].ends_with(b"\r")
                             {
-                                default_diff_strips_cr = true;
-                                break;
+                                let wt_lineno = wt_idx + 1;
+                                let pos = default_diff_new_ranges
+                                    .partition_point(|&(ns, _)| ns <= wt_lineno);
+                                let in_default_diff =
+                                    pos > 0 && wt_lineno < default_diff_new_ranges[pos - 1].1;
+                                if !in_default_diff {
+                                    default_diff_strips_cr = true;
+                                    break;
+                                }
                             }
                         }
                     }
