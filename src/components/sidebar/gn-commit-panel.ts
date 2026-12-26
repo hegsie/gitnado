@@ -943,6 +943,8 @@ export class GnCommitPanel extends LitElement {
   // AI state
   @state() private aiAvailable: boolean = false;
   @state() private codeReviewAiAvailable: boolean = false;
+  private aiAvailabilityToken = 0;
+  private inFlightAvailabilityCheck: Promise<void> | null = null;
   /** Why AI is unavailable — names the selected provider when it is the one at fault. */
   @state() private aiUnavailableReason: string = '';
   @state() private isGenerating: boolean = false;
@@ -1050,9 +1052,9 @@ export class GnCommitPanel extends LitElement {
         // availability poll below still notices a model that loads later.
       });
 
-    // If AI isn't available yet, poll periodically to catch backend auto-loading
-    // a model on startup (which can take 10-30 seconds)
-    if (!this.aiAvailable && this.isConnected) {
+    // If AI isn't available yet for either tier, poll periodically to catch
+    // backend auto-loading or an external local provider coming online
+    if ((!this.aiAvailable || !this.codeReviewAiAvailable) && this.isConnected) {
       this.startAiAvailabilityPolling();
     }
   }
@@ -1152,7 +1154,7 @@ export class GnCommitPanel extends LitElement {
       attempts++;
       console.log(`[gn-commit-panel] Poll attempt ${attempts}/${maxAttempts}`);
       await this.checkAiAvailability();
-      if (this.aiAvailable) {
+      if (this.aiAvailable && this.codeReviewAiAvailable) {
         console.log('[gn-commit-panel] AI became available!');
         return;
       }
@@ -1206,20 +1208,34 @@ export class GnCommitPanel extends LitElement {
     }
   }
 
-  private async checkAiAvailability(): Promise<void> {
-    const [fastAvailable, reviewAvailable] = await Promise.all([
-      aiService.isAiAvailable('fast_text'),
-      aiService.isAiAvailable('code_review'),
-    ]);
-    this.aiAvailable = fastAvailable;
-    this.codeReviewAiAvailable = reviewAvailable;
-    // A selected provider is never substituted, so "unavailable" usually means
-    // that one provider is unreachable rather than nothing being configured.
-    // Carry the reason so the tooltip can say which provider needs attention.
-    this.aiUnavailableReason = this.aiAvailable
-      ? ''
-      : ((await aiService.getAiUnavailableReason('fast_text'))?.reason ?? '');
-    console.log('[gn-commit-panel] checkAiAvailability:', this.aiAvailable);
+  private checkAiAvailability(): Promise<void> {
+    const token = ++this.aiAvailabilityToken;
+    const run = (async () => {
+      const [fastAvailable, reviewAvailable] = await Promise.all([
+        aiService.isAiAvailable('fast_text'),
+        aiService.isAiAvailable('code_review'),
+      ]);
+      if (token !== this.aiAvailabilityToken) {
+        await this.inFlightAvailabilityCheck;
+        return;
+      }
+      this.aiAvailable = fastAvailable;
+      this.codeReviewAiAvailable = reviewAvailable;
+      // A selected provider is never substituted, so "unavailable" usually means
+      // that one provider is unreachable rather than nothing being configured.
+      // Carry the reason so the tooltip can say which provider needs attention.
+      const unavailableReason = fastAvailable
+        ? ''
+        : ((await aiService.getAiUnavailableReason('fast_text'))?.reason ?? '');
+      if (token !== this.aiAvailabilityToken) {
+        await this.inFlightAvailabilityCheck;
+        return;
+      }
+      this.aiUnavailableReason = unavailableReason;
+      console.log('[gn-commit-panel] checkAiAvailability:', this.aiAvailable);
+    })();
+    this.inFlightAvailabilityCheck = run;
+    return run;
   }
 
   private loadCommitHistory(): void {

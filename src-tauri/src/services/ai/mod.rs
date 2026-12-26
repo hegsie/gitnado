@@ -929,7 +929,6 @@ impl AiService {
             .providers
             .get(&provider_type)
             .and_then(|s| s.api_key.clone());
-        let had_key_error = self.config.key_errors.contains_key(&provider_type);
 
         // Keyring first: if it fails, nothing changes and the error is surfaced.
         let account = api_key_account(provider_type);
@@ -942,7 +941,7 @@ impl AiService {
         if let Err(err) = self.persist_config(&candidate) {
             let rollback = match &prev_key {
                 Some(old) => self.secrets.set(&account, old),
-                None if !had_key_error => self.secrets.delete(&account),
+                None if api_key.is_some() => self.secrets.delete(&account),
                 None => Ok(()),
             };
             if let Err(rb_err) = rollback {
@@ -1084,6 +1083,21 @@ impl AiService {
             .any(|m| m.status == local::model_manager::ModelStatus::Downloaded)
     }
 
+    async fn loadable_local_model_name(&self) -> Option<String> {
+        if let Some(loaded) = self.get_loaded_model_name().await {
+            return Some(loaded);
+        }
+        let local_state = self.local_ai_state.as_ref()?;
+        let local = local_state.read().await;
+        local
+            .model_manager
+            .list_downloaded()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|m| m.status == local::model_manager::ModelStatus::Downloaded)
+            .map(|m| m.display_name)
+    }
+
     /// True when local inference is the provider a request would be served by:
     /// it is the choice made in Settings, or nothing has been chosen and the
     /// scan below tries local inference first.
@@ -1104,16 +1118,13 @@ impl AiService {
     /// chosen in Settings is never substituted, so a downloaded model does not
     /// make some other unavailable choice work.
     pub async fn unavailable_reason(&self) -> Option<String> {
-        match self.resolve_provider_inner(false).await {
-            Ok(_) => None,
-            Err(reason) => {
-                if self.local_inference_would_serve() && self.has_loadable_local_model().await {
-                    None
-                } else {
-                    Some(reason)
-                }
-            }
+        if self.local_inference_would_serve()
+            && self.provider_network_allowed(AiProviderType::LocalInference)
+            && self.has_loadable_local_model().await
+        {
+            return None;
         }
+        self.resolve_provider_inner(false).await.err()
     }
 
     /// Whether an AI request would succeed right now.
@@ -1129,20 +1140,13 @@ impl AiService {
     /// explicit Unload stays unloaded).
     pub async fn unavailable_reason_for_tier(&self, tier: AiTaskTier) -> Option<String> {
         if let Some(route) = self.config.task_routes.get(&tier) {
-            let pt = route.provider;
-            return match self.resolve_provider_for_tier_inner(tier, false).await {
-                Ok(_) => None,
-                Err(reason) => {
-                    if pt == AiProviderType::LocalInference
-                        && self.provider_network_allowed(pt)
-                        && self.has_loadable_local_model().await
-                    {
-                        None
-                    } else {
-                        Some(reason)
-                    }
-                }
-            };
+            if route.provider == AiProviderType::LocalInference
+                && self.provider_network_allowed(AiProviderType::LocalInference)
+                && self.has_loadable_local_model().await
+            {
+                return None;
+            }
+            return self.resolve_provider_for_tier_inner(tier, false).await.err();
         }
         self.unavailable_reason().await
     }
@@ -1384,19 +1388,52 @@ impl AiService {
     /// Return privacy & routing badge information for the active route (or for
     /// a specific task tier if `tier` is provided).
     pub async fn active_route_info(&self, tier: Option<AiTaskTier>) -> Option<AiPrivacyBadgeInfo> {
-        let (pt, model_opt) = match tier {
-            Some(t) => {
-                let (_provider, pt, model) =
+        if let Some(t) = tier {
+            if let Some(route) = self.config.task_routes.get(&t) {
+                if route.provider == AiProviderType::LocalInference {
+                    if !self.provider_network_allowed(AiProviderType::LocalInference) {
+                        return None;
+                    }
+                    let model = self.loadable_local_model_name().await?;
+                    return Some(AiPrivacyBadgeInfo {
+                        provider_type: AiProviderType::LocalInference,
+                        provider_name: AiProviderType::LocalInference.display_name().to_string(),
+                        model,
+                        is_local: true,
+                        tier,
+                    });
+                }
+                let (_provider, pt, model_opt) =
                     self.resolve_provider_for_tier_inner(t, false).await.ok()?;
-                (pt, model)
+                let model = self
+                    .resolve_ledger_model_name(pt, model_opt.as_deref())
+                    .await;
+                return Some(AiPrivacyBadgeInfo {
+                    provider_type: pt,
+                    provider_name: pt.display_name().to_string(),
+                    model,
+                    is_local: self.is_local_provider(pt),
+                    tier,
+                });
             }
-            None => {
-                let (_provider, pt) = self.resolve_provider_inner(false).await.ok()?;
-                let model = self.config.providers.get(&pt).and_then(|s| s.model.clone());
-                (pt, model)
-            }
-        };
+        }
 
+        if self.local_inference_would_serve()
+            && self.provider_network_allowed(AiProviderType::LocalInference)
+        {
+            if let Some(model) = self.loadable_local_model_name().await {
+                return Some(AiPrivacyBadgeInfo {
+                    provider_type: AiProviderType::LocalInference,
+                    provider_name: AiProviderType::LocalInference.display_name().to_string(),
+                    model,
+                    is_local: true,
+                    tier,
+                });
+            }
+        }
+
+        let (_provider, pt) = self.resolve_provider_inner(false).await.ok()?;
+        let model_opt = self.config.providers.get(&pt).and_then(|s| s.model.clone());
         let model = self
             .resolve_ledger_model_name(pt, model_opt.as_deref())
             .await;
@@ -2950,6 +2987,24 @@ mod tests {
                     .as_deref(),
                 Some("sk-old")
             );
+
+            // 4. Overwriting a provider that had a startup key_error cleans up the newly written key
+            service.config.key_errors.insert(
+                AiProviderType::GoogleGemini,
+                "previous keyring read error".to_string(),
+            );
+            assert!(service
+                .set_api_key(
+                    AiProviderType::GoogleGemini,
+                    Some("sk-orphaned".to_string())
+                )
+                .is_err());
+            assert!(store
+                .secrets
+                .lock()
+                .unwrap()
+                .get(&config::api_key_account(AiProviderType::GoogleGemini))
+                .is_none());
         }
 
         #[tokio::test]
@@ -2978,7 +3033,26 @@ mod tests {
                 .unavailable_reason_for_tier(AiTaskTier::CodeReview)
                 .await
                 .is_none());
-            assert!(service.active_route_info(Some(AiTaskTier::CodeReview)).await.is_none());
+            let tier_badge = service
+                .active_route_info(Some(AiTaskTier::CodeReview))
+                .await
+                .expect("downloaded local model badge");
+            assert_eq!(tier_badge.provider_type, AiProviderType::LocalInference);
+            assert!(tier_badge.is_local);
+            assert_eq!(tier_badge.model, "Test Model");
+
+            // Auto-fallback (active_provider = None) with a cloud provider also configured
+            // must still report LocalInference (is_local: true) without loading the GGUF model.
+            service.config.active_provider = None;
+            set_key(&mut service, AiProviderType::Anthropic, "test-key");
+            let auto_badge = service
+                .active_route_info(None)
+                .await
+                .expect("auto local model badge");
+            assert_eq!(auto_badge.provider_type, AiProviderType::LocalInference);
+            assert!(auto_badge.is_local);
+            assert_eq!(auto_badge.model, "Test Model");
+
             assert_eq!(
                 service.get_local_model_status().await,
                 providers::LocalModelStatus::Unloaded

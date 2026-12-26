@@ -727,6 +727,128 @@ describe('gn-settings-dialog AI error reset', () => {
         (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
           prevForRefresh;
       }
+
+      // handleLoadModel invalidates an in-flight loadLocalAiData snapshot so 'loading' is preserved
+      const prevForLoad = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+        .__TAURI_INTERNALS__.invoke;
+      let resolveSlowLocal!: (v: unknown) => void;
+      let resolveLoadModel!: (v: unknown) => void;
+      let slowCapsOnce = true;
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string, args?: unknown) => {
+          if (command === 'get_system_capabilities' && slowCapsOnce) {
+            slowCapsOnce = false;
+            return new Promise((resolve) => {
+              resolveSlowLocal = resolve;
+            });
+          }
+          if (command === 'get_model_status') return 'unloaded';
+          if (command === 'load_model') {
+            return new Promise((resolve) => {
+              resolveLoadModel = resolve;
+            });
+          }
+          return prevForLoad(command, args);
+        };
+      try {
+        const pendingLocalRefresh = internal.loadLocalAiData();
+        await waitUntil(() => Boolean(resolveSlowLocal));
+        const loadPromise = (el as unknown as { handleLoadModel: (id: string) => Promise<void> }).handleLoadModel('m1');
+        expect(internal.localModelStatus).to.equal('loading');
+
+        resolveSlowLocal({ totalRamBytes: 16e9, availableRamBytes: 8e9, hasGpu: false, gpuName: null });
+        await pendingLocalRefresh;
+        // Stale snapshot must NOT overwrite 'loading'
+        expect(internal.localModelStatus).to.equal('loading');
+
+        resolveLoadModel(null);
+        await loadPromise;
+      } finally {
+        (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+          prevForLoad;
+      }
+
+      // Background lazy-load polling starts when active & status === 'loading' with loadingModelId === null,
+      // stays armed while still 'loading', and stops & refreshes once status leaves 'loading'
+      const pollInternal = el as unknown as {
+        active: boolean;
+        localModelStatus: string;
+        loadingModelId: string | null;
+        localLoadingPollTimer: ReturnType<typeof setInterval> | null;
+        pollLocalModelLoadingStatus: () => Promise<void>;
+        syncLocalLoadingPoll: () => void;
+      };
+      const prevForPoll = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+        .__TAURI_INTERNALS__.invoke;
+      let polledStatus: string | Error = 'loading';
+      const origSetInterval = globalThis.setInterval;
+      const origClearInterval = globalThis.clearInterval;
+      let intervalCb: () => void = () => {};
+      (globalThis as unknown as { setInterval: typeof setInterval }).setInterval = ((fn: () => void) => {
+        intervalCb = fn;
+        return 123 as unknown as ReturnType<typeof setInterval>;
+      }) as typeof setInterval;
+      (globalThis as unknown as { clearInterval: typeof clearInterval }).clearInterval = (() => {
+        intervalCb = () => {};
+      }) as typeof clearInterval;
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string, args?: unknown) => {
+          if (command === 'get_model_status') {
+            if (polledStatus instanceof Error) throw polledStatus;
+            return polledStatus;
+          }
+          return prevForPoll(command, args);
+        };
+      try {
+        pollInternal.active = true;
+        pollInternal.loadingModelId = null;
+        pollInternal.localModelStatus = 'loading';
+        await el.updateComplete;
+        expect(pollInternal.localLoadingPollTimer).to.not.equal(null);
+
+        // Re-running syncLocalLoadingPoll while already armed is a no-op
+        const firstTimer = pollInternal.localLoadingPollTimer;
+        pollInternal.syncLocalLoadingPoll();
+        expect(pollInternal.localLoadingPollTimer).to.equal(firstTimer);
+
+        // Failed status probe leaves timer running
+        polledStatus = new Error('transient');
+        await pollInternal.pollLocalModelLoadingStatus();
+        expect(pollInternal.localLoadingPollTimer).to.equal(firstTimer);
+
+        // Still loading keeps timer running (also invoke scheduled interval callback)
+        polledStatus = 'loading';
+        intervalCb();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(pollInternal.localLoadingPollTimer).to.equal(firstTimer);
+
+        // Transitioning to 'ready' stops the timer and refreshes local AI state
+        polledStatus = 'ready';
+        await pollInternal.pollLocalModelLoadingStatus();
+        expect(pollInternal.localLoadingPollTimer).to.equal(null);
+        expect(pollInternal.localModelStatus).to.equal('ready');
+      } finally {
+        (globalThis as unknown as { setInterval: typeof setInterval }).setInterval = origSetInterval;
+        (globalThis as unknown as { clearInterval: typeof clearInterval }).clearInterval = origClearInterval;
+        (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+          prevForPoll;
+      }
+
+      // Escape inside Settings search input is ignored when an overlay is open
+      const { pushOverlay, removeOverlay } = await import('../../../utils/overlay-stack.ts');
+      const searchInput = el.shadowRoot!.querySelector<HTMLInputElement>('#settings-search-input')!;
+      let closeCount = 0;
+      el.addEventListener('close', () => {
+        closeCount++;
+      });
+      const overlayOwner = {};
+      pushOverlay(overlayOwner);
+      try {
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        expect(closeCount).to.equal(0);
+      } finally {
+        removeOverlay(overlayOwner);
+      }
     } finally {
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
     }

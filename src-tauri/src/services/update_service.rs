@@ -745,6 +745,10 @@ mod tests {
             !start_body.contains("check_and_install_update"),
             "periodic checks must never auto-install or restart the app unattended"
         );
+        assert!(
+            !start_body.contains("install_update("),
+            "periodic checks must never invoke install_update unattended"
+        );
 
         let scheduled_body = source
             .split_once("async fn check_for_update_scheduled")
@@ -760,6 +764,10 @@ mod tests {
         assert!(
             !scheduled_body.contains("check_and_install_update"),
             "scheduled checks must never delegate to check_and_install_update"
+        );
+        assert!(
+            !scheduled_body.contains("install_update("),
+            "scheduled checks must never delegate to install_update"
         );
         assert!(
             !scheduled_body.contains("download_and_install"),

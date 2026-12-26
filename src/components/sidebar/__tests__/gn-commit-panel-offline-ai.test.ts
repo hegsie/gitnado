@@ -178,7 +178,7 @@ describe('gn-commit-panel offline mode AI', () => {
         const tier = (args as { tier?: string } | undefined)?.tier;
         return tier === 'code_review';
       }
-      if (command === 'ai_unavailable_reason') return 'fast_text unavailable';
+      if (command === 'ai_unavailable_reason') return null;
       return prevMock(command, args);
     };
 
@@ -204,5 +204,89 @@ describe('gn-commit-panel offline mode AI', () => {
     };
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('.split-result')).to.not.equal(null);
+
+    // Concurrent checkAiAvailability calls: older slower probe must not clobber newer result
+    const staleResolvers: Array<(v: unknown) => void> = [];
+    let stalePhase = true;
+    let resolveStaleReason!: (v: unknown) => void;
+    let delayReasonOnce = false;
+    mockInvoke = async (command: string, args?: unknown) => {
+      if (command === 'is_ai_available') {
+        if (stalePhase) {
+          return new Promise((resolve) => {
+            staleResolvers.push(resolve);
+          });
+        }
+        return true;
+      }
+      if (command === 'ai_unavailable_reason' && delayReasonOnce) {
+        delayReasonOnce = false;
+        return new Promise((resolve) => {
+          resolveStaleReason = resolve;
+        });
+      }
+      return prevMock(command, args);
+    };
+    const oldCheck = (el as any).checkAiAvailability();
+    stalePhase = false;
+    const newCheck = (el as any).checkAiAvailability();
+    await newCheck;
+    expect((el as any).aiAvailable).to.equal(true);
+    expect((el as any).codeReviewAiAvailable).to.equal(true);
+    while (staleResolvers.length > 0) staleResolvers.shift()!(false);
+    await oldCheck;
+    expect((el as any).aiAvailable).to.equal(true);
+    expect((el as any).codeReviewAiAvailable).to.equal(true);
+
+    // Also guard stale unavailable-reason probe when a newer check starts while reason is in flight
+    delayReasonOnce = true;
+    let fastResult = false;
+    mockInvoke = async (command: string, args?: unknown) => {
+      if (command === 'is_ai_available') return fastResult;
+      if (command === 'ai_unavailable_reason' && delayReasonOnce) {
+        delayReasonOnce = false;
+        return new Promise((resolve) => {
+          resolveStaleReason = resolve;
+        });
+      }
+      return prevMock(command, args);
+    };
+    const staleReasonCheck = (el as any).checkAiAvailability();
+    await new Promise((r) => setTimeout(r, 0));
+    fastResult = true;
+    await (el as any).checkAiAvailability();
+    resolveStaleReason({ reason: 'stale reason', providerName: null });
+    await staleReasonCheck;
+    expect((el as any).aiUnavailableReason).to.equal('');
+
+    // Startup polling keeps running when fast_text is ready but code_review is not yet ready,
+    // and stops once both tiers become available
+    const origSetTimeout = globalThis.setTimeout;
+    const scheduled: Array<() => void> = [];
+    (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((fn: () => void) => {
+      scheduled.push(fn);
+      return scheduled.length as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout;
+    try {
+      let codeReviewReady = false;
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'is_ai_available') {
+          const tier = (args as { tier?: string } | undefined)?.tier;
+          return tier === 'code_review' ? codeReviewReady : true;
+        }
+        return prevMock(command, args);
+      };
+      (el as any).startAiAvailabilityPolling();
+      expect(scheduled.length).to.equal(1);
+      await scheduled.shift()!();
+      // Still polling because code_review is false
+      expect(scheduled.length).to.equal(1);
+      codeReviewReady = true;
+      await scheduled.shift()!();
+      // Stopped polling once both fast_text and code_review are true
+      expect(scheduled.length).to.equal(0);
+    } finally {
+      (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = origSetTimeout;
+    }
   });
 });

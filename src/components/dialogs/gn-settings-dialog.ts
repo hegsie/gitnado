@@ -33,6 +33,7 @@ import '../mcp/gn-mcp-external-servers.ts';
 import './gn-ai-routing-ledger.ts';
 import type { GnAiRoutingLedger } from './gn-ai-routing-ledger.ts';
 import * as gitService from '../../services/git.service.ts';
+import { isOverlayOpen } from '../../utils/overlay-stack.ts';
 import type { MergeToolInfo, AvailableDiffTool } from '../../services/git.service.ts';
 import { avatarBlockedExplanation, GRAVATAR_HOST } from '../../utils/avatar-policy.ts';
 import { showToast } from '../../services/notification.service.ts';
@@ -684,6 +685,7 @@ export class GnSettingsDialog extends LitElement {
    * re-request while an earlier request is still in flight. */
   private aiProvidersLoadToken = 0;
   private providerSelectionEpoch = 0;
+  private localLoadingPollTimer: ReturnType<typeof setInterval> | null = null;
   private localAiLoadToken = 0;
   private providerTestTokens: Partial<Record<AiProviderType, number>> = {};
   @state() private savingProvider = false;
@@ -740,6 +742,7 @@ export class GnSettingsDialog extends LitElement {
     this.downloadProgressUnlisten = null;
     this.downloadCompleteUnlisten = null;
     this.downloadErrorUnlisten = null;
+    this.stopLocalLoadingPoll();
   }
 
   protected updated(changedProperties: PropertyValues): void {
@@ -761,13 +764,14 @@ export class GnSettingsDialog extends LitElement {
     this.syncSelectValue('#ai-provider-select', this.activeProvider ?? '');
     this.syncSelectValue('#ai-model-select', activeProviderInfo?.selectedModel ?? '');
     this.applySearchFilter();
-    if (changedProperties.has('active') && this.active) {
+    if (changedProperties.get('active') === false && this.active) {
       void this.loadLocalAiData();
       void this.loadAiProviders();
       void this.shadowRoot
         ?.querySelector<GnAiRoutingLedger>('gn-ai-routing-ledger')
         ?.refreshAll();
     }
+    this.syncLocalLoadingPoll();
   }
 
   public focusSearch(): void {
@@ -798,7 +802,7 @@ export class GnSettingsDialog extends LitElement {
   }
 
   private handleSearchKeydown(e: KeyboardEvent): void {
-    if (e.isComposing || e.key !== 'Escape') return;
+    if (e.isComposing || e.key !== 'Escape' || isOverlayOpen()) return;
     e.stopPropagation();
     if (this.searchQuery) {
       this.searchQuery = '';
@@ -1861,8 +1865,41 @@ export class GnSettingsDialog extends LitElement {
     }
   }
 
+  private stopLocalLoadingPoll(): void {
+    if (this.localLoadingPollTimer !== null) {
+      clearInterval(this.localLoadingPollTimer);
+      this.localLoadingPollTimer = null;
+    }
+  }
+
+  private syncLocalLoadingPoll(): void {
+    const shouldPoll =
+      this.isConnected &&
+      this.active &&
+      this.localModelStatus === 'loading' &&
+      this.loadingModelId === null;
+    if (!shouldPoll) {
+      this.stopLocalLoadingPoll();
+      return;
+    }
+    if (this.localLoadingPollTimer !== null) return;
+    this.localLoadingPollTimer = setInterval(() => {
+      void this.pollLocalModelLoadingStatus();
+    }, 1000);
+  }
+
+  private async pollLocalModelLoadingStatus(): Promise<void> {
+    const statusResult = await localAiService.getModelStatus();
+    if (!this.isConnected || !statusResult.success) return;
+    if (statusResult.data !== 'loading') {
+      this.stopLocalLoadingPoll();
+      await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
+    }
+  }
+
   private async handleLoadModel(modelId: string): Promise<void> {
     this.localAiError = null;
+    this.localAiLoadToken++;
     this.localModelStatus = 'loading';
     this.loadingModelId = modelId;
     const result = await localAiService.loadModel(modelId);
@@ -3082,12 +3119,12 @@ export class GnSettingsDialog extends LitElement {
                         <span class="status-indicator">${msg('Downloaded')}</span>
                         <button
                           @click=${() => this.handleLoadModel(model.id)}
-                          ?disabled=${this.localModelStatus === 'loading'}
+                          ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId !== null}
                         >${msg('Load')}</button>
                       `}
                       <button
                         class="danger"
-                        ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId === model.id}
+                        ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId !== null}
                         @click=${() => this.handleDeleteModel(model.id)}
                       >${msg('Delete')}</button>
                     ` : downloading ? html`
@@ -3139,12 +3176,12 @@ export class GnSettingsDialog extends LitElement {
                       <span class="status-indicator">${msg('Downloaded')}</span>
                       <button
                         @click=${() => this.handleLoadModel(model.id)}
-                        ?disabled=${this.localModelStatus === 'loading'}
+                        ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId !== null}
                       >${msg('Load')}</button>
                     `}
                     <button
                       class="danger"
-                      ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId === model.id}
+                      ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId !== null}
                       @click=${() => this.handleDeleteModel(model.id)}
                     >${msg('Delete')}</button>
                   </div>

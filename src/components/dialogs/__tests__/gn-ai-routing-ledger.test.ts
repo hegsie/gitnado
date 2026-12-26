@@ -119,7 +119,8 @@ describe('gn-ai-routing-ledger', () => {
 
     const clearBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('#clear-ledger-btn');
     expect(clearBtn).to.exist;
-    await el.handleClearLedger();
+    clearBtn!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     await el.updateComplete;
 
     const clearCall = invokedCommands.find((c) => c.command === 'clear_ai_ledger');
