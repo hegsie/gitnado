@@ -101,6 +101,7 @@ pub struct BitbucketPullRequest {
     pub source_branch: String,
     pub destination_branch: String,
     pub url: String,
+    pub head_sha: Option<String>,
 }
 
 /// Create pull request input
@@ -519,6 +520,13 @@ pub async fn list_bitbucket_pull_requests(
     #[derive(Deserialize)]
     struct ApiBranch {
         branch: ApiBranchName,
+        #[serde(default)]
+        commit: Option<ApiCommit>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommit {
+        hash: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -553,6 +561,7 @@ pub async fn list_bitbucket_pull_requests(
             source_branch: pr.source.branch.name,
             destination_branch: pr.destination.branch.name,
             url: pr.links.html.href,
+            head_sha: pr.source.commit.and_then(|c| c.hash),
         })
         .collect())
 }
@@ -623,6 +632,13 @@ pub async fn get_bitbucket_pull_request(
     #[derive(Deserialize)]
     struct ApiBranch {
         branch: ApiBranchName,
+        #[serde(default)]
+        commit: Option<ApiCommit>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommit {
+        hash: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -654,6 +670,7 @@ pub async fn get_bitbucket_pull_request(
         source_branch: pr.source.branch.name,
         destination_branch: pr.destination.branch.name,
         url: pr.links.html.href,
+        head_sha: pr.source.commit.and_then(|c| c.hash),
     })
 }
 
@@ -991,6 +1008,13 @@ pub async fn create_bitbucket_pull_request(
     #[derive(Deserialize)]
     struct ApiBranch {
         branch: ApiBranchName,
+        #[serde(default)]
+        commit: Option<ApiCommit>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommit {
+        hash: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -1022,6 +1046,7 @@ pub async fn create_bitbucket_pull_request(
         source_branch: pr.source.branch.name,
         destination_branch: pr.destination.branch.name,
         url: pr.links.html.href,
+        head_sha: pr.source.commit.and_then(|c| c.hash),
     })
 }
 
@@ -2255,6 +2280,7 @@ mod tests {
             source_branch: "feature".to_string(),
             destination_branch: "main".to_string(),
             url: "https://bitbucket.org/workspace/repo/pull-requests/123".to_string(),
+            head_sha: Some("a1b2c3d4e5f6".to_string()),
         };
 
         assert_eq!(pr.id, 123);
@@ -2280,6 +2306,7 @@ mod tests {
             source_branch: "hotfix".to_string(),
             destination_branch: "main".to_string(),
             url: "https://bitbucket.org/workspace/repo/pull-requests/456".to_string(),
+            head_sha: None,
         };
 
         assert!(pr.description.is_none());

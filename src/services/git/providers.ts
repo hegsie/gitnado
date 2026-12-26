@@ -799,6 +799,7 @@ export interface AdoPullRequest {
   isDraft: boolean;
   url: string;
   repositoryId: string;
+  headSha?: string | null;
 }
 
 export interface CreateAdoPullRequestInput {
@@ -1158,6 +1159,7 @@ export interface GitLabMergeRequest {
   draft: boolean;
   webUrl: string;
   mergeStatus: string;
+  headSha?: string | null;
 }
 
 export interface CreateMergeRequestInput {
@@ -1490,6 +1492,7 @@ export interface BitbucketPullRequest {
   sourceBranch: string;
   destinationBranch: string;
   url: string;
+  headSha?: string | null;
 }
 
 export interface CreateBitbucketPullRequestInput {

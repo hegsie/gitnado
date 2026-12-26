@@ -420,6 +420,7 @@ export async function listOpenPullRequests(
           sourceBranch: shortRef(pr.sourceRefName),
           targetBranch: shortRef(pr.targetRefName),
           draft: pr.isDraft,
+          headSha: pr.headSha ?? undefined,
           status: null,
         })),
       };
@@ -463,6 +464,7 @@ export async function listOpenPullRequests(
           sourceBranch: mr.sourceBranch,
           targetBranch: mr.targetBranch,
           draft: mr.draft,
+          headSha: mr.headSha ?? undefined,
           status: mr.mergeStatus === 'cannot_be_merged' ? 'Conflicts' : null,
         })),
       };
@@ -507,6 +509,7 @@ export async function listOpenPullRequests(
           sourceBranch: pr.sourceBranch,
           targetBranch: pr.destinationBranch,
           draft: false,
+          headSha: pr.headSha ?? undefined,
           status: null,
         })),
       };
@@ -573,6 +576,7 @@ export async function listRecentMergedPullRequests(
           sourceBranch: shortRef(pr.sourceRefName),
           targetBranch: shortRef(pr.targetRefName),
           draft: pr.isDraft,
+          headSha: pr.headSha ?? undefined,
           state: 'merged',
           status: null,
         })),
@@ -599,6 +603,7 @@ export async function listRecentMergedPullRequests(
           sourceBranch: mr.sourceBranch,
           targetBranch: mr.targetBranch,
           draft: mr.draft,
+          headSha: mr.headSha ?? undefined,
           state: 'merged',
           status: null,
         })),
@@ -625,6 +630,7 @@ export async function listRecentMergedPullRequests(
           sourceBranch: pr.sourceBranch,
           targetBranch: pr.destinationBranch,
           draft: false,
+          headSha: pr.headSha ?? undefined,
           state: 'merged',
           status: null,
         })),

@@ -1455,6 +1455,7 @@ export class GnGraphCanvas extends LitElement {
       // built, ONNX error) must not read as "no matches" — remember it so the
       // keyword block below still runs.
       let semanticFailed = false;
+      let structuredFilterFailed = false;
       const hasStructuredFilters = Boolean(
         this.searchFilter?.author ||
           this.searchFilter?.filePath ||
@@ -1490,25 +1491,32 @@ export class GnGraphCanvas extends LitElement {
             });
             if (this.loadVersion !== currentVersion) return;
             if (!filterResult.success) {
+              structuredFilterFailed = true;
               log.warn('Commit filter search failed during semantic search:', filterResult.error);
-              this.dispatchEvent(
-                new CustomEvent('graph-notice', {
-                  detail: {
-                    message: `Search failed: ${filterResult.error?.message || 'Unable to filter commits'}`,
-                    type: 'error',
-                  },
-                  bubbles: true,
-                  composed: true,
-                })
-              );
-              return;
+              if (this.searchFailureNotifiedFor !== repoPath) {
+                this.searchFailureNotifiedFor = repoPath;
+                this.dispatchEvent(
+                  new CustomEvent('graph-notice', {
+                    detail: {
+                      message: `Search failed: ${filterResult.error?.message || 'Unable to filter commits'}`,
+                      type: 'error',
+                    },
+                    bubbles: true,
+                    composed: true,
+                  })
+                );
+              }
+            } else {
+              this.searchFailureNotifiedFor = null;
+              allowedOids = new Set((filterResult.data ?? []).map((c) => c.oid));
             }
-            allowedOids = new Set((filterResult.data ?? []).map((c) => c.oid));
           }
 
-          for (const result of semanticResults) {
-            if (!allowedOids || allowedOids.has(result.oid)) {
-              this.matchedCommitOids.add(result.oid);
+          if (!structuredFilterFailed) {
+            for (const result of semanticResults) {
+              if (!allowedOids || allowedOids.has(result.oid)) {
+                this.matchedCommitOids.add(result.oid);
+              }
             }
           }
           // Semantic search works again — re-arm the unavailable notice
@@ -1538,6 +1546,7 @@ export class GnGraphCanvas extends LitElement {
       }
       if (
         hasSearch &&
+        !structuredFilterFailed &&
         this.matchedCommitOids.size === 0 &&
         (this.searchFilter?.searchMode !== 'semantic' ||
           semanticFailed ||
@@ -2044,9 +2053,29 @@ export class GnGraphCanvas extends LitElement {
         pr: GraphPullRequest,
         allowBranchFallback: boolean,
       ) => {
-        if (headSha && graphCommitOids.has(headSha)) {
-          attachToCommit(headSha, pr);
-          return;
+        if (headSha) {
+          if (graphCommitOids.has(headSha)) {
+            attachToCommit(headSha, pr);
+            return;
+          }
+          // Providers like Bitbucket return 12-char abbreviated commit hashes;
+          // resolve unambiguously against loaded graph commits when >= 7 chars.
+          if (headSha.length >= 7 && headSha.length < 40) {
+            let prefixMatch: string | null = null;
+            for (const oid of graphCommitOids) {
+              if (oid.startsWith(headSha)) {
+                if (prefixMatch !== null) {
+                  prefixMatch = null;
+                  break;
+                }
+                prefixMatch = oid;
+              }
+            }
+            if (prefixMatch) {
+              attachToCommit(prefixMatch, pr);
+              return;
+            }
+          }
         }
         // Historical merged PRs must not fall back to mutable branch tips
         // (reused branches like develop/main would badge unrelated newer commits).

@@ -1733,6 +1733,106 @@ describe('gn-graph-canvas', () => {
       expect(prs[commit2.oid]).to.not.be.undefined;
       expect(prs[commit2.oid][0].number).to.equal(88);
     });
+
+    it('matches merged non-GitHub PRs by full or abbreviated headSha without branch fallback', async () => {
+      mockInvoke = async (command: string, args?: unknown) => {
+        const argMap = args as Record<string, unknown> | undefined;
+        switch (command) {
+          case 'get_commit_history':
+            return defaultCommits;
+          case 'get_refs_by_commit':
+            return defaultRefs;
+          case 'detect_github_repo':
+            return null;
+          case 'detect_ado_repo':
+            return { organization: 'sefe', project: 'proj', repository: 'repo', remoteName: 'origin' };
+          case 'get_keyring_token':
+            return 'ado-token';
+          case 'list_ado_pull_requests':
+            if (argMap?.status === 'completed') {
+              return [
+                {
+                  pullRequestId: 91,
+                  title: 'Merged with 12-char hash',
+                  sourceRefName: 'refs/heads/main',
+                  targetRefName: 'refs/heads/main',
+                  isDraft: false,
+                  url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/91',
+                  createdBy: { displayName: 'Dev' },
+                  headSha: commit1.oid.slice(0, 12),
+                },
+                {
+                  pullRequestId: 92,
+                  title: 'Merged without hash',
+                  sourceRefName: 'refs/heads/main',
+                  targetRefName: 'refs/heads/main',
+                  isDraft: false,
+                  url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/92',
+                  createdBy: { displayName: 'Dev' },
+                  headSha: null,
+                },
+              ];
+            }
+            return [];
+          default:
+            return null;
+        }
+      };
+
+      const el = await fixture<GnGraphCanvas>(
+        html`<gn-graph-canvas .repositoryPath=${'/test/ado-merged-repo'}></gn-graph-canvas>`,
+      );
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 200));
+
+      const prs = (el as unknown as {
+        pullRequestsByCommit: Record<string, Array<{ number: number; state: string }>>;
+      }).pullRequestsByCommit;
+      // PR #91 matched commit1 via abbreviated 12-char headSha
+      expect(prs[commit1.oid]).to.have.length(1);
+      expect(prs[commit1.oid][0].number).to.equal(91);
+      expect(prs[commit1.oid][0].state).to.equal('merged');
+      // PR #92 had no headSha and must NOT fall back to mutable 'main' branch (commit3)
+      expect(prs[commit3.oid]).to.be.undefined;
+    });
+
+    it('still renders commits when structured filter search fails during semantic search', async () => {
+      const notices: Array<{ message: string; type: string }> = [];
+      mockInvoke = async (command: string) => {
+        switch (command) {
+          case 'get_commit_history':
+            return defaultCommits;
+          case 'get_refs_by_commit':
+            return defaultRefs;
+          case 'semantic_search_commits':
+            return [{ oid: commit2.oid, score: 0.9 }];
+          case 'search_commits':
+            throw new Error('invalid pathspec');
+          default:
+            return null;
+        }
+      };
+
+      const el = await fixture<GnGraphCanvas>(
+        html`<gn-graph-canvas
+          .repositoryPath=${'/test/semantic-filter-fail'}
+          .searchFilter=${{ query: 'auth', filePath: '[bad', searchMode: 'semantic' }}
+        ></gn-graph-canvas>`,
+      );
+      el.addEventListener('graph-notice', (e) => {
+        notices.push((e as CustomEvent<{ message: string; type: string }>).detail);
+      });
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 200));
+
+      const internals = el as unknown as {
+        commits: Array<{ oid: string }>;
+        matchedCommitOids: Set<string>;
+      };
+      // Commits must still be populated rather than aborting loadCommits() early
+      expect(internals.commits).to.have.length(3);
+      expect(internals.matchedCommitOids.size).to.equal(0);
+    });
   });
 
   describe('minimap', () => {

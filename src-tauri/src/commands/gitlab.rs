@@ -141,6 +141,7 @@ pub struct GitLabMergeRequest {
     pub draft: bool,
     pub web_url: String,
     pub merge_status: String,
+    pub head_sha: Option<String>,
 }
 
 /// Create merge request input
@@ -481,6 +482,8 @@ pub async fn list_gitlab_merge_requests(
         draft: bool,
         web_url: String,
         merge_status: String,
+        #[serde(default)]
+        sha: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -516,6 +519,7 @@ pub async fn list_gitlab_merge_requests(
             draft: mr.draft,
             web_url: mr.web_url,
             merge_status: mr.merge_status,
+            head_sha: mr.sha,
         })
         .collect())
 }
@@ -560,6 +564,8 @@ pub async fn get_gitlab_merge_request(
         draft: bool,
         web_url: String,
         merge_status: String,
+        #[serde(default)]
+        sha: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -593,6 +599,7 @@ pub async fn get_gitlab_merge_request(
         draft: mr.draft,
         web_url: mr.web_url,
         merge_status: mr.merge_status,
+        head_sha: mr.sha,
     })
 }
 
@@ -657,6 +664,8 @@ pub async fn create_gitlab_merge_request(
         draft: bool,
         web_url: String,
         merge_status: String,
+        #[serde(default)]
+        sha: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -690,6 +699,7 @@ pub async fn create_gitlab_merge_request(
         draft: mr.draft,
         web_url: mr.web_url,
         merge_status: mr.merge_status,
+        head_sha: mr.sha,
     })
 }
 
@@ -1964,6 +1974,7 @@ mod tests {
             draft: false,
             web_url: "https://gitlab.com/user/repo/-/merge_requests/42".to_string(),
             merge_status: "can_be_merged".to_string(),
+            head_sha: Some("deadbeef".to_string()),
         };
 
         assert_eq!(mr.iid, 42);

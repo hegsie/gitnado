@@ -70,6 +70,7 @@ pub struct AdoPullRequest {
     pub is_draft: bool,
     pub url: String,
     pub repository_id: String,
+    pub head_sha: Option<String>,
 }
 
 /// Create pull request input
@@ -430,6 +431,14 @@ pub async fn get_ado_pull_request(
         #[serde(rename = "isDraft")]
         is_draft: Option<bool>,
         repository: ApiRepository,
+        #[serde(rename = "lastMergeSourceCommit", default)]
+        last_merge_source_commit: Option<ApiCommitRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommitRef {
+        #[serde(rename = "commitId")]
+        commit_id: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -472,6 +481,7 @@ pub async fn get_ado_pull_request(
             organization, project, repository, pr.pull_request_id
         ),
         repository_id: pr.repository.id,
+        head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
     })
 }
 
@@ -594,6 +604,14 @@ pub async fn list_ado_pull_requests(
         #[serde(rename = "isDraft")]
         is_draft: Option<bool>,
         repository: ApiRepository,
+        #[serde(rename = "lastMergeSourceCommit", default)]
+        last_merge_source_commit: Option<ApiCommitRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommitRef {
+        #[serde(rename = "commitId")]
+        commit_id: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -639,6 +657,7 @@ pub async fn list_ado_pull_requests(
                 organization, project, repository, pr.pull_request_id
             ),
             repository_id: pr.repository.id,
+            head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
         })
         .collect())
 }
@@ -712,6 +731,14 @@ pub async fn create_ado_pull_request(
         #[serde(rename = "isDraft")]
         is_draft: Option<bool>,
         repository: ApiRepository,
+        #[serde(rename = "lastMergeSourceCommit", default)]
+        last_merge_source_commit: Option<ApiCommitRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiCommitRef {
+        #[serde(rename = "commitId")]
+        commit_id: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -754,6 +781,7 @@ pub async fn create_ado_pull_request(
             organization, project, repository, pr.pull_request_id
         ),
         repository_id: pr.repository.id,
+        head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
     })
 }
 
@@ -2581,6 +2609,7 @@ mod tests {
             is_draft: false,
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/123".to_string(),
             repository_id: "repo-id".to_string(),
+            head_sha: Some("deadbeef".to_string()),
         };
 
         let json = serde_json::to_string(&pr).unwrap();
