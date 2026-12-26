@@ -47,19 +47,29 @@ export function parseStructuredSearchQuery(rawQuery: string): ParsedSearchQuery 
 
   const remaining = rawQuery.replace(
     STRUCTURED_OPERATOR_REGEX,
-    (_full, rawKey: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
-      matchedAny = true;
+    (full, rawKey: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
       const key = rawKey.toLowerCase();
       const val = (doubleQuoted ?? singleQuoted ?? unquoted) as string;
       if (key === 'author') {
+        matchedAny = true;
         author = val;
       } else if (key === 'path' || key === 'file') {
+        matchedAny = true;
         filePath = val;
       } else if (key === 'branch' || key === 'ref') {
+        matchedAny = true;
         branch = val;
       } else if (key === 'after' || key === 'from' || key === 'since') {
+        if (!Number.isFinite(Date.parse(val))) {
+          return full;
+        }
+        matchedAny = true;
         dateFrom = val;
       } else {
+        if (!Number.isFinite(Date.parse(val))) {
+          return full;
+        }
+        matchedAny = true;
         dateTo = val;
       }
       return ' ';

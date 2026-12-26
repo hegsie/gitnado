@@ -3308,14 +3308,8 @@ describe('gn-graph-canvas SVG export node sizing', () => {
             url: 'https://gitlab.com/group/proj/-/merge_requests/101',
           },
         ]);
-        expect(prsByCommit[commit2.oid]).to.deep.equal([
-          {
-            number: 102,
-            state: 'merged',
-            draft: false,
-            url: 'https://gitlab.com/group/proj/-/merge_requests/102',
-          },
-        ]);
+        // Merged PRs without headSha must not badge mutable branch tips
+        expect(prsByCommit[commit2.oid]).to.be.undefined;
       } finally {
         invalidateProviderDetection(REPO_PATH);
       }

@@ -404,6 +404,34 @@ describe('stack pull requests', () => {
         ado: { organization: 'ORG-A', project: 'proj', repository: 'repo' } as PullRequestProviderTarget['ado'],
       };
       expect(await getProviderToken(matchingAdo)).to.equal('ado-org-a-token');
+
+      // Exact org match must beat a preferred blank-org account
+      unifiedProfileStore.setState({
+        accounts: [
+          {
+            id: 'ado-unscoped',
+            name: 'ADO Unscoped',
+            integrationType: 'azure-devops',
+            isDefault: true,
+            cachedUser: null,
+            color: null,
+            urlPatterns: [],
+            config: { type: 'azure-devops', organization: '' },
+          },
+          {
+            id: 'ado-org-a',
+            name: 'ADO Org A',
+            integrationType: 'azure-devops',
+            isDefault: false,
+            cachedUser: null,
+            color: null,
+            urlPatterns: [],
+            config: { type: 'azure-devops', organization: 'org-a' },
+          },
+        ],
+        profiles: [],
+      });
+      expect(await getProviderToken(matchingAdo)).to.equal('ado-org-a-token');
     } finally {
       unifiedProfileStore.setState(prevState);
     }

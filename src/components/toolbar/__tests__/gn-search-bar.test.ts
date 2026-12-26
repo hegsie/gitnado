@@ -171,4 +171,16 @@ describe('gn-search-bar inline structured operators', () => {
       searchMode: 'keyword',
     });
   });
+
+  it('leaves unparseable after/before/since/until tokens as literal query text', () => {
+    const parsed = parseStructuredSearchQuery('since:yesterday until:2w author:bob');
+    expect(parsed).to.deep.equal({
+      query: 'since:yesterday until:2w',
+      author: 'bob',
+      filePath: '',
+      branch: '',
+      dateFrom: '',
+      dateTo: '',
+    });
+  });
 });

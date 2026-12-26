@@ -110,7 +110,9 @@ describe('gn-change-feed-dialog', () => {
     calls.length = 0;
     hunkButton(el, 'src/app.ts', '0', 'accept').click();
     await waitUntil(() => q(el, '.notice'), 'notice');
-    expect(calls.find((c) => c.command === 'stage_hunk_by_index')!.args).to.deep.equal({ path: WT, filePath: 'src/app.ts', hunkIndex: 0 });
+    const stageCall = calls.find((c) => c.command === 'stage_hunk')!;
+    expect(stageCall.args.repoPath).to.equal(WT);
+    expect(String(stageCall.args.patch)).to.include('--- a/src/app.ts\n+++ b/src/app.ts\n@@ -3,1 +3,1 @@');
     expect(q(el, '.notice').textContent).to.equal('Accepted src/app.ts (line 3)');
     expect(applied).to.deep.equal({ repositoryPath: REPO, worktreePath: WT });
     await waitUntil(() => calls.some((c) => c.command === 'get_status'), 'reloaded');
@@ -122,12 +124,14 @@ describe('gn-change-feed-dialog', () => {
     hunkButton(el, 'src/app.ts', '0', 'revert').click();
     await waitUntil(() => calls.some((c) => c.command === 'plugin:dialog|message'), 'asked');
     await new Promise((r) => setTimeout(r, 20));
-    expect(calls.some((c) => c.command === 'discard_hunk_by_index')).to.be.false;
+    expect(calls.some((c) => c.command === 'discard_hunk')).to.be.false;
 
     responses['plugin:dialog|message'] = 'Ok';
     hunkButton(el, 'src/app.ts', '0', 'revert').click();
-    await waitUntil(() => calls.some((c) => c.command === 'discard_hunk_by_index'), 'reverted');
-    expect(calls.find((c) => c.command === 'discard_hunk_by_index')!.args).to.deep.equal({ path: WT, filePath: 'src/app.ts', hunkIndex: 0 });
+    await waitUntil(() => calls.some((c) => c.command === 'discard_hunk'), 'reverted');
+    const discardCall = calls.find((c) => c.command === 'discard_hunk')!;
+    expect(discardCall.args.repoPath).to.equal(WT);
+    expect(String(discardCall.args.patch)).to.include('--- a/src/app.ts\n+++ b/src/app.ts\n@@ -3,1 +3,1 @@');
   });
 
   it('a new file is accepted and reverted as a whole', async () => {
@@ -143,7 +147,7 @@ describe('gn-change-feed-dialog', () => {
   });
 
   it('a failed accept is shown inline and as a toast', async () => {
-    responses.stage_hunk_by_index = new Error('patch does not apply');
+    responses.stage_hunk = new Error('patch does not apply');
     const el = await openFeed();
     hunkButton(el, 'src/app.ts', '0', 'accept').click();
     await waitUntil(() => q(el, '.error'), 'error');

@@ -322,11 +322,24 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
     await this.poll(true);
   }
 
+  private buildIndexedHunkPatch(filePath: string, hunk: IndexedDiffHunk): string {
+    let patch = `--- a/${filePath}\n+++ b/${filePath}\n@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@\n`;
+    for (const line of hunk.lines) {
+      const prefix =
+        line.lineType === 'addition' ? '+' : line.lineType === 'deletion' ? '-' : ' ';
+      patch += `${prefix}${line.content}`;
+      if (!line.content.endsWith('\n')) {
+        patch += '\n\\ No newline at end of file\n';
+      }
+    }
+    return patch;
+  }
+
   private async verifyAndApplyHunk(
     path: string,
     filePath: string,
     hunk: IndexedDiffHunk,
-    apply: (hunkIndex: number) => Promise<{ success: boolean; error?: { message?: string } }>,
+    apply: (patch: string) => Promise<{ success: boolean; error?: { message?: string } }>,
   ): Promise<{ success: boolean; error?: { message?: string } }> {
     const current = await gitService.getFileHunks(path, filePath, false);
     const liveHunks: IndexedDiffHunk[] | undefined = Array.isArray(current.data)
@@ -355,7 +368,7 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
           l.lineType === hunk.lines[idx].lineType &&
           l.content === hunk.lines[idx].content,
       );
-    if (!sameLines) {
+    if (!sameLines || !candidate) {
       return {
         success: false,
         error: {
@@ -363,7 +376,7 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
         },
       };
     }
-    return apply(hunk.index);
+    return apply(this.buildIndexedHunkPatch(filePath, candidate));
   }
 
   private accept(file: FeedFile, hunk: IndexedDiffHunk | null): Promise<void> {
@@ -372,8 +385,8 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
       this.key(file, hunk),
       () =>
         hunk
-          ? this.verifyAndApplyHunk(path, file.path, hunk, (idx) =>
-              gitService.stageHunkByIndex(path, file.path, idx),
+          ? this.verifyAndApplyHunk(path, file.path, hunk, (patch) =>
+              gitService.stageHunk(path, patch),
             )
           : gitService.stageFiles(path, { paths: [file.path] }),
       hunk ? `Accepted ${file.path} (${hunkRange(hunk)})` : `Accepted ${file.path}`,
@@ -400,8 +413,8 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
       key,
       () =>
         hunk
-          ? this.verifyAndApplyHunk(path, file.path, hunk, (idx) =>
-              gitService.discardHunkByIndex(path, file.path, idx),
+          ? this.verifyAndApplyHunk(path, file.path, hunk, (patch) =>
+              gitService.discardHunk(path, patch),
             )
           : gitService.discardChanges(path, [file.path]),
       hunk ? `Reverted ${file.path} (${hunkRange(hunk)})` : `Reverted ${file.path}`,

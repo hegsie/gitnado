@@ -273,15 +273,20 @@ export async function getProviderToken(
       const candidates = preferred
         ? [preferred, ...allAdo.filter((a) => a.id !== preferred.id)]
         : allAdo;
-      const matching = candidates.find((candidate) => {
+      const getOrg = (candidate: (typeof candidates)[number]): string => {
         const stored = getAccountById(candidate.id) ?? candidate;
-        const accountOrg =
-          stored.config.type === 'azure-devops'
-            ? normalizeProviderOrg(stored.config.organization)
-            : '';
-        if (!targetOrg || !accountOrg) return true;
-        return accountOrg === targetOrg;
-      });
+        return stored.config.type === 'azure-devops'
+          ? normalizeProviderOrg(stored.config.organization)
+          : '';
+      };
+      // Match the dialog's exact priority order:
+      // 1. exact organization match (preferred first, then others)
+      // 2. unscoped/blank organization account (preferred first, then others)
+      const exactMatch = targetOrg
+        ? candidates.find((c) => getOrg(c) === targetOrg)
+        : undefined;
+      const unscopedMatch = candidates.find((c) => !getOrg(c));
+      const matching = exactMatch ?? unscopedMatch;
       if (matching) {
         const token = await credentialService.getFreshAccountToken(
           'azure-devops',
@@ -289,9 +294,12 @@ export async function getProviderToken(
           'azure',
         );
         if (token) return token;
+        // Account matched (exact or unscoped) but has no per-account token yet:
+        // fall back to legacy global ADO token just like gn-azure-devops-dialog.
+        return credentialService.AzureDevOpsCredentials.getToken();
       }
-      // Only fall back to legacy global ADO token when no org-scoped accounts
-      // conflicted with the detected organization.
+      // Fall back to legacy global ADO token only when no org-scoped accounts
+      // exist; if every account belongs to a different org, never leak it.
       if (candidates.length === 0) {
         return credentialService.AzureDevOpsCredentials.getToken();
       }

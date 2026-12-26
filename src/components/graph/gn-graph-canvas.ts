@@ -1489,11 +1489,21 @@ export class GnGraphCanvas extends LitElement {
               limit: this.commitCount,
             });
             if (this.loadVersion !== currentVersion) return;
-            allowedOids = new Set(
-              filterResult.success && filterResult.data
-                ? filterResult.data.map((c) => c.oid)
-                : [],
-            );
+            if (!filterResult.success) {
+              log.warn('Commit filter search failed during semantic search:', filterResult.error);
+              this.dispatchEvent(
+                new CustomEvent('graph-notice', {
+                  detail: {
+                    message: `Search failed: ${filterResult.error?.message || 'Unable to filter commits'}`,
+                    type: 'error',
+                  },
+                  bubbles: true,
+                  composed: true,
+                })
+              );
+              return;
+            }
+            allowedOids = new Set((filterResult.data ?? []).map((c) => c.oid));
           }
 
           for (const result of semanticResults) {
@@ -2013,64 +2023,96 @@ export class GnGraphCanvas extends LitElement {
 
       const prsByCommit: Record<string, GraphPullRequest[]> = {};
       const graphCommitOids = new Set(this.commits.map((c) => c.oid));
+      const detectedRemote =
+        target.gitlab?.remoteName ||
+        target.bitbucket?.remoteName ||
+        target.ado?.remoteName ||
+        '';
+
+      const attachToCommit = (oid: string, pr: GraphPullRequest) => {
+        if (!prsByCommit[oid]) {
+          prsByCommit[oid] = [];
+        }
+        if (!prsByCommit[oid].some((p) => p.number === pr.number)) {
+          prsByCommit[oid].push(pr);
+        }
+      };
 
       const addPr = (
         headSha: string | undefined,
         sourceBranch: string,
         pr: GraphPullRequest,
+        allowBranchFallback: boolean,
       ) => {
         if (headSha && graphCommitOids.has(headSha)) {
-          if (!prsByCommit[headSha]) {
-            prsByCommit[headSha] = [];
-          }
-          if (!prsByCommit[headSha].some((p) => p.number === pr.number)) {
-            prsByCommit[headSha].push(pr);
-          }
+          attachToCommit(headSha, pr);
           return;
         }
-        if (!sourceBranch) return;
+        // Historical merged PRs must not fall back to mutable branch tips
+        // (reused branches like develop/main would badge unrelated newer commits).
+        if (!allowBranchFallback || !sourceBranch) return;
+
+        // Deterministic priority: detected remote ref > any remote ref > local branch
+        let preferredRemoteOid: string | null = null;
+        let anyRemoteOid: string | null = null;
+        let localOid: string | null = null;
+
         for (const [oid, refs] of Object.entries(this.refsByCommit)) {
-          const hasMatchingRef = refs.some((ref) => {
-            if (ref.refType === 'localBranch') {
-              return ref.shorthand === sourceBranch;
-            }
+          for (const ref of refs) {
             if (ref.refType === 'remoteBranch') {
               const slashIdx = ref.shorthand.indexOf('/');
-              return slashIdx !== -1 && ref.shorthand.slice(slashIdx + 1) === sourceBranch;
+              if (slashIdx !== -1 && ref.shorthand.slice(slashIdx + 1) === sourceBranch) {
+                const remoteName = ref.shorthand.slice(0, slashIdx);
+                if (detectedRemote && remoteName === detectedRemote) {
+                  preferredRemoteOid = oid;
+                } else if (!anyRemoteOid) {
+                  anyRemoteOid = oid;
+                }
+              }
+            } else if (ref.refType === 'localBranch' && ref.shorthand === sourceBranch) {
+              if (!localOid) {
+                localOid = oid;
+              }
             }
-            return false;
-          });
-          if (hasMatchingRef) {
-            if (!prsByCommit[oid]) {
-              prsByCommit[oid] = [];
-            }
-            if (!prsByCommit[oid].some((p) => p.number === pr.number)) {
-              prsByCommit[oid].push(pr);
-            }
-            break;
           }
+          if (preferredRemoteOid) break;
+        }
+
+        const matchedOid = preferredRemoteOid ?? anyRemoteOid ?? localOid;
+        if (matchedOid) {
+          attachToCommit(matchedOid, pr);
         }
       };
 
       if (openResult.success && openResult.data) {
         for (const pr of openResult.data) {
-          addPr(pr.headSha, pr.sourceBranch, {
-            number: pr.number,
-            state: pr.state ?? 'open',
-            draft: pr.draft,
-            url: pr.url,
-          });
+          addPr(
+            pr.headSha,
+            pr.sourceBranch,
+            {
+              number: pr.number,
+              state: pr.state ?? 'open',
+              draft: pr.draft,
+              url: pr.url,
+            },
+            true,
+          );
         }
       }
 
       if (mergedResult.success && mergedResult.data) {
         for (const pr of mergedResult.data) {
-          addPr(pr.headSha, pr.sourceBranch, {
-            number: pr.number,
-            state: pr.state ?? 'merged',
-            draft: pr.draft,
-            url: pr.url,
-          });
+          addPr(
+            pr.headSha,
+            pr.sourceBranch,
+            {
+              number: pr.number,
+              state: pr.state ?? 'merged',
+              draft: pr.draft,
+              url: pr.url,
+            },
+            false,
+          );
         }
       }
 
