@@ -1405,35 +1405,22 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
 
         // Validate every hunk against BOTH the index (`-old`), the working tree
         // (`+new`), and the live unstaged diff in a single whitespace mode.
-        let run_matches_live_hunk =
-            |(ro, rc, rn, nc): (usize, usize, usize, usize),
-             (lo, lc, ln, lnc): (usize, usize, usize, usize)| {
-                if rc == 0 || nc == 0 {
-                    (ro, rc, rn, nc) == (lo, lc, ln, lnc)
-                } else {
-                    lc > 0
-                        && lnc > 0
-                        && ro >= lo
-                        && ro + rc <= lo + lc
-                        && rn >= ln
-                        && rn + nc <= ln + lnc
-                }
-            };
         for hunk in &fp.hunks {
             if !hunk.change_runs.is_empty()
-                && !live_mode_hunks.iter().any(|mode_hunks| {
-                    hunk.change_runs.iter().all(|&run| {
-                        mode_hunks
-                            .iter()
-                            .any(|&live| run_matches_live_hunk(run, live))
-                    })
-                })
+                && !live_mode_hunks
+                    .iter()
+                    .any(|mode_hunks| hunk.change_runs.iter().all(|run| mode_hunks.contains(run)))
             {
                 return Err(mismatch_err());
             }
 
             if hunk.old_count > 0 {
                 if hunk.old_start == 0 || (hunk.old_start - 1) + hunk.old_count > index_lines.len()
+                {
+                    return Err(mismatch_err());
+                }
+                if (hunk.old_start - 1) + hunk.old_count == index_lines.len()
+                    && hunk.old_no_trailing_newline == blob.content().ends_with(b"\n")
                 {
                     return Err(mismatch_err());
                 }
@@ -1503,6 +1490,11 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 if end_idx > orig_line_count {
                     return Err(mismatch_err());
                 }
+                if end_idx == orig_line_count
+                    && hunk.new_no_trailing_newline == orig_trailing_newline
+                {
+                    return Err(mismatch_err());
+                }
                 for (i, exp) in hunk.expected_new.iter().enumerate() {
                     if !line_matches_expected(&file_lines[start_idx + i], exp) {
                         return Err(mismatch_err());
@@ -1550,36 +1542,34 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 trailing_newline
             };
 
-            // Only skip re-appending `\r` when the hunk is an explicit
-            // LF->CRLF conversion (no preserved context line already ends in
-            // `\r`, and every `-`/`+` pair is identical apart from a trailing
-            // `\r`). Ordinary content edits under `-w`/`-b`/`--ignore-space-at-eol`
-            // on a CRLF worktree with an LF index have CRLF context lines and
-            // changed content, so restored lines must keep CRLF.
+            // Only skip re-appending `\r` when the hunk exact-matched the
+            // default (non-whitespace-ignoring) diff, has no CRLF context
+            // lines, and carries `\r` on `+` lines while `-` lines have none
+            // (i.e. an explicit LF->CRLF conversion, optionally combined with
+            // content edits, with autocrlf off). Ignore-whitespace content
+            // edits and autocrlf diffs keep the worktree's CRLF convention.
+            let matched_default_diff = !hunk.change_runs.is_empty()
+                && hunk
+                    .change_runs
+                    .iter()
+                    .all(|run| live_mode_hunks[0].contains(run));
             let has_crlf_context = hunk
                 .expected_new
                 .iter()
                 .enumerate()
                 .any(|(i, l)| !hunk.new_is_addition[i] && l.ends_with('\r'));
-            let removed_lines: Vec<&str> = hunk
-                .expected_old
-                .iter()
-                .enumerate()
-                .filter_map(|(i, l)| hunk.old_context_new_idx[i].is_none().then_some(*l))
-                .collect();
-            let added_lines: Vec<&str> = hunk
-                .expected_new
-                .iter()
-                .enumerate()
-                .filter_map(|(i, l)| hunk.new_is_addition[i].then_some(*l))
-                .collect();
-            let patch_converts_lf_to_crlf = !has_crlf_context
-                && !removed_lines.is_empty()
-                && removed_lines.len() == added_lines.len()
-                && removed_lines
+            let patch_converts_lf_to_crlf = matched_default_diff
+                && !has_crlf_context
+                && hunk
+                    .expected_new
                     .iter()
-                    .zip(added_lines.iter())
-                    .all(|(o, n)| !o.ends_with('\r') && n.strip_suffix('\r') == Some(*o));
+                    .enumerate()
+                    .any(|(i, l)| hunk.new_is_addition[i] && l.ends_with('\r'))
+                && !hunk
+                    .expected_old
+                    .iter()
+                    .enumerate()
+                    .any(|(i, l)| hunk.old_context_new_idx[i].is_none() && l.ends_with('\r'));
 
             let restored: Vec<Vec<u8>> = if hunk.old_count == 0 {
                 Vec::new()
@@ -3455,20 +3445,20 @@ mod tests {
     #[tokio::test]
     async fn test_discard_hunk_eof_hunk_keeps_newline_when_index_eof_was_deleted_later() {
         let repo = TestRepo::with_initial_commit();
-        // Index ends without trailing newline on line 3 ("c"), while line 2 ("b") had a newline.
+        // Index ends without trailing newline on line 3 ("c").
         repo.create_commit("seed", &[("eof.txt", "a\nb\nc")]);
         // Working tree modified line 2 and deleted line 3, ending with newline after "B".
+        // The live diff is a single hunk `@@ -2,2 +2,1 @@` touching both worktree and index EOF.
         std::fs::write(repo.path.join("eof.txt"), "a\nB\n").unwrap();
 
-        // Zero-context hunk only reverts line 2 ("b" -> "B"), NOT the line-3 deletion.
-        let patch = "--- a/eof.txt\n+++ b/eof.txt\n@@ -2,1 +2,1 @@\n-b\n+B\n";
+        let patch = "--- a/eof.txt\n+++ b/eof.txt\n@@ -2,2 +2,1 @@\n-b\n-c\n\\ No newline at end of file\n+B\n";
         discard_hunk(repo.path_str(), patch.to_string())
             .await
             .unwrap();
         assert_eq!(
-            std::fs::read_to_string(repo.path.join("eof.txt")).unwrap(),
-            "a\nb\n",
-            "must preserve trailing newline because restored line 2 is not index EOF"
+            std::fs::read(repo.path.join("eof.txt")).unwrap(),
+            b"a\nb\nc",
+            "discarding the full EOF hunk must restore exact index content and no-trailing-newline state"
         );
     }
 
@@ -3893,6 +3883,64 @@ mod tests {
             std::fs::read(repo.path.join("edit_crlf.txt")).unwrap(),
             b"a\r\nold\r\nc\r\n",
             "discarding an ordinary content edit under ignore-whitespace must preserve CRLF endings"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_reverts_combined_content_and_lf_to_crlf_conversion() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("mixed_crlf.txt", "a\nold\nc\n")]);
+        std::fs::write(repo.path.join("mixed_crlf.txt"), "a\r\nnew\r\nc\r\n").unwrap();
+
+        let patch = "--- a/mixed_crlf.txt\n+++ b/mixed_crlf.txt\n@@ -1,3 +1,3 @@\n-a\n-old\n-c\n+a\r\n+new\r\n+c\r\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("mixed_crlf.txt")).unwrap(),
+            b"a\nold\nc\n",
+            "discarding a default-diff hunk with both content edit and LF->CRLF conversion must restore LF"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_stale_eof_newline_mismatch() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("eof_stale.txt", "old\n")]);
+        // Worktree no longer has a trailing newline, while the stale patch expects one.
+        std::fs::write(repo.path.join("eof_stale.txt"), "new").unwrap();
+
+        let stale = "--- a/eof_stale.txt\n+++ b/eof_stale.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        assert!(
+            discard_hunk(repo.path_str(), stale.to_string())
+                .await
+                .is_err(),
+            "must reject stale patch whose EOF newline marker disagrees with the current worktree"
+        );
+        assert_eq!(
+            std::fs::read(repo.path.join("eof_stale.txt")).unwrap(),
+            b"new"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_intra_hunk_stale_replacement_pairing() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("intra.txt", "A\nB\nC\nD\n")]);
+        // Default diff is one hunk (2,3,2,3); -w diff is (1,0,2,1) and (3,2,4,1).
+        // Neither mode has (2,1,2,1).
+        std::fs::write(repo.path.join("intra.txt"), "A\nX\nB \nY\n").unwrap();
+
+        let stale = "--- a/intra.txt\n+++ b/intra.txt\n@@ -2 +2 @@\n-B\n+X\n";
+        assert!(
+            discard_hunk(repo.path_str(), stale.to_string())
+                .await
+                .is_err(),
+            "must reject stale intra-hunk replacement pairing not matching any exact live hunk"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("intra.txt")).unwrap(),
+            "A\nX\nB \nY\n"
         );
     }
 }
