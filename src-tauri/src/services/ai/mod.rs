@@ -522,7 +522,7 @@ pub struct AiService {
     /// a legacy plaintext key still on disk is not overwritten and lost. The
     /// parsed non-secret settings remain in `config` for the UI.
     secret_error: Option<String>,
-    providers: HashMap<AiProviderType, Box<dyn AiProvider>>,
+    providers: HashMap<AiProviderType, std::sync::Arc<dyn AiProvider>>,
     /// Shared reference to the local inference provider (for loading models)
     local_provider: LocalInferenceProvider,
     /// Shared local AI state for lazy model loading
@@ -580,7 +580,7 @@ impl AiService {
                 .unwrap_or_else(|| AiProviderType::Ollama.default_endpoint().to_string()),
         );
         self.providers
-            .insert(AiProviderType::Ollama, Box::new(ollama));
+            .insert(AiProviderType::Ollama, std::sync::Arc::new(ollama));
 
         // LM Studio provider (OpenAI compatible)
         let lm_settings = self
@@ -598,7 +598,7 @@ impl AiService {
             None, // No API key for local
         );
         self.providers
-            .insert(AiProviderType::LmStudio, Box::new(lm_studio));
+            .insert(AiProviderType::LmStudio, std::sync::Arc::new(lm_studio));
 
         // OpenAI provider
         let openai_settings = self
@@ -616,7 +616,7 @@ impl AiService {
             openai_settings.api_key,
         );
         self.providers
-            .insert(AiProviderType::OpenAi, Box::new(openai));
+            .insert(AiProviderType::OpenAi, std::sync::Arc::new(openai));
 
         // Anthropic provider
         let anthropic_settings = self
@@ -632,7 +632,7 @@ impl AiService {
             anthropic_settings.api_key,
         );
         self.providers
-            .insert(AiProviderType::Anthropic, Box::new(anthropic));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(anthropic));
 
         // GitHub Copilot provider
         let copilot_settings = self
@@ -648,7 +648,7 @@ impl AiService {
             copilot_settings.api_key,
         );
         self.providers
-            .insert(AiProviderType::GithubCopilot, Box::new(copilot));
+            .insert(AiProviderType::GithubCopilot, std::sync::Arc::new(copilot));
 
         // Google Gemini provider
         let gemini_settings = self
@@ -664,12 +664,12 @@ impl AiService {
             gemini_settings.api_key,
         );
         self.providers
-            .insert(AiProviderType::GoogleGemini, Box::new(gemini));
+            .insert(AiProviderType::GoogleGemini, std::sync::Arc::new(gemini));
 
         // Local inference provider — reuse shared instance to preserve loaded engine
         self.providers.insert(
             AiProviderType::LocalInference,
-            Box::new(self.local_provider.clone()),
+            std::sync::Arc::new(self.local_provider.clone()),
         );
     }
 
@@ -1026,6 +1026,47 @@ impl AiService {
     /// Whether an AI request would succeed right now.
     pub async fn has_available_provider(&self) -> bool {
         self.unavailable_reason().await.is_none()
+    }
+
+    /// Why an AI request for `tier` would fail right now, or `None` if it would succeed.
+    ///
+    /// Respects any explicit `task_routes` override for `tier` without probing or
+    /// loading the unrelated global `active_provider`.
+    pub async fn unavailable_reason_for_tier(&self, tier: AiTaskTier) -> Option<String> {
+        if let Some(route) = self.config.task_routes.get(&tier) {
+            let pt = route.provider;
+            return match self.resolve_provider_for_tier(tier).await {
+                Ok(_) => None,
+                Err(reason) => {
+                    if pt == AiProviderType::LocalInference
+                        && self.provider_network_allowed(pt)
+                        && self.has_loadable_local_model().await
+                    {
+                        None
+                    } else {
+                        Some(reason)
+                    }
+                }
+            };
+        }
+        self.unavailable_reason().await
+    }
+
+    /// Whether an AI request for `tier` would succeed right now.
+    pub async fn has_available_provider_for_tier(&self, tier: AiTaskTier) -> bool {
+        self.unavailable_reason_for_tier(tier).await.is_none()
+    }
+
+    /// Clone a handle to a registered provider so callers can run slow network
+    /// probes (like `verify_connection`) without holding the `AiState` lock.
+    pub fn provider_handle(
+        &self,
+        provider_type: AiProviderType,
+    ) -> Result<std::sync::Arc<dyn AiProvider>, String> {
+        self.providers
+            .get(&provider_type)
+            .cloned()
+            .ok_or_else(|| format!("Provider {:?} not found", provider_type))
     }
 
     /// Resolve the provider that will serve a request, loading the local model
@@ -1675,7 +1716,7 @@ mod tests {
             .unwrap();
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let result = service
             .generate_commit_message("diff --git a/a b/a".to_string())
@@ -1700,7 +1741,7 @@ mod tests {
             .unwrap();
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let result = service.generate_text("sys", "user", Some(100)).await;
 
@@ -1748,7 +1789,7 @@ mod tests {
             .unwrap();
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let err = service
             .generate_commit_message("diff --git a/a b/a".to_string())
@@ -1778,7 +1819,7 @@ mod tests {
         // ...while a stale cloud key is still configured behind it.
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let err = service
             .generate_commit_message("diff --git a/a b/a".to_string())
@@ -2203,6 +2244,41 @@ mod tests {
             Err(e) => e,
         };
         assert!(blocked_err.contains("security settings"));
+        assert!(!service.has_available_provider_for_tier(AiTaskTier::FastText).await);
+    }
+
+    #[tokio::test]
+    async fn test_has_available_provider_for_tier_ignores_broken_global_provider() {
+        let _policy = no_policy();
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = test_service(&dir);
+        // Active provider is OpenAI with NO API key (unavailable)
+        service.config.active_provider = Some(AiProviderType::OpenAi);
+        assert!(!service.has_available_provider().await);
+
+        // Route ReasoningMerge explicitly to Anthropic WITH a key (available)
+        set_key(&mut service, AiProviderType::Anthropic, "test-key");
+        service
+            .set_task_route(
+                AiTaskTier::ReasoningMerge,
+                Some(AiTaskRoute {
+                    provider: AiProviderType::Anthropic,
+                    model: None,
+                }),
+            )
+            .unwrap();
+
+        assert!(
+            service
+                .has_available_provider_for_tier(AiTaskTier::ReasoningMerge)
+                .await
+        );
+        // Unrouted tier still sees the unavailable global active provider
+        assert!(
+            !service
+                .has_available_provider_for_tier(AiTaskTier::CodeReview)
+                .await
+        );
     }
 
     #[tokio::test]
@@ -2214,7 +2290,7 @@ mod tests {
             .unwrap();
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let badge = service
             .active_route_info(Some(AiTaskTier::FastText))

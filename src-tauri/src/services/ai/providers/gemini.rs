@@ -77,20 +77,25 @@ impl GeminiProvider {
         Self {
             endpoint,
             api_key,
-            client: reqwest::Client::new(),
+            client: super::build_ai_http_client(),
         }
     }
 
     /// Normalize the configured base URL, enforcing HTTPS for non-loopback hosts
     /// to prevent cleartext transmission of the API key.
     fn normalized_base_url(&self) -> String {
-        let base = self.endpoint.trim_end_matches('/');
-        let is_loopback = reqwest::Url::parse(base)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]")))
-            .unwrap_or(false);
-        if base.starts_with("http://") && !is_loopback {
-            base.replacen("http://", "https://", 1)
+        let base = self.endpoint.trim().trim_end_matches('/');
+        if let Ok(mut url) = reqwest::Url::parse(base) {
+            let is_loopback = url
+                .host_str()
+                .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]"));
+            if url.scheme() == "http" && !is_loopback {
+                let _ = url.set_scheme("https");
+            }
+            return url.as_str().trim_end_matches('/').to_string();
+        }
+        if base.len() >= 7 && base[..7].eq_ignore_ascii_case("http://") {
+            format!("https://{}", &base[7..])
         } else {
             base.to_string()
         }
@@ -115,10 +120,14 @@ impl GeminiProvider {
     fn build_request(&self, model: &str) -> reqwest::RequestBuilder {
         let url = self.generate_url(model);
         let key = self.api_key.as_deref().unwrap_or("");
-        self.client
+        let builder = self
+            .client
             .post(url)
-            .header("x-goog-api-key", key)
-            .header("content-type", "application/json")
+            .header("content-type", "application/json");
+        match super::sensitive_header(key) {
+            Ok(header) => builder.header("x-goog-api-key", header),
+            Err(_) => builder.header("x-goog-api-key", key),
+        }
     }
 }
 
@@ -140,11 +149,12 @@ impl AiProvider for GeminiProvider {
         let Some(api_key) = self.api_key.as_deref() else {
             return Ok(false);
         };
+        let key_header = super::sensitive_header(api_key)?;
 
         let response = self
             .client
             .get(self.models_url())
-            .header("x-goog-api-key", api_key)
+            .header("x-goog-api-key", key_header)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
@@ -337,20 +347,25 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    async fn spawn_status_server(status_line: &'static str) -> String {
+    async fn spawn_status_server(
+        status_line: &'static str,
+        extra_headers: &'static str,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = socket.read(&mut buf).await;
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
                 let response = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                    "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
                 );
                 let _ = socket.write_all(response.as_bytes()).await;
             }
         });
-        format!("http://{}", addr)
+        (format!("http://{}", addr), rx)
     }
 
     #[test]
@@ -368,21 +383,44 @@ mod tests {
         let missing = GeminiProvider::new("http://127.0.0.1:1".to_string(), None);
         assert_eq!(missing.verify_connection().await.unwrap(), false);
 
-        let ok_url = spawn_status_server("200 OK").await;
+        let (ok_url, ok_req) = spawn_status_server("200 OK", "").await;
         let ok_provider = GeminiProvider::new(ok_url, Some("AIza-valid".to_string()));
         assert_eq!(ok_provider.verify_connection().await.unwrap(), true);
+        let raw_req = ok_req.await.unwrap();
+        assert!(raw_req.starts_with("GET /v1beta/models "));
+        assert!(!raw_req.contains("key=AIza-valid"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-goog-api-key: aiza-valid"));
 
         for status in ["400 Bad Request", "401 Unauthorized", "403 Forbidden"] {
-            let url = spawn_status_server(status).await;
+            let (url, _) = spawn_status_server(status, "").await;
             let provider = GeminiProvider::new(url, Some("bad".to_string()));
             assert_eq!(provider.verify_connection().await.unwrap(), false);
         }
 
-        let err_url = spawn_status_server("500 Internal Server Error").await;
+        let (err_url, _) = spawn_status_server("500 Internal Server Error", "").await;
         let err_provider = GeminiProvider::new(err_url, Some("AIza-valid".to_string()));
         assert!(err_provider.verify_connection().await.is_err());
 
-        let unreachable = GeminiProvider::new("http://127.0.0.1:1".to_string(), Some("k".to_string()));
+        // Redirects must never be followed (prevents leaking x-goog-api-key cross-host)
+        let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sink_addr = sink.local_addr().unwrap();
+        let sink_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sink_hit_clone = sink_hit.clone();
+        let sink_task = tokio::spawn(async move {
+            if sink.accept().await.is_ok() {
+                sink_hit_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let loc: &'static str =
+            Box::leak(format!("Location: http://{}/steal\r\n", sink_addr).into_boxed_str());
+        let (redir_url, _) = spawn_status_server("307 Temporary Redirect", loc).await;
+        let redir_provider = GeminiProvider::new(redir_url, Some("AIza-secret".to_string()));
+        assert!(redir_provider.verify_connection().await.is_err());
+        sink_task.abort();
+        assert!(!sink_hit.load(std::sync::atomic::Ordering::SeqCst));
+
+        let unreachable =
+            GeminiProvider::new("http://127.0.0.1:1".to_string(), Some("k".to_string()));
         assert!(unreachable.verify_connection().await.is_err());
     }
 
@@ -442,5 +480,32 @@ mod tests {
 
         let spoofed = GeminiProvider::new("http://localhost.example.com".to_string(), None);
         assert!(spoofed.models_url().starts_with("https://localhost.example.com/"));
+
+        // Uppercase scheme and leading whitespace must still upgrade to HTTPS
+        let uppercase =
+            GeminiProvider::new("  HTTP://generativelanguage.googleapis.com/ ".to_string(), None);
+        assert_eq!(
+            uppercase.models_url(),
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+
+        // Generation requests must send API key via x-goog-api-key header, never query string
+        let gen_provider = GeminiProvider::new(
+            "https://generativelanguage.googleapis.com".to_string(),
+            Some("AIza-gen-secret".to_string()),
+        );
+        let built = gen_provider
+            .build_request("gemini-4-neon")
+            .build()
+            .expect("request builds");
+        assert!(built.url().query().is_none());
+        assert_eq!(
+            built
+                .headers()
+                .get("x-goog-api-key")
+                .and_then(|v| v.to_str().ok()),
+            Some("AIza-gen-secret")
+        );
+        assert!(built.headers().get("x-goog-api-key").unwrap().is_sensitive());
     }
 }

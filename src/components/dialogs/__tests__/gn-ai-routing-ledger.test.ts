@@ -126,4 +126,70 @@ describe('gn-ai-routing-ledger', () => {
     expect(clearCall).to.exist;
     expect(el.ledgerEntries.length).to.equal(0);
   });
+
+  it('renders datalist suggestions for providers with models and omits datalist when empty', async () => {
+    mockResponses.get_ai_providers = [
+      {
+        providerType: 'anthropic',
+        name: 'Anthropic Claude',
+        available: true,
+        probed: true,
+        requiresApiKey: true,
+        hasApiKey: true,
+        endpoint: 'https://api.anthropic.com',
+        models: ['claude-sonnet-4-6', 'claude-haiku-4-5-20251001'],
+        selectedModel: 'claude-sonnet-4-6',
+      },
+      {
+        providerType: 'ollama',
+        name: 'Ollama',
+        available: true,
+        probed: true,
+        requiresApiKey: false,
+        hasApiKey: false,
+        endpoint: 'http://localhost:11434',
+        models: [],
+        selectedModel: null,
+      },
+    ];
+    mockResponses.get_ai_task_routes = {
+      fast_text: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
+      code_review: { provider: 'ollama', model: null },
+      reasoning_merge: { provider: 'open_ai', model: null },
+    };
+
+    const el = await fixture<GnAiRoutingLedger>(
+      html`<gn-ai-routing-ledger></gn-ai-routing-ledger>`,
+    );
+    await el.refreshAll();
+    await el.updateComplete;
+
+    const fastInput = el.shadowRoot!.querySelector<HTMLInputElement>(
+      'input.tier-model-input[data-tier="fast_text"]',
+    )!;
+    expect(fastInput.getAttribute('list')).to.equal('tier-models-fast_text');
+    const fastDatalist = el.shadowRoot!.querySelector<HTMLDataListElement>('#tier-models-fast_text')!;
+    expect(Array.from(fastDatalist.querySelectorAll('option')).map((o) => o.value)).to.deep.equal([
+      'claude-sonnet-4-6',
+      'claude-haiku-4-5-20251001',
+    ]);
+
+    // Triggering change updates model route
+    fastInput.value = 'claude-sonnet-4-6';
+    fastInput.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(invokedCommands.some((c) => c.command === 'set_ai_task_route')).to.be.true;
+
+    // Provider with no models or absent from provider list omits datalist
+    const reviewInput = el.shadowRoot!.querySelector<HTMLInputElement>(
+      'input.tier-model-input[data-tier="code_review"]',
+    )!;
+    expect(reviewInput.hasAttribute('list')).to.be.false;
+    expect(el.shadowRoot!.querySelector('#tier-models-code_review')).to.equal(null);
+
+    const mergeInput = el.shadowRoot!.querySelector<HTMLInputElement>(
+      'input.tier-model-input[data-tier="reasoning_merge"]',
+    )!;
+    expect(mergeInput.hasAttribute('list')).to.be.false;
+  });
 });

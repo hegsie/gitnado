@@ -98,7 +98,7 @@ impl ModelManager {
             return Ok(Vec::new());
         }
 
-        let mut models = Vec::new();
+        let mut models: Vec<DownloadedModel> = Vec::new();
         let entries = std::fs::read_dir(&self.models_dir)
             .map_err(|e| format!("Failed to read models directory: {e}"))?;
 
@@ -126,32 +126,59 @@ impl ModelManager {
                 ModelStatus::Error
             };
 
-            models.push(DownloadedModel {
-                id: meta.id,
+            let canonical_id = super::model_registry::canonical_model_id(&meta.id).to_string();
+            let entry_dir_name = entry.file_name();
+            let is_canonical_dir = entry_dir_name.to_str() == Some(canonical_id.as_str());
+            let item = DownloadedModel {
+                id: canonical_id.clone(),
                 display_name: meta.display_name,
                 size_bytes: meta.size_bytes,
                 path: model_path,
                 status,
-            });
+            };
+            if let Some(existing) = models.iter_mut().find(|m| m.id == canonical_id) {
+                if is_canonical_dir {
+                    *existing = item;
+                }
+            } else {
+                models.push(item);
+            }
         }
 
         Ok(models)
     }
 
+    fn resolve_model_dir(&self, model_id: &str) -> PathBuf {
+        let canonical = super::model_registry::canonical_model_id(model_id);
+        let canonical_dir = self.models_dir.join(canonical);
+        if canonical_dir.join("model_meta.json").exists() || canonical_dir.join("model.gguf").exists()
+        {
+            return canonical_dir;
+        }
+        for legacy in super::model_registry::legacy_model_ids(canonical) {
+            let legacy_dir = self.models_dir.join(legacy);
+            if legacy_dir.join("model_meta.json").exists() || legacy_dir.join("model.gguf").exists()
+            {
+                return legacy_dir;
+            }
+        }
+        canonical_dir
+    }
+
     /// Check if a model has been downloaded.
     pub fn is_downloaded(&self, model_id: &str) -> bool {
-        let model_dir = self.models_dir.join(model_id);
+        let model_dir = self.resolve_model_dir(model_id);
         model_dir.join("model_meta.json").exists() && model_dir.join("model.gguf").exists()
     }
 
     /// Get the path where a model's GGUF file would be stored.
     pub fn get_model_path(&self, model_id: &str) -> PathBuf {
-        self.models_dir.join(model_id).join("model.gguf")
+        self.resolve_model_dir(model_id).join("model.gguf")
     }
 
     /// Read `(display_name, architecture, context_length)` from a downloaded model's `model_meta.json`.
     pub fn get_downloaded_meta(&self, model_id: &str) -> Option<(String, String, u32)> {
-        let meta_path = self.models_dir.join(model_id).join("model_meta.json");
+        let meta_path = self.resolve_model_dir(model_id).join("model_meta.json");
         let meta_content = std::fs::read_to_string(meta_path).ok()?;
         let meta: ModelMeta = serde_json::from_str(&meta_content).ok()?;
         Some((meta.display_name, meta.architecture, meta.context_length))
@@ -442,10 +469,16 @@ impl ModelManager {
 
     /// Delete a downloaded model from disk.
     pub fn delete_model(&self, model_id: &str) -> Result<(), String> {
-        let model_dir = self.models_dir.join(model_id);
-        if model_dir.exists() {
-            std::fs::remove_dir_all(&model_dir)
-                .map_err(|e| format!("Failed to delete model '{model_id}': {e}"))?;
+        let canonical = super::model_registry::canonical_model_id(model_id);
+        let mut dirs = vec![self.models_dir.join(canonical)];
+        for legacy in super::model_registry::legacy_model_ids(canonical) {
+            dirs.push(self.models_dir.join(legacy));
+        }
+        for model_dir in dirs {
+            if model_dir.exists() {
+                std::fs::remove_dir_all(&model_dir)
+                    .map_err(|e| format!("Failed to delete model '{model_id}': {e}"))?;
+            }
         }
         Ok(())
     }
@@ -539,6 +572,32 @@ mod tests {
         assert!(model_dir.exists());
         manager.delete_model("to-delete").unwrap();
         assert!(!model_dir.exists());
+    }
+
+    #[test]
+    fn test_legacy_gemma3_alias_is_listed_resolved_and_deleted() {
+        let (manager, tmp) = create_test_manager();
+        let legacy_dir = tmp.path().join("gemma-3-4b-it-q4km");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("model.gguf"), b"legacy gguf").unwrap();
+        std::fs::write(
+            legacy_dir.join("model_meta.json"),
+            r#"{"id":"gemma-3-4b-it-q4km","displayName":"Gemma 3 4B","sizeBytes":11,"sha256":"abc","architecture":"gemma3","contextLength":8192}"#,
+        )
+        .unwrap();
+
+        let listed = manager.list_downloaded().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "gemma-3-4b-q4km");
+        assert!(manager.is_downloaded("gemma-3-4b-q4km"));
+        assert!(manager.get_model_path("gemma-3-4b-q4km").exists());
+        assert_eq!(
+            manager.get_downloaded_meta("gemma-3-4b-q4km").map(|m| m.1),
+            Some("gemma3".to_string())
+        );
+
+        manager.delete_model("gemma-3-4b-q4km").unwrap();
+        assert!(!legacy_dir.exists());
     }
 
     #[test]

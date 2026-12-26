@@ -551,6 +551,17 @@ class KeyboardService {
       return; // Let the local component handle it
     }
 
+    // Settings lives as an inline center-pane tab rather than a modal overlay,
+    // so unmodified repo shortcuts (s, u, Enter, arrows, vim keys) must not
+    // steal native control activation or act on the hidden repository behind it.
+    // Escape and Ctrl/Cmd combos still pass through so closing or switching tabs works.
+    const isInSettings = path.some(
+      (el) => el instanceof HTMLElement && el.tagName.toLowerCase() === 'gn-settings-dialog',
+    );
+    if (isInSettings && !e.ctrlKey && !e.metaKey && e.key !== 'Escape') {
+      return;
+    }
+
     // The embedded terminal owns the keyboard. Ctrl+R (history search),
     // Ctrl+B, Ctrl+J and the rest are shell and editor keys there, so only the
     // shortcut that hides the terminal again — and Cmd combos on macOS, which

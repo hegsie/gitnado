@@ -874,6 +874,18 @@
   <source>Shared token accepted by MCP requests alongside individually issued named client tokens. Keep it secret: anyone who has it can read the history and contents of your open repositories.</source>
   <target>Jeton partagé accepté par les requêtes MCP aux côtés des jetons clients nommés individuels. Gardez-le secret : toute personne le possédant peut lire l'historique et le contenu de vos dépôts ouverts.</target>
 </trans-unit>
+<trans-unit id="sc20bd0a7be6a2737">
+  <source>Default Model</source>
+  <target>Modèle par défaut</target>
+</trans-unit>
+<trans-unit id="seea90e27eab12124">
+  <source>Model used by <x id="0" equiv-text="${activeInfo.name}"/> unless overridden per task</source>
+  <target>Modèle utilisé par <x id="0" equiv-text="${activeInfo.name}"/> sauf substitution par tâche</target>
+</trans-unit>
+<trans-unit id="sd7abe37b4e1d5669">
+  <source>Provider default</source>
+  <target>Valeur par défaut du fournisseur</target>
+</trans-unit>
 </body>
 </file>
 </xliff>

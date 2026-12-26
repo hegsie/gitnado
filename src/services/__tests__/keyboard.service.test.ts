@@ -441,6 +441,64 @@ describe('keyboard shortcuts must not hijack a <select>', () => {
       select.remove();
     }
   });
+
+  it('suppresses unmodified shortcuts inside gn-settings-dialog while allowing Escape and Ctrl/Meta combos', () => {
+    const settingsHost = document.createElement('gn-settings-dialog');
+    const btn = document.createElement('button');
+    settingsHost.appendChild(btn);
+    document.body.appendChild(settingsHost);
+
+    let plainFired = 0;
+    let escFired = 0;
+    let ctrlFired = 0;
+    let metaFired = 0;
+    keyboardService.register('test-settings-plain', {
+      key: 's',
+      description: 'plain',
+      category: 'Test',
+      action: () => { plainFired++; },
+    });
+    keyboardService.register('test-settings-esc', {
+      key: 'Escape',
+      description: 'esc',
+      category: 'Test',
+      action: () => { escFired++; },
+    });
+    keyboardService.register('test-settings-ctrl', {
+      key: 'k',
+      ctrl: true,
+      description: 'ctrl',
+      category: 'Test',
+      action: () => { ctrlFired++; },
+    });
+    keyboardService.register('test-settings-meta', {
+      key: 'j',
+      meta: true,
+      description: 'meta',
+      category: 'Test',
+      action: () => { metaFired++; },
+    });
+
+    try {
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, composed: true, cancelable: true }));
+      expect(plainFired).to.equal(0);
+
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }));
+      expect(escFired).to.equal(1);
+
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, composed: true, cancelable: true }));
+      expect(ctrlFired).to.equal(1);
+
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', metaKey: true, bubbles: true, composed: true, cancelable: true }));
+      expect(metaFired).to.equal(1);
+    } finally {
+      keyboardService.unregister('test-settings-plain');
+      keyboardService.unregister('test-settings-esc');
+      keyboardService.unregister('test-settings-ctrl');
+      keyboardService.unregister('test-settings-meta');
+      settingsHost.remove();
+    }
+  });
 });
 
 

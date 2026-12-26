@@ -254,6 +254,17 @@ test.describe('Dialog Backdrop', () => {
     await overlay.click({ position: { x: 5, y: 5 }, force: true });
     await expect(dialogs.keyboardShortcuts.dialog).not.toBeVisible();
   });
+
+  test('clicking gn-modal backdrop should close gn-modal dialogs', async ({ page }) => {
+    await dialogs.commandPalette.open();
+    await dialogs.commandPalette.search('Git Configuration');
+    await dialogs.commandPalette.executeFirst();
+
+    const modal = page.locator('gn-config-dialog gn-modal[open]');
+    await expect(modal).toBeVisible();
+    await modal.locator('.overlay').click({ position: { x: 5, y: 5 }, force: true });
+    await expect(modal).not.toBeVisible();
+  });
 });
 
 test.describe('Dialog Focus Management', () => {

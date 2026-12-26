@@ -144,6 +144,30 @@ pub struct AiConfig {
     pub key_errors: HashMap<AiProviderType, String>,
 }
 
+/// Map known retired cloud model IDs to their provider's current default so
+/// existing user configs don't keep hitting 404s after a model catalog refresh.
+fn migrate_retired_model(provider: AiProviderType, model: &str) -> Option<&'static str> {
+    let retired = match provider {
+        AiProviderType::Anthropic => matches!(
+            model,
+            "claude-haiku-4-5"
+                | "claude-sonnet-4-20250514"
+                | "claude-sonnet-5"
+                | "claude-opus-4-8"
+        ),
+        AiProviderType::GoogleGemini => matches!(
+            model,
+            "gemini-2.0-flash"
+                | "gemini-2.0-flash-lite"
+                | "gemini-1.5-pro"
+                | "gemini-1.5-flash"
+        ),
+        AiProviderType::GithubCopilot => matches!(model, "o1-preview" | "o1-mini"),
+        _ => false,
+    };
+    retired.then(|| provider.default_model())
+}
+
 impl AiConfig {
     /// Load configuration from disk, with API keys resolved from the OS keyring
     pub fn load(config_dir: &Path) -> Result<Self, String> {
@@ -171,6 +195,12 @@ impl AiConfig {
         let mut migrated = false;
         let mut migration_error = None;
         for (provider, settings) in config.providers.iter_mut() {
+            if let Some(ref model) = settings.model {
+                if let Some(replacement) = migrate_retired_model(*provider, model) {
+                    settings.model = Some(replacement.to_string());
+                    migrated = true;
+                }
+            }
             if !provider.requires_api_key() {
                 if settings.api_key.take().is_some() {
                     // This provider cannot use API keys. Drop any legacy value
@@ -208,6 +238,15 @@ impl AiConfig {
                         settings.api_key = None;
                     }
                 },
+            }
+        }
+
+        for route in config.task_routes.values_mut() {
+            if let Some(ref model) = route.model {
+                if let Some(replacement) = migrate_retired_model(route.provider, model) {
+                    route.model = Some(replacement.to_string());
+                    migrated = true;
+                }
             }
         }
 
@@ -254,6 +293,53 @@ impl AiConfig {
 pub(crate) mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_config_migrates_retired_cloud_models_on_load() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_dir = temp_dir.path();
+        let raw = r#"{
+            "activeProvider": "anthropic",
+            "providers": {
+                "anthropic": { "enabled": true, "model": "claude-haiku-4-5" },
+                "google_gemini": { "enabled": true, "model": "gemini-2.0-flash" },
+                "github_copilot": { "enabled": true, "model": "o1-preview" },
+                "open_ai": { "enabled": true, "model": "gpt-5.4-mini" }
+            },
+            "taskRoutes": {
+                "fast_text": { "provider": "google_gemini", "model": "gemini-1.5-flash" },
+                "code_review": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" }
+            }
+        }"#;
+        std::fs::write(config_dir.join(CONFIG_FILE), raw).unwrap();
+
+        let store = MemorySecretStore::default();
+        let loaded = AiConfig::load_with(config_dir, &store).unwrap();
+        assert_eq!(
+            loaded.providers[&AiProviderType::Anthropic].model.as_deref(),
+            Some(AiProviderType::Anthropic.default_model())
+        );
+        assert_eq!(
+            loaded.providers[&AiProviderType::GoogleGemini].model.as_deref(),
+            Some(AiProviderType::GoogleGemini.default_model())
+        );
+        assert_eq!(
+            loaded.providers[&AiProviderType::GithubCopilot].model.as_deref(),
+            Some(AiProviderType::GithubCopilot.default_model())
+        );
+        assert_eq!(
+            loaded.providers[&AiProviderType::OpenAi].model.as_deref(),
+            Some("gpt-5.4-mini")
+        );
+        assert_eq!(
+            loaded.task_routes[&AiTaskTier::FastText].model.as_deref(),
+            Some(AiProviderType::GoogleGemini.default_model())
+        );
+        assert_eq!(
+            loaded.task_routes[&AiTaskTier::CodeReview].model.as_deref(),
+            Some(AiProviderType::Anthropic.default_model())
+        );
+    }
 
     #[test]
     fn test_config_save_and_load() {

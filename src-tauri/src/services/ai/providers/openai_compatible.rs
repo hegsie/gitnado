@@ -76,7 +76,7 @@ impl OpenAiCompatibleProvider {
             name,
             endpoint,
             api_key,
-            client: reqwest::Client::new(),
+            client: super::build_ai_http_client(),
         }
     }
 

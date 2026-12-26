@@ -50,15 +50,30 @@ test('tab shortcuts switch between settings and the repository without closing s
   await expect(settings).toHaveCount(0);
 });
 
-test('settings controls have accessible names', async ({ page }) => {
+test('settings controls have accessible names across nested shadow roots', async ({ page }) => {
   await setupOpenRepository(page);
   await page.locator('gn-toolbar').getByRole('button', { name: 'Settings', exact: true }).click();
   const unnamed = await page.locator('gn-settings-dialog').evaluate((host) => {
-    const root = host.shadowRoot!;
-    return Array.from(root.querySelectorAll('input, select'))
-      .filter((element) => !element.hasAttribute('aria-label') &&
-        !element.hasAttribute('aria-labelledby') && !element.closest('label'))
-      .map((element) => element.outerHTML);
+    const missing: string[] = [];
+    const visit = (root: ParentNode) => {
+      for (const el of Array.from(root.querySelectorAll('*'))) {
+        if (el.matches('input, select, button, [role="switch"]')) {
+          const hasName =
+            Boolean(el.getAttribute('aria-label')?.trim()) ||
+            Boolean(el.getAttribute('aria-labelledby')?.trim()) ||
+            Boolean(el.closest('label')) ||
+            (el.matches('button') && Boolean(el.textContent?.trim()));
+          if (!hasName) {
+            missing.push(el.outerHTML);
+          }
+        }
+        if (el.shadowRoot) {
+          visit(el.shadowRoot);
+        }
+      }
+    };
+    if (host.shadowRoot) visit(host.shadowRoot);
+    return missing;
   });
   expect(unnamed).toEqual([]);
 });

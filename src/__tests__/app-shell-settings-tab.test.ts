@@ -171,4 +171,77 @@ describe('app-shell settings tab integration', () => {
     await el.updateComplete;
     expect((el as any).settingsActive).to.be.false;
   });
+
+  it('switches off settingsActive when opening repository center-pane views and preserves Settings across 0-repo transition', async () => {
+    repositoryStore.getState().addRepository(mockRepo('/repo/alpha', 'alpha'));
+    const el = await fixture<AppShell>(html`<gn-app-shell></gn-app-shell>`);
+    await el.updateComplete;
+
+    // Right panel hidden & resize dragging branches
+    (el as any).rightPanelVisible = false;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.right-panel')).to.equal(null);
+    (el as any).rightPanelVisible = true;
+    (el as any).resizing = 'right';
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.resize-handle-h.dragging')).to.exist;
+    (el as any).resizing = null;
+    await el.updateComplete;
+
+    const assertDeactivates = (trigger: () => void, label: string) => {
+      (el as any).openSettings();
+      expect((el as any).settingsActive, `before ${label}`).to.be.true;
+      trigger();
+      expect((el as any).settingsActive, `after ${label}`).to.be.false;
+    };
+
+    assertDeactivates(() => el.toggleOutputPanel(), 'toggleOutputPanel open');
+    el.toggleOutputPanel(); // close branch
+    assertDeactivates(() => el.toggleTerminalPanel(), 'toggleTerminalPanel open');
+    el.toggleTerminalPanel(); // close branch
+    assertDeactivates(() => el.openNewTerminal(), 'openNewTerminal');
+    dialogs.close('terminalPanel');
+
+    assertDeactivates(() => {
+      (el as any).handleFileSelected(
+        new CustomEvent('file-selected', {
+          detail: { file: { path: 'a.txt', status: 'modified', isStaged: false, isConflicted: false } },
+        }),
+      );
+    }, 'handleFileSelected');
+
+    assertDeactivates(() => {
+      (el as any).handleCommitFileSelected(
+        new CustomEvent('commit-file-selected', {
+          detail: { commitOid: 'abc123', filePath: 'a.txt' },
+        }),
+      );
+    }, 'handleCommitFileSelected');
+
+    assertDeactivates(() => {
+      (el as any).handleShowBlame(new CustomEvent('show-blame', { detail: { filePath: 'a.txt' } }));
+    }, 'handleShowBlame');
+
+    assertDeactivates(() => {
+      (el as any).handleShowFileHistory(new CustomEvent('show-file-history', { detail: { filePath: 'a.txt' } }));
+    }, 'handleShowFileHistory');
+
+    assertDeactivates(() => el.revealCommitInGraph('deadbeef'), 'revealCommitInGraph');
+
+    const jumpHeadCmd = (el as any).getPaletteCommands().find((c: { id: string }) => c.id === 'graph-jump-head');
+    assertDeactivates(() => jumpHeadCmd.action(), 'graph-jump-head');
+
+    // Keep Settings open in background while closing the last repo: same DOM instance survives & becomes active
+    (el as any).openSettings();
+    await el.updateComplete;
+    const settingsInstance = el.shadowRoot!.querySelector('gn-settings-dialog');
+    expect(settingsInstance).to.exist;
+    (el as any).settingsActive = false;
+    await el.updateComplete;
+
+    repositoryStore.getState().removeRepository('/repo/alpha');
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+    expect(el.shadowRoot!.querySelector('gn-settings-dialog')).to.equal(settingsInstance);
+  });
 });

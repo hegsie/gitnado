@@ -423,21 +423,33 @@ pub async fn check_for_update_manual(app: &tauri::AppHandle) -> Result<UpdateChe
     }
 }
 
-/// Scheduled background check for updates: notifies the UI when a new version is
-/// available without downloading, installing, or restarting unattended.
-async fn check_for_update_scheduled(app: &tauri::AppHandle) -> Result<()> {
-    let event = check_for_update_manual(app).await?;
+/// Dispatch the UI event for a completed scheduled update check without
+/// downloading, installing, or restarting.
+fn dispatch_scheduled_update_event(
+    result: Result<UpdateCheckEvent>,
+    mut emit: impl FnMut(&'static str, UpdateCheckEvent),
+) -> Result<()> {
+    let event = result?;
     if event.update_available {
         tracing::info!(
             "Update available: {} -> {}",
             event.current_version,
             event.latest_version.as_deref().unwrap_or("unknown")
         );
-        let _ = app.emit("update-available", event);
+        emit("update-available", event);
     } else {
-        let _ = app.emit("update-checked", event);
+        emit("update-checked", event);
     }
     Ok(())
+}
+
+/// Scheduled background check for updates: notifies the UI when a new version is
+/// available without downloading, installing, or restarting unattended.
+async fn check_for_update_scheduled(app: &tauri::AppHandle) -> Result<()> {
+    let result = check_for_update_manual(app).await;
+    dispatch_scheduled_update_event(result, |name, payload| {
+        let _ = app.emit(name, payload);
+    })
 }
 
 /// Download and install update manually
@@ -748,6 +760,46 @@ mod tests {
         assert!(
             !scheduled_body.contains("restart("),
             "scheduled checks must never restart the app"
+        );
+    }
+
+    #[test]
+    fn scheduled_dispatch_emits_notify_events_and_propagates_refusals() {
+        let mut emitted: Vec<(&'static str, bool)> = Vec::new();
+        dispatch_scheduled_update_event(
+            Ok(UpdateCheckEvent {
+                update_available: true,
+                current_version: "1.2.0".to_string(),
+                latest_version: Some("1.3.0".to_string()),
+                release_notes: Some("Release notes".to_string()),
+            }),
+            |name, payload| emitted.push((name, payload.update_available)),
+        )
+        .expect("available update succeeds");
+        assert_eq!(emitted, vec![("update-available", true)]);
+
+        emitted.clear();
+        dispatch_scheduled_update_event(
+            Ok(UpdateCheckEvent {
+                update_available: false,
+                current_version: "1.2.0".to_string(),
+                latest_version: None,
+                release_notes: None,
+            }),
+            |name, payload| emitted.push((name, payload.update_available)),
+        )
+        .expect("up-to-date check succeeds");
+        assert_eq!(emitted, vec![("update-checked", false)]);
+
+        emitted.clear();
+        let blocked = dispatch_scheduled_update_event(
+            Err(GitnadoError::NetworkBlocked("offline".to_string())),
+            |name, payload| emitted.push((name, payload.update_available)),
+        );
+        assert!(emitted.is_empty());
+        assert_eq!(
+            classify_tick(blocked),
+            TickReport::Skipped("offline".to_string())
         );
     }
 

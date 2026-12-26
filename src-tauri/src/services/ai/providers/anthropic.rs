@@ -58,7 +58,7 @@ impl AnthropicProvider {
         Self {
             endpoint,
             api_key,
-            client: reqwest::Client::new(),
+            client: super::build_ai_http_client(),
         }
     }
 
@@ -92,11 +92,12 @@ impl AiProvider for AnthropicProvider {
         let Some(api_key) = self.api_key.as_deref() else {
             return Ok(false);
         };
+        let key_header = super::sensitive_header(api_key)?;
 
         let response = self
             .client
             .get(self.models_url())
-            .header("x-api-key", api_key)
+            .header("x-api-key", key_header)
             .header("anthropic-version", ANTHROPIC_VERSION)
             .timeout(std::time::Duration::from_secs(10))
             .send()
@@ -292,20 +293,25 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    async fn spawn_status_server(status_line: &'static str) -> String {
+    async fn spawn_status_server(
+        status_line: &'static str,
+        extra_headers: &'static str,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = socket.read(&mut buf).await;
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
                 let response = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                    "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
                 );
                 let _ = socket.write_all(response.as_bytes()).await;
             }
         });
-        format!("http://{}", addr)
+        (format!("http://{}", addr), rx)
     }
 
     #[test]
@@ -331,23 +337,50 @@ mod tests {
         let missing = AnthropicProvider::new("http://127.0.0.1:1".to_string(), None);
         assert_eq!(missing.verify_connection().await.unwrap(), false);
 
-        let ok_url = spawn_status_server("200 OK").await;
+        let (ok_url, ok_req) = spawn_status_server("200 OK", "").await;
         let ok_provider = AnthropicProvider::new(ok_url, Some("sk-ant-valid".to_string()));
         assert_eq!(ok_provider.verify_connection().await.unwrap(), true);
+        let raw_req = ok_req.await.unwrap();
+        assert!(raw_req.starts_with("GET /v1/models "));
+        let lower = raw_req.to_ascii_lowercase();
+        assert!(lower.contains("x-api-key: sk-ant-valid"));
+        assert!(lower.contains(&format!("anthropic-version: {}", ANTHROPIC_VERSION)));
 
-        let unauth_url = spawn_status_server("401 Unauthorized").await;
+        let (unauth_url, _) = spawn_status_server("401 Unauthorized", "").await;
         let unauth_provider = AnthropicProvider::new(unauth_url, Some("bad".to_string()));
         assert_eq!(unauth_provider.verify_connection().await.unwrap(), false);
 
-        let forbidden_url = spawn_status_server("403 Forbidden").await;
+        let (forbidden_url, _) = spawn_status_server("403 Forbidden", "").await;
         let forbidden_provider = AnthropicProvider::new(forbidden_url, Some("bad".to_string()));
         assert_eq!(forbidden_provider.verify_connection().await.unwrap(), false);
 
-        let err_url = spawn_status_server("500 Internal Server Error").await;
+        let (err_url, _) = spawn_status_server("500 Internal Server Error", "").await;
         let err_provider = AnthropicProvider::new(err_url, Some("sk-ant-valid".to_string()));
         assert!(err_provider.verify_connection().await.is_err());
 
-        let unreachable = AnthropicProvider::new("http://127.0.0.1:1".to_string(), Some("k".to_string()));
+        // Redirects must never be followed (prevents leaking x-api-key cross-host)
+        let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sink_addr = sink.local_addr().unwrap();
+        let sink_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sink_hit_clone = sink_hit.clone();
+        let sink_task = tokio::spawn(async move {
+            if sink.accept().await.is_ok() {
+                sink_hit_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let loc: &'static str =
+            Box::leak(format!("Location: http://{}/steal\r\n", sink_addr).into_boxed_str());
+        let (redir_url, _) = spawn_status_server("302 Found", loc).await;
+        let redir_provider = AnthropicProvider::new(redir_url, Some("sk-ant-secret".to_string()));
+        assert!(redir_provider.verify_connection().await.is_err());
+        sink_task.abort();
+        assert!(
+            !sink_hit.load(std::sync::atomic::Ordering::SeqCst),
+            "redirect target must not receive any connection or header"
+        );
+
+        let unreachable =
+            AnthropicProvider::new("http://127.0.0.1:1".to_string(), Some("k".to_string()));
         assert!(unreachable.verify_connection().await.is_err());
     }
 

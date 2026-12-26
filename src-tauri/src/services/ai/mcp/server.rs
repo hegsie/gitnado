@@ -116,14 +116,22 @@ impl McpConfig {
             return Ok(Self::default());
         }
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600));
+        }
+
         let contents = std::fs::read_to_string(&config_path)
             .map_err(|e| format!("Failed to read MCP config: {}", e))?;
 
         serde_json::from_str(&contents).map_err(|e| format!("Failed to parse MCP config: {}", e))
     }
 
-    /// Save configuration to disk atomically (write to temp file, then rename)
+    /// Save configuration to disk atomically with owner-only permissions on Unix
+    /// (`O_EXCL` temp file + `0600` mode + `sync_all` + rename).
     pub fn save(&self, config_dir: &Path) -> Result<(), String> {
+        use std::io::Write;
         static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
         std::fs::create_dir_all(config_dir)
@@ -142,7 +150,19 @@ impl McpConfig {
             seq
         ));
 
-        if let Err(e) = std::fs::write(&tmp_path, contents) {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+
+        let write_result = opts.open(&tmp_path).and_then(|mut file| {
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()
+        });
+        if let Err(e) = write_result {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(format!("Failed to write MCP config: {}", e));
         }
@@ -1253,6 +1273,17 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .collect();
         assert!(leftover_temps.is_empty());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(MCP_CONFIG_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "mcp_config.json must be owner-only (0600)");
+        }
     }
 
     #[test]

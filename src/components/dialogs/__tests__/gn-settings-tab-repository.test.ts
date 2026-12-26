@@ -10,11 +10,20 @@ let delayOld = false;
 let customToolMode = false;
 let inheritedCustomMode = false;
 let mcpSaveFail: boolean | 'empty' = false;
+let releaseFirstMcpSave: (() => void) | null = null;
+let holdFirstMcpSave = false;
 let removeKeyFail: boolean | 'empty' = false;
 let modelErrorMode = false;
 let updateAvailableMode = false;
 let installUpdateCalls = 0;
 let unloadCalls = 0;
+let unloadFail: boolean | 'empty' = false;
+let setModelFail: boolean | 'empty' = false;
+let activeProviderMock: string | null = null;
+let openAiModelsMock: string[] = ['gpt-4o', 'gpt-5.4-mini'];
+let openAiSelectedModelMock: string | null = 'gpt-4o';
+let setModelCalls: Array<{ provider: string; model: string | null }> = [];
+let customGgufErrorMode = false;
 let deletedModels: string[] = [];
 let savedKeys: Array<{ provider: string; apiKey: string | null }> = [];
 let callbackId = 0;
@@ -56,10 +65,33 @@ let callbackId = 0;
           requiresApiKey: true,
           hasApiKey: true,
           endpoint: 'https://api.openai.com/v1',
-          models: ['gpt-4o'],
-          selectedModel: 'gpt-4o',
+          models: openAiModelsMock,
+          selectedModel: openAiSelectedModelMock,
+        },
+        {
+          providerType: 'local_inference',
+          name: 'Local AI',
+          available: true,
+          probed: true,
+          requiresApiKey: false,
+          hasApiKey: false,
+          endpoint: '',
+          models: ['model-a'],
+          selectedModel: 'model-a',
         },
       ]);
+    }
+    if (command === 'get_active_ai_provider') {
+      return Promise.resolve(activeProviderMock);
+    }
+    if (command === 'set_ai_model') {
+      if (setModelFail) {
+        return Promise.reject(new Error(setModelFail === 'empty' ? '' : 'invalid model'));
+      }
+      const model = (args?.model as string | null) ?? null;
+      setModelCalls.push({ provider: String(args?.providerType ?? ''), model });
+      openAiSelectedModelMock = model;
+      return Promise.resolve(null);
     }
     if (command === 'set_ai_api_key') {
       if (removeKeyFail && args?.apiKey === null) {
@@ -78,6 +110,12 @@ let callbackId = 0;
       return Promise.resolve({ enabled: false, port: 3001, authToken: 'tok', allowedOrigins: [] });
     }
     if (command === 'set_mcp_config') {
+      if (holdFirstMcpSave) {
+        holdFirstMcpSave = false;
+        return new Promise((_resolve, reject) => {
+          releaseFirstMcpSave = () => reject(new Error('stale write failed'));
+        });
+      }
       if (mcpSaveFail) return Promise.reject(new Error(mcpSaveFail === 'empty' ? '' : 'disk full'));
       return Promise.resolve(null);
     }
@@ -94,6 +132,9 @@ let callbackId = 0;
     }
     if (command === 'unload_model') {
       unloadCalls++;
+      if (unloadFail) {
+        return Promise.reject(new Error(unloadFail === 'empty' ? '' : 'engine busy'));
+      }
       return Promise.resolve(null);
     }
     if (command === 'delete_model') {
@@ -125,7 +166,13 @@ let callbackId = 0;
           path: '/a.gguf',
           status: modelErrorMode ? 'error' : 'ready',
         },
-        { id: 'model-b', displayName: 'Model B', sizeBytes: 1024, path: '/b.gguf', status: 'downloaded' },
+        {
+          id: 'model-b',
+          displayName: 'Model B',
+          sizeBytes: 1024,
+          path: '/b.gguf',
+          status: customGgufErrorMode ? 'error' : 'downloaded',
+        },
       ]);
     }
     if (command === 'get_model_status') return Promise.resolve(modelErrorMode ? 'error' : 'ready');
@@ -159,11 +206,20 @@ describe('settings center-pane behavior and audit fixes', () => {
     customToolMode = false;
     inheritedCustomMode = false;
     mcpSaveFail = false;
+    releaseFirstMcpSave = null;
+    holdFirstMcpSave = false;
     removeKeyFail = false;
     modelErrorMode = false;
     updateAvailableMode = false;
     installUpdateCalls = 0;
     unloadCalls = 0;
+    unloadFail = false;
+    setModelFail = false;
+    activeProviderMock = null;
+    openAiModelsMock = ['gpt-4o', 'gpt-5.4-mini'];
+    openAiSelectedModelMock = 'gpt-4o';
+    setModelCalls = [];
+    customGgufErrorMode = false;
     deletedModels = [];
     savedKeys = [];
   });
@@ -313,10 +369,11 @@ describe('settings center-pane behavior and audit fixes', () => {
     expect(el.shadowRoot!.querySelector<HTMLElement>('#behavior')!.hidden).to.be.false;
     expect(el.shadowRoot!.querySelector<HTMLElement>('#security')!.hidden).to.be.true;
 
-    // No matches shows empty state
+    // No matches shows empty state and scroll-spy safely ignores empty section list
     search.value = 'zzz-nonexistent-setting-zzz';
     search.dispatchEvent(new Event('input'));
     await el.updateComplete;
+    el.shadowRoot!.querySelector<HTMLElement>('.settings-main')!.dispatchEvent(new Event('scroll'));
     const emptyEl = el.shadowRoot!.querySelector<HTMLElement>('.search-empty')!;
     expect(emptyEl.hidden).to.be.false;
     expect(emptyEl.textContent?.trim()).to.equal('No settings match your search.');
@@ -334,9 +391,12 @@ describe('settings center-pane behavior and audit fixes', () => {
     expect(emptyEl.hidden).to.be.true;
     expect(visibleNavButtons()).to.have.lengthOf(14);
 
-    // Escape when search is already empty lets event propagate
+    // Escape when search is already empty closes the Settings tab
+    let closeCount = 0;
+    el.addEventListener('close', () => { closeCount++; });
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
-    expect(parentEscaped).to.equal(1);
+    expect(closeCount).to.equal(1);
+    expect(parentEscaped).to.equal(0);
 
     // Clear button also resets search
     search.value = 'Theme';
@@ -452,6 +512,19 @@ describe('settings center-pane behavior and audit fixes', () => {
     portInput.value = '5051';
     portInput.dispatchEvent(new Event('change'));
     await waitUntil(() => (el as unknown as { mcpError: string | null }).mcpError === 'Failed to save MCP port');
+
+    // Overlapping MCP port saves: earlier failure must not roll back a newer queued save
+    mcpSaveFail = false;
+    holdFirstMcpSave = true;
+    portInput.value = '6060';
+    portInput.dispatchEvent(new Event('change'));
+    await waitUntil(() => releaseFirstMcpSave !== null);
+
+    portInput.value = '6061';
+    portInput.dispatchEvent(new Event('change'));
+    releaseFirstMcpSave!();
+    await waitUntil(() => (el as unknown as { mcpPort: number }).mcpPort === 6061 && (el as unknown as { mcpError: string | null }).mcpError === null);
+    expect(portInput.value).to.equal('6061');
   });
 
   it('guards whitespace API keys, supports removing a saved key, and displays errored local models', async () => {
@@ -490,6 +563,118 @@ describe('settings center-pane behavior and audit fixes', () => {
     expect((el as unknown as { isModelDownloaded: (id: string) => boolean }).isModelDownloaded('model-a')).to.be.false;
     expect((el as unknown as { isModelDownloaded: (id: string) => boolean }).isModelDownloaded('model-b')).to.be.true;
     expect((el as unknown as { isModelDownloaded: (id: string) => boolean }).isModelDownloaded('missing')).to.be.false;
+  });
+
+  it('supports default cloud model selection, preserves custom models, and handles model/unload errors', async () => {
+    activeProviderMock = 'open_ai';
+    openAiSelectedModelMock = 'custom-legacy-model';
+    customGgufErrorMode = true;
+
+    const el = await fixture<GnSettingsDialog>(html`<gn-settings-dialog></gn-settings-dialog>`);
+    await waitUntil(() => el.shadowRoot?.querySelector('#ai-model-select') !== null);
+
+    const modelSelect = el.shadowRoot!.querySelector<HTMLSelectElement>('#ai-model-select')!;
+    const optionValues = Array.from(modelSelect.options).map((o) => o.value);
+    expect(optionValues).to.include('custom-legacy-model');
+    expect(optionValues).to.include('gpt-5.4-mini');
+
+    // Selecting a catalog model updates backend and dispatches ai-settings-changed
+    let settingsChangedCount = 0;
+    const onChanged = () => { settingsChangedCount++; };
+    window.addEventListener('ai-settings-changed', onChanged);
+    try {
+      modelSelect.value = 'gpt-5.4-mini';
+      modelSelect.dispatchEvent(new Event('change'));
+      await waitUntil(() => setModelCalls.length === 1 && settingsChangedCount === 1);
+      expect(setModelCalls[0]).to.deep.equal({ provider: 'open_ai', model: 'gpt-5.4-mini' });
+      expect(settingsChangedCount).to.equal(1);
+
+      // Selecting blank option clears model override (sends null)
+      modelSelect.value = '';
+      modelSelect.dispatchEvent(new Event('change'));
+      await waitUntil(() => setModelCalls.length === 2);
+      expect(setModelCalls[1]).to.deep.equal({ provider: 'open_ai', model: null });
+
+      // Failed set_ai_model surfaces explicit and fallback error messages
+      setModelFail = true;
+      modelSelect.value = 'gpt-4o';
+      modelSelect.dispatchEvent(new Event('change'));
+      await waitUntil(() => (el as unknown as { aiError: string | null }).aiError === 'invalid model');
+
+      setModelFail = 'empty';
+      modelSelect.dispatchEvent(new Event('change'));
+      await waitUntil(() => (el as unknown as { aiError: string | null }).aiError === 'Failed to set model');
+    } finally {
+      window.removeEventListener('ai-settings-changed', onChanged);
+    }
+
+    // Custom GGUF with status === 'error' shows Missing file badge without Load button
+    const localSection = el.shadowRoot!.querySelector('#local-ai')!;
+    expect(localSection.textContent).to.include('Model B');
+    expect(localSection.textContent).to.include('Missing file');
+
+    // Aborts deleteModel when unloadModel fails (both explicit and fallback error)
+    unloadFail = true;
+    await (el as unknown as { handleDeleteModel: (id: string) => Promise<void> }).handleDeleteModel('model-a');
+    expect(deletedModels).to.have.lengthOf(0);
+    expect((el as unknown as { aiError: string | null }).aiError).to.equal('engine busy');
+
+    unloadFail = 'empty';
+    await (el as unknown as { handleDeleteModel: (id: string) => Promise<void> }).handleDeleteModel('model-a');
+    expect(deletedModels).to.have.lengthOf(0);
+    expect((el as unknown as { aiError: string | null }).aiError).to.equal('Failed to unload model');
+
+    // Search keeps data-search-status error row visible while section matches and hides when unrelated
+    const search = el.shadowRoot!.querySelector<HTMLInputElement>('#settings-search-input')!;
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    search.value = 'Default Model';
+    search.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    const statusRow = el.shadowRoot!.querySelector<HTMLElement>('#ai-features [data-search-status="true"]')!;
+    expect(statusRow.hidden).to.be.false;
+    expect((el as unknown as { activeSection: string }).activeSection).to.equal('ai-features');
+
+    // data-search-keywords matches About update row
+    search.value = 'check for updates';
+    search.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector<HTMLElement>('#about')!.hidden).to.be.false;
+    expect(statusRow.hidden).to.be.true;
+
+    // Clear search and verify scroll-spy selects top/mid section when scrolled partway and bottom section at max scroll
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    const main = el.shadowRoot!.querySelector<HTMLElement>('.settings-main')!;
+    Object.defineProperty(main, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(main, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(main, 'scrollTop', { value: 100, configurable: true });
+    main.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect((el as unknown as { activeSection: string }).activeSection).to.not.equal('about');
+
+    Object.defineProperty(main, 'scrollTop', { value: 1600, configurable: true });
+    main.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect((el as unknown as { activeSection: string }).activeSection).to.equal('about');
+
+    // Empty models list or local_inference hides default model select; null activeProvider makes handleAiModelChange no-op
+    openAiModelsMock = [];
+    openAiSelectedModelMock = null;
+    await (el as unknown as { loadAiProviders: () => Promise<void> }).loadAiProviders();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('#ai-model-select')).to.equal(null);
+
+    (el as unknown as { activeProvider: string | null }).activeProvider = 'local_inference';
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('#ai-model-select')).to.equal(null);
+
+    (el as unknown as { activeProvider: string | null }).activeProvider = null;
+    await el.updateComplete;
+    await (el as unknown as { handleAiModelChange: (e: Event) => Promise<void> }).handleAiModelChange(
+      new Event('change'),
+    );
+    expect(setModelCalls).to.have.lengthOf(2);
   });
 });
 

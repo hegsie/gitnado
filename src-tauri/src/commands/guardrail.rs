@@ -116,6 +116,9 @@ pub fn scan_outgoing_in(repo: &str, branch: &str) -> Result<OutgoingScan> {
         &[
             "log",
             "-p",
+            "--text",
+            "--no-textconv",
+            "--diff-merges=first-parent",
             "--no-color",
             "--no-ext-diff",
             "--format=",
@@ -170,6 +173,66 @@ mod tests {
             .reference("refs/remotes/origin/main", head, true, "test")
             .unwrap();
         t
+    }
+
+    #[tokio::test]
+    async fn gitattributes_minus_diff_cannot_hide_a_secret() {
+        let t = pushed_repo();
+        t.create_commit(
+            "try to hide secret via gitattributes",
+            &[(".gitattributes", "* -diff\n"), ("secret.env", AWS)],
+        );
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert_eq!(scan.findings.len(), 1);
+        assert_eq!(scan.findings[0].file_path.as_deref(), Some("secret.env"));
+    }
+
+    #[tokio::test]
+    async fn a_secret_introduced_in_a_merge_commit_is_found() {
+        let t = pushed_repo();
+        t.create_branch("side");
+        t.checkout_branch("side");
+        t.create_commit("side change", &[("side.txt", "ok\n")]);
+        t.checkout_branch("main");
+        t.create_commit("main change", &[("main.txt", "ok\n")]);
+
+        // Create a merge commit that also introduces a secret during resolution
+        let repo = t.repo();
+        let main_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let side_commit = repo
+            .revparse_single("side")
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        std::fs::write(t.path.join("merged.env"), AWS).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("merged.env")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "merge side with secret",
+            &tree,
+            &[&main_commit, &side_commit],
+        )
+        .unwrap();
+
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some("merged.env")),
+            "expected merge commit secret to be detected, got {:?}",
+            scan.findings
+        );
     }
 
     #[tokio::test]

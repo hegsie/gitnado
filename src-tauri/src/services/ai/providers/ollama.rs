@@ -45,7 +45,7 @@ impl OllamaProvider {
     pub fn new(endpoint: String) -> Self {
         Self {
             endpoint,
-            client: reqwest::Client::new(),
+            client: super::build_ai_http_client(),
         }
     }
 }

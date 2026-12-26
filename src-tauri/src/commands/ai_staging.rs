@@ -600,7 +600,9 @@ pub async fn suggest_hunk_splits(
     let service = state.read().await;
 
     if guard_ai_request_for_tier(&service, crate::services::ai::AiTaskTier::ReasoningMerge).is_ok()
-        && service.has_available_provider().await
+        && service
+            .has_available_provider_for_tier(crate::services::ai::AiTaskTier::ReasoningMerge)
+            .await
     {
         if let Ok(response) = service
             .generate_text_for_feature(
@@ -1215,7 +1217,9 @@ pub async fn suggest_fixup_targets(
     let service = state.read().await;
 
     if guard_ai_request_for_tier(&service, crate::services::ai::AiTaskTier::ReasoningMerge).is_ok()
-        && service.has_available_provider().await
+        && service
+            .has_available_provider_for_tier(crate::services::ai::AiTaskTier::ReasoningMerge)
+            .await
     {
         let mut user_prompt = String::from("Current uncommitted changes:\n");
         user_prompt.push_str(truncate_at_char_boundary(&diff_summary, MAX_DIFF_BYTES / 2));

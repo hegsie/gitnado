@@ -1111,12 +1111,15 @@ export class GnToolbar extends LitElement {
   protected updated(changedProperties: Map<string, unknown>): void {
     super.updated(changedProperties);
     this.syncMenuEscapeListener();
-    if (changedProperties.has('openRepositories')) {
+    if (changedProperties.has('openRepositories') || changedProperties.has('settingsOpen')) {
       this.updateComplete.then(() => this.updateScrollButtons());
     }
     // Keep the active tab visible when activated from anywhere (keyboard
     // shortcut, command palette, dropdown) — not just direct clicks.
-    if (changedProperties.has('activeIndex') && this.activeIndex >= 0) {
+    if (
+      (changedProperties.has('activeIndex') && this.activeIndex >= 0) ||
+      changedProperties.has('settingsActive')
+    ) {
       this.updateComplete.then(() => {
         this.tabsContainer
           ?.querySelector('.tab.active')

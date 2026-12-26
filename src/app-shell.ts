@@ -361,6 +361,11 @@ export class AppShell extends LitElement {
         overflow: hidden;
       }
 
+      .main-content > gn-welcome {
+        flex: 1;
+        min-width: 0;
+      }
+
       .left-panel {
         display: flex;
         flex-direction: column;
@@ -1820,12 +1825,16 @@ export class AppShell extends LitElement {
       this.dialogVersion++;
     });
 
-    this.activeRepository = repositoryStore.getState().getActiveRepository();
+    const initialRepo = repositoryStore.getState().getActiveRepository();
+    if (initialRepo) {
+      this.activeRepository = initialRepo;
+    }
     this.unsubscribe = repositoryStore.subscribe((state) => {
       const newActiveRepo = state.getActiveRepository();
       const repoChanged = this.activeRepository?.repository.path !== newActiveRepo?.repository.path;
       this.activeRepository = newActiveRepo;
       if (repoChanged && newActiveRepo) this.settingsActive = false;
+      if (!newActiveRepo && dialogs.isOpen('settings')) this.settingsActive = true;
 
       // Repository-scoped menu items must be greyed out the moment the last
       // tab closes, and live again the moment one opens.
@@ -2262,15 +2271,15 @@ export class AppShell extends LitElement {
 
     // Register keyboard shortcuts
     registerDefaultShortcuts({
-      navigateUp: () => this.graphCanvas?.navigatePrevious?.(),
-      navigateDown: () => this.graphCanvas?.navigateNext?.(),
-      navigateFirst: () => this.graphCanvas?.navigateFirst?.(),
-      navigateLast: () => this.graphCanvas?.navigateLast?.(),
-      pageUp: () => this.graphCanvas?.navigatePageUp?.(),
-      pageDown: () => this.graphCanvas?.navigatePageDown?.(),
+      navigateUp: () => { if (!this.settingsActive) this.graphCanvas?.navigatePrevious?.(); },
+      navigateDown: () => { if (!this.settingsActive) this.graphCanvas?.navigateNext?.(); },
+      navigateFirst: () => { if (!this.settingsActive) this.graphCanvas?.navigateFirst?.(); },
+      navigateLast: () => { if (!this.settingsActive) this.graphCanvas?.navigateLast?.(); },
+      pageUp: () => { if (!this.settingsActive) this.graphCanvas?.navigatePageUp?.(); },
+      pageDown: () => { if (!this.settingsActive) this.graphCanvas?.navigatePageDown?.(); },
       selectCommit: () => {/* handled by graph canvas */},
-      stageAll: this.requiresRepository(() => this.handleStageAll()),
-      unstageAll: this.requiresRepository(() => this.handleUnstageAll()),
+      stageAll: this.requiresRepository(() => { if (!this.settingsActive) this.handleStageAll(); }),
+      unstageAll: this.requiresRepository(() => { if (!this.settingsActive) this.handleUnstageAll(); }),
       commit: () => {/* handled by commit panel */},
       refresh: () => this.handleRefresh(),
       search: () => this.handleToggleSearch(),
@@ -2578,9 +2587,29 @@ export class AppShell extends LitElement {
    * Hiding the left panel is refused while it hosts an open dialog — see
    * hasSidebarDialogOpen. Revealing it is always allowed.
    */
+  /** Switch focus back to the repository center pane when opening a repo view. */
+  activateRepositoryCenterPane(): void {
+    if (this.settingsActive) {
+      this.settingsActive = false;
+    }
+  }
+
+  /** Show or hide the output panel. Opening it switches off the Settings tab. */
+  toggleOutputPanel(): void {
+    const nextOpen = !dialogs.isOpen('outputPanel');
+    if (nextOpen) {
+      this.activateRepositoryCenterPane();
+    }
+    dialogs.setOpen('outputPanel', nextOpen);
+  }
+
   /** Show or hide the embedded terminal. Hiding never stops its shells. */
   toggleTerminalPanel(): void {
-    dialogs.setOpen('terminalPanel', !dialogs.isOpen('terminalPanel'));
+    const nextOpen = !dialogs.isOpen('terminalPanel');
+    if (nextOpen) {
+      this.activateRepositoryCenterPane();
+    }
+    dialogs.setOpen('terminalPanel', nextOpen);
   }
 
   /**
@@ -2589,6 +2618,7 @@ export class AppShell extends LitElement {
    * call a no-op, so the user still gets exactly one new terminal.
    */
   openNewTerminal(): void {
+    this.activateRepositoryCenterPane();
     dialogs.open('terminalPanel');
     void this.updateComplete.then(() => this.terminalPanel?.newTerminal());
   }
@@ -4827,6 +4857,7 @@ export class AppShell extends LitElement {
       this.openConflictDialogFromState(file.path);
       return;
     }
+    this.activateRepositoryCenterPane();
     // Close blame if open
     dialogs.close('blame');
     this.blameFile = null;
@@ -4846,6 +4877,7 @@ export class AppShell extends LitElement {
   }
 
   private handleCommitFileSelected(e: CustomEvent<{ commitOid: string; filePath: string }>): void {
+    this.activateRepositoryCenterPane();
     // Close blame if open
     dialogs.close('blame');
     this.blameFile = null;
@@ -5203,6 +5235,7 @@ export class AppShell extends LitElement {
   }
 
   private handleShowBlame(e: CustomEvent<{ filePath: string; commitOid?: string }>): void {
+    this.activateRepositoryCenterPane();
     // A fourth app-shell-owned gesture that unmounts the diff pane, and so the
     // inline editor with it — same teardown as the × and a tab switch.
     this.warnIfDiscardingEdits();
@@ -6138,6 +6171,7 @@ export class AppShell extends LitElement {
    * silently doing nothing. ALL reveal-in-graph flows must go through this.
    */
   revealCommitInGraph(oid: string): void {
+    this.activateRepositoryCenterPane();
     if (this.graphCanvas?.selectCommit(oid)) {
       return;
     }
@@ -6158,6 +6192,7 @@ export class AppShell extends LitElement {
   }
 
   private handleShowFileHistory(e: CustomEvent<{ filePath: string }>): void {
+    this.activateRepositoryCenterPane();
     // The center pane renders one view at a time — diff first, then blame,
     // then file history — while the right panel that raises this event stays
     // interactive underneath a diff. So opening history has to close whatever
@@ -6311,9 +6346,9 @@ export class AppShell extends LitElement {
         @manage-accounts=${this.handleManageAccounts}
       ></gn-toolbar>
 
-      ${this.activeRepository
-        ? html`
-            <div class="main-content">
+      <div class="main-content">
+        ${this.activeRepository
+          ? html`
               <aside
                 class="left-panel ${this.leftPanelVisible ? '' : 'hidden'}"
                 style="width: ${this.leftPanelWidth}px"
@@ -6518,37 +6553,52 @@ export class AppShell extends LitElement {
                     `
                   : ''}
               </main>
-              ${dialogs.isOpen('settings') ? this.renderSettingsPane() : nothing}
+            `
+          : nothing}
 
-              ${this.rightPanelVisible ? html`
-                <div
-                  class="resize-handle-h ${this.resizing === 'right' ? 'dragging' : ''}"
-                  @mousedown=${(e: MouseEvent) => this.handleResizeStart(e, 'right')}
-                ></div>
+        ${dialogs.isOpen('settings') ? this.renderSettingsPane() : nothing}
 
-                <aside
-                  class="right-panel"
-                  style="width: ${this.rightPanelWidth}px"
-                  @file-selected=${this.handleFileSelected}
-                  @select-commit=${this.handleSelectCommit}
-                  @commit-file-selected=${this.handleCommitFileSelected}
-                  @show-blame=${this.handleShowBlame}
-                  @show-file-history=${this.handleShowFileHistory}
-                  @copy-sha=${this.handleCopySha}
-                  @notes-changed=${this.handleNotesChanged}
-                  @repository-changed=${(e: CustomEvent<{ repositoryPath?: string }>) =>
-                    this.refreshConflictDialogRepo(e.detail?.repositoryPath ?? null)}
-                >
-                  <gn-right-panel
-                    .commit=${this.selectedCommit}
-                    .refs=${this.selectedCommitRefs}
-                    @open-settings=${this.handleOpenSettings}
-                    @tab-changed=${(e: CustomEvent) => { this.activeRightPanelTab = e.detail?.tab; }}
-                  ></gn-right-panel>
-                </aside>
-              ` : ''}
-            </div>
+        ${this.activeRepository && this.rightPanelVisible ? html`
+          <div
+            class="resize-handle-h ${this.resizing === 'right' ? 'dragging' : ''}"
+            @mousedown=${(e: MouseEvent) => this.handleResizeStart(e, 'right')}
+          ></div>
 
+          <aside
+            class="right-panel"
+            style="width: ${this.rightPanelWidth}px"
+            @file-selected=${this.handleFileSelected}
+            @select-commit=${this.handleSelectCommit}
+            @commit-file-selected=${this.handleCommitFileSelected}
+            @show-blame=${this.handleShowBlame}
+            @show-file-history=${this.handleShowFileHistory}
+            @copy-sha=${this.handleCopySha}
+            @notes-changed=${this.handleNotesChanged}
+            @repository-changed=${(e: CustomEvent<{ repositoryPath?: string }>) =>
+              this.refreshConflictDialogRepo(e.detail?.repositoryPath ?? null)}
+          >
+            <gn-right-panel
+              .commit=${this.selectedCommit}
+              .refs=${this.selectedCommitRefs}
+              @open-settings=${this.handleOpenSettings}
+              @tab-changed=${(e: CustomEvent) => { this.activeRightPanelTab = e.detail?.tab; }}
+            ></gn-right-panel>
+          </aside>
+        ` : nothing}
+
+        ${!this.activeRepository && !(this.settingsActive && dialogs.isOpen('settings'))
+          ? html`<gn-welcome
+            .dragActive=${this.fileDragActive}
+            @open-workspace-manager=${() => { dialogs.open('workspaceManager'); }}
+            @open-profile-manager=${() => { dialogs.open('profileManager'); }}
+            @open-repository-scan=${this.handleOpenRepositoryScan}
+            @manage-accounts=${this.handleManageAccounts}
+          ></gn-welcome>`
+          : nothing}
+      </div>
+
+      ${this.activeRepository
+        ? html`
             <footer class="status-bar">
               <div class="status-bar-left">
                 <span class="status-repo-path" title="${this.activeRepository.repository.path}">${this.activeRepository.repository.path}</span>
@@ -6567,15 +6617,7 @@ export class AppShell extends LitElement {
               ></gn-context-dashboard>
             </footer>
           `
-        : this.settingsActive && dialogs.isOpen('settings')
-          ? html`<div class="main-content">${this.renderSettingsPane()}</div>`
-          : html`<gn-welcome
-            .dragActive=${this.fileDragActive}
-            @open-workspace-manager=${() => { dialogs.open('workspaceManager'); }}
-            @open-profile-manager=${() => { dialogs.open('profileManager'); }}
-            @open-repository-scan=${this.handleOpenRepositoryScan}
-            @manage-accounts=${this.handleManageAccounts}
-          ></gn-welcome>`}
+        : nothing}
 
       ${dialogs.isOpen('conflict') && this.conflictDialogConfig
         ? html`

@@ -68,7 +68,9 @@ export interface PaletteCommandHost {
   openIntegrationStandalone(type: IntegrationType): void;
   refreshConflictDialogRepo(pinnedPath: string | null): void;
   revealCommitInGraph(oid: string): void;
+  activateRepositoryCenterPane(): void;
   toggleLeftPanel(): void;
+  toggleOutputPanel(): void;
   toggleTerminalPanel(): void;
   openNewTerminal(): void;
 }
@@ -120,6 +122,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       category: 'navigation',
       icon: 'commit',
       action: shell.requiresRepository(() => {
+        shell.activateRepositoryCenterPane();
         if (shell.graphCanvas?.jumpToHead()) {
           return;
         }
@@ -141,9 +144,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       // The panel is rendered only inside the active-repository layout, so
       // toggling it with nothing open would flip a flag no one can see — and
       // pop the panel open on the next repository the user opened.
-      action: shell.requiresRepository(() => {
-        dialogs.setOpen('outputPanel', !dialogs.isOpen('outputPanel'));
-      }),
+      action: shell.requiresRepository(() => shell.toggleOutputPanel()),
     },
     {
       id: 'toggle-terminal',

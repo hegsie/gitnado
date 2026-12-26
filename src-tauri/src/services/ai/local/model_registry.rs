@@ -157,7 +157,7 @@ impl Default for ModelRegistry {
                     sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
                         .to_string(),
                     size_bytes: 5_680_522_464,
-                    min_ram_bytes: 16 * GB,
+                    min_ram_bytes: 32 * GB,
                     tier: ModelTier::Pro,
                     architecture: "qwen35".to_string(),
                     context_length: 8192,
@@ -170,7 +170,7 @@ impl Default for ModelRegistry {
                     sha256: "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
                         .to_string(),
                     size_bytes: 4_683_073_536,
-                    min_ram_bytes: 16 * GB,
+                    min_ram_bytes: 32 * GB,
                     tier: ModelTier::Pro,
                     architecture: "qwen2".to_string(),
                     context_length: 8192,
@@ -193,15 +193,32 @@ impl Default for ModelRegistry {
     }
 }
 
+/// Resolve legacy or deduplicated model IDs to their canonical registry ID.
+pub fn canonical_model_id(id: &str) -> &str {
+    match id {
+        "gemma-3-4b-it-q4km" => "gemma-3-4b-q4km",
+        other => other,
+    }
+}
+
+/// Legacy on-disk directory IDs that map to `canonical_id`.
+pub fn legacy_model_ids(canonical_id: &str) -> &'static [&'static str] {
+    match canonical_id {
+        "gemma-3-4b-q4km" => &["gemma-3-4b-it-q4km"],
+        _ => &[],
+    }
+}
+
 impl ModelRegistry {
     /// Get all known models
     pub fn get_all(&self) -> &[ModelEntry] {
         &self.models
     }
 
-    /// Get a model by its ID
+    /// Get a model by its ID (accepting legacy aliases)
     pub fn get_by_id(&self, id: &str) -> Option<&ModelEntry> {
-        self.models.iter().find(|m| m.id == id)
+        let canonical = canonical_model_id(id);
+        self.models.iter().find(|m| m.id == canonical)
     }
 
     /// Get all models matching a tier
@@ -317,8 +334,10 @@ mod tests {
         assert!(qwen14.is_some());
         assert_eq!(qwen14.unwrap().tier, ModelTier::Pro);
 
-        // Duplicate gemma-3-4b-it-q4km entry was removed
-        assert!(reg.get_by_id("gemma-3-4b-it-q4km").is_none());
+        // Legacy duplicate gemma-3-4b-it-q4km resolves via alias to canonical gemma-3-4b-q4km
+        let legacy_alias = reg.get_by_id("gemma-3-4b-it-q4km");
+        assert!(legacy_alias.is_some());
+        assert_eq!(legacy_alias.unwrap().id, "gemma-3-4b-q4km");
     }
 
     #[test]

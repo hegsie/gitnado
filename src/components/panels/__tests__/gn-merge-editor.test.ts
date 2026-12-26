@@ -23,7 +23,7 @@ const invokeHistory: Array<{ command: string; args?: unknown }> = [];
 };
 
 // ── Imports (after Tauri mock) ─────────────────────────────────────────────
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import '../gn-merge-editor.ts';
 import type { GnMergeEditor } from '../gn-merge-editor.ts';
 import type { ConflictFile } from '../../../types/git.types.ts';
@@ -4819,9 +4819,11 @@ describe('gn-merge-editor', () => {
     it('re-checks merge tool availability when settings-changed fires while mounted', async () => {
       setupDefaultMocks();
       const baseMock = mockInvoke;
+      let checks = 0;
       let configured = false;
       mockInvoke = async (command: string, args?: unknown) => {
         if (command === 'get_merge_tool_config') {
+          checks++;
           return configured ? { toolName: 'meld', toolCmd: null } : { toolName: null, toolCmd: null };
         }
         return baseMock(command, args);
@@ -4830,12 +4832,15 @@ describe('gn-merge-editor', () => {
       const el = await renderEditor();
       el.repositoryPath = REPO_PATH;
       await el.updateComplete;
-      await new Promise((r) => setTimeout(r, 10));
+      await waitUntil(() => checks >= 1, 'initial merge tool check completed');
       expect((el as unknown as { hasMergeTool: boolean }).hasMergeTool).to.be.false;
 
       configured = true;
       window.dispatchEvent(new CustomEvent('settings-changed'));
-      await new Promise((r) => setTimeout(r, 10));
+      await waitUntil(
+        () => (el as unknown as { hasMergeTool: boolean }).hasMergeTool === true,
+        'merge tool availability refreshed after settings-changed',
+      );
       expect((el as unknown as { hasMergeTool: boolean }).hasMergeTool).to.be.true;
     });
   });

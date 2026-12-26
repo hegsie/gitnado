@@ -483,21 +483,34 @@ export class GnAiRoutingLedger extends LitElement {
                   )}
                 </div>
                 ${selectedProvider
-                  ? html`
-                      <input
-                        type="text"
-                        class="tier-model-input"
-                        data-tier=${meta.tier}
-                        placeholder="Model override (optional)"
-                        .value=${selectedModel}
-                        @change=${(e: Event) =>
-                          this.handleTierModelChange(
-                            meta.tier,
-                            (e.target as HTMLInputElement).value,
-                          )}
-                        style="width: 150px;"
-                      />
-                    `
+                  ? (() => {
+                      const providerModels =
+                        this.providers.find((p) => p.providerType === selectedProvider)?.models ?? [];
+                      const listId = `tier-models-${meta.tier}`;
+                      return html`
+                        <input
+                          type="text"
+                          class="tier-model-input"
+                          data-tier=${meta.tier}
+                          list=${providerModels.length > 0 ? listId : nothing}
+                          placeholder="Model override (optional)"
+                          .value=${selectedModel}
+                          @change=${(e: Event) =>
+                            this.handleTierModelChange(
+                              meta.tier,
+                              (e.target as HTMLInputElement).value,
+                            )}
+                          style="width: 150px;"
+                        />
+                        ${providerModels.length > 0
+                          ? html`
+                              <datalist id=${listId}>
+                                ${providerModels.map((m) => html`<option value=${m}></option>`)}
+                              </datalist>
+                            `
+                          : nothing}
+                      `;
+                    })()
                   : nothing}
               </div>
             </div>

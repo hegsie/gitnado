@@ -87,10 +87,17 @@ pub async fn test_ai_provider(
     state: State<'_, AiState>,
     provider_type: AiProviderType,
 ) -> Result<bool> {
-    let service = state.read().await;
-    crate::services::security::guard_endpoint(&service.endpoint_for(provider_type))?;
-    service
-        .test_provider(provider_type)
+    let (endpoint, provider) = {
+        let service = state.read().await;
+        let endpoint = service.endpoint_for(provider_type);
+        let provider = service
+            .provider_handle(provider_type)
+            .map_err(GitnadoError::OperationFailed)?;
+        (endpoint, provider)
+    };
+    crate::services::security::guard_endpoint(&endpoint)?;
+    provider
+        .verify_connection()
         .await
         .map_err(GitnadoError::OperationFailed)
 }

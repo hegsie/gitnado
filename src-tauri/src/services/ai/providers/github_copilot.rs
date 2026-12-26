@@ -65,7 +65,7 @@ impl GithubCopilotProvider {
         Self {
             endpoint,
             api_key,
-            client: reqwest::Client::new(),
+            client: super::build_ai_http_client(),
         }
     }
 
@@ -99,11 +99,12 @@ impl AiProvider for GithubCopilotProvider {
         let Some(api_key) = self.api_key.as_deref() else {
             return Ok(false);
         };
+        let auth_header = super::sensitive_header(&format!("Bearer {}", api_key))?;
 
         let response = self
             .client
             .get(self.models_url())
-            .header("Authorization", format!("Bearer {}", api_key))
+            .header("Authorization", auth_header)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
@@ -311,20 +312,25 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    async fn spawn_status_server(status_line: &'static str) -> String {
+    async fn spawn_status_server(
+        status_line: &'static str,
+        extra_headers: &'static str,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = socket.read(&mut buf).await;
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
                 let response = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+                    "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
                 );
                 let _ = socket.write_all(response.as_bytes()).await;
             }
         });
-        format!("http://{}", addr)
+        (format!("http://{}", addr), rx)
     }
 
     #[test]
@@ -342,19 +348,43 @@ mod tests {
         let missing = GithubCopilotProvider::new("http://127.0.0.1:1".to_string(), None);
         assert_eq!(missing.verify_connection().await.unwrap(), false);
 
-        let ok_url = spawn_status_server("200 OK").await;
+        let (ok_url, ok_req) = spawn_status_server("200 OK", "").await;
         let ok_provider = GithubCopilotProvider::new(ok_url, Some("ghp_valid".to_string()));
         assert_eq!(ok_provider.verify_connection().await.unwrap(), true);
+        let raw_req = ok_req.await.unwrap();
+        assert!(raw_req.starts_with("GET /models "));
+        assert!(raw_req
+            .to_ascii_lowercase()
+            .contains("authorization: bearer ghp_valid"));
 
         for status in ["401 Unauthorized", "403 Forbidden"] {
-            let url = spawn_status_server(status).await;
+            let (url, _) = spawn_status_server(status, "").await;
             let provider = GithubCopilotProvider::new(url, Some("bad".to_string()));
             assert_eq!(provider.verify_connection().await.unwrap(), false);
         }
 
-        let err_url = spawn_status_server("500 Internal Server Error").await;
+        let (err_url, _) = spawn_status_server("500 Internal Server Error", "").await;
         let err_provider = GithubCopilotProvider::new(err_url, Some("ghp_valid".to_string()));
         assert!(err_provider.verify_connection().await.is_err());
+
+        // Redirects must never be followed
+        let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sink_addr = sink.local_addr().unwrap();
+        let sink_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sink_hit_clone = sink_hit.clone();
+        let sink_task = tokio::spawn(async move {
+            if sink.accept().await.is_ok() {
+                sink_hit_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let loc: &'static str =
+            Box::leak(format!("Location: http://{}/steal\r\n", sink_addr).into_boxed_str());
+        let (redir_url, _) = spawn_status_server("307 Temporary Redirect", loc).await;
+        let redir_provider =
+            GithubCopilotProvider::new(redir_url, Some("ghp_secret".to_string()));
+        assert!(redir_provider.verify_connection().await.is_err());
+        sink_task.abort();
+        assert!(!sink_hit.load(std::sync::atomic::Ordering::SeqCst));
 
         let unreachable =
             GithubCopilotProvider::new("http://127.0.0.1:1".to_string(), Some("t".to_string()));

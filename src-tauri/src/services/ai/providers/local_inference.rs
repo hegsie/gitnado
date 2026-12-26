@@ -402,8 +402,28 @@ impl AiProvider for LocalInferenceProvider {
             .map(|m| m.architecture.as_str())
             .unwrap_or("llama");
         let prompt = format_prompt(arch, system_prompt, user_prompt);
-        engine.generate(&prompt, max_tokens.unwrap_or(512)).await
+        let raw = engine.generate(&prompt, max_tokens.unwrap_or(512)).await?;
+        Ok(strip_think_blocks(&raw))
     }
+}
+
+/// Strip `<think>...</think>` reasoning blocks (and any unclosed leading `<think>`)
+/// emitted by hybrid-reasoning models such as Qwen 3.5 before downstream parsing.
+fn strip_think_blocks(text: &str) -> String {
+    let mut remaining = text;
+    let mut out = String::with_capacity(text.len());
+    while let Some(start) = remaining.find("<think>") {
+        out.push_str(&remaining[..start]);
+        let after_open = &remaining[start + "<think>".len()..];
+        if let Some(end) = after_open.find("</think>") {
+            remaining = &after_open[end + "</think>".len()..];
+        } else {
+            // Unclosed <think> block consumed the token budget; drop it
+            return out.trim().to_string();
+        }
+    }
+    out.push_str(remaining);
+    out.trim().to_string()
 }
 
 /// Extract per-file diffs from a unified diff string.
@@ -495,7 +515,8 @@ struct FileDiff {
 /// Strips preamble like "Here is the description:", bullet markers, quotes,
 /// and takes only the first meaningful line.
 fn clean_bullet_text(text: &str) -> String {
-    let text = text.trim();
+    let stripped = strip_think_blocks(text);
+    let text = stripped.trim();
 
     // Take only the first non-empty, meaningful line
     let line = text
@@ -544,7 +565,8 @@ fn clean_bullet_text(text: &str) -> String {
 /// Strips leading bullet markers, quotes, backticks, and preamble so we get
 /// a clean conventional-commit summary line.
 fn clean_summary_line(response: &str) -> String {
-    let line = response
+    let stripped = strip_think_blocks(response);
+    let line = stripped
         .lines()
         .map(|l| l.trim())
         .find(|l| !l.is_empty())
@@ -929,6 +951,42 @@ mod tests {
         assert!(format_prompt("phi", "sys", "usr").contains("<|assistant|>"));
         assert_eq!(format_prompt("mistral", "sys", "usr"), "[INST] sys\n\nusr [/INST]");
         assert_eq!(format_prompt("other", "sys", "usr"), "sys\n\nusr");
+    }
+
+    #[test]
+    fn test_strip_think_blocks_and_cleaning() {
+        assert_eq!(
+            strip_think_blocks("<think>\nstep 1\n</think>\nAdds validation"),
+            "Adds validation"
+        );
+        assert_eq!(
+            strip_think_blocks("<think>unclosed reasoning"),
+            ""
+        );
+        assert_eq!(
+            clean_bullet_text("<think>\nreasoning\n</think>\nAdds validation"),
+            "Adds validation"
+        );
+        assert_eq!(
+            clean_summary_line("<think>\nreasoning\n</think>\nfeat: add validation"),
+            "feat: add validation"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_generate_commit_message_strips_qwen35_think_block() {
+        let provider = LocalInferenceProvider::new();
+        let engine = MockEngine::new("<think>\nAnalyzing diff...\n</think>\nAdds request validation")
+            .with_meta(LoadedModelMeta {
+                tier: ModelTier::Pro,
+                architecture: "qwen35".to_string(),
+                context_length: 8192,
+            });
+        provider.set_engine(Box::new(engine)).await;
+
+        let diff = "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,1 +1,2 @@\n+validate();";
+        let msg = provider.generate_commit_message(diff, None).await.unwrap();
+        assert_eq!(msg.summary, "Adds request validation");
     }
 
     #[tokio::test]
