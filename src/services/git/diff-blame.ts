@@ -70,10 +70,12 @@ export async function getFileDiff(
 export async function getCommitFiles(
   repoPath: string,
   commitOid: string,
+  parentOid?: string,
 ): Promise<CommandResult<CommitFileEntry[]>> {
   return invokeCommand<CommitFileEntry[]>("get_commit_files", {
     path: repoPath,
     commitOid,
+    parentOid,
   });
 }
 
@@ -83,10 +85,12 @@ export async function getCommitFileDiff(
   filePath: string,
   maxLines?: number,
   options?: DiffRenderOptions,
-): Promise<CommandResult<DiffFile>> {
-  return invokeCommand<DiffFile>("get_commit_file_diff", {
+  parentOid?: string,
+): Promise<CommandResult<DiffFile | null>> {
+  return invokeCommand<DiffFile | null>("get_commit_file_diff", {
     path: repoPath,
     commitOid,
+    parentOid,
     filePath,
     maxLines,
     contextLines: options?.contextLines,
@@ -191,12 +195,16 @@ export async function getImageVersions(
   filePath: string,
   staged?: boolean,
   commitOid?: string,
+  parentOid?: string,
+  oldPath?: string,
 ): Promise<CommandResult<ImageVersions>> {
   return invokeCommand<ImageVersions>("get_image_versions", {
     path: repoPath,
     filePath,
     staged,
     commitOid,
+    parentOid,
+    oldPath,
   });
 }
 
@@ -689,12 +697,16 @@ export async function launchDiffTool(
   filePath: string,
   staged?: boolean,
   commit?: string,
+  parentOid?: string,
+  oldPath?: string,
 ): Promise<CommandResult<DiffToolResult>> {
   return invokeCommand<DiffToolResult>("launch_diff_tool", {
     path,
     filePath,
     staged,
     commit,
+    parentOid,
+    oldPath,
   });
 }
 

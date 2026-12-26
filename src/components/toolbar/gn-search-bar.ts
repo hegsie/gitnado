@@ -21,6 +21,71 @@ export interface FilterPreset {
   filter: SearchFilter;
 }
 
+export interface ParsedSearchQuery {
+  query: string;
+  author: string;
+  dateFrom: string;
+  dateTo: string;
+  filePath: string;
+  branch: string;
+}
+
+const STRUCTURED_OPERATOR_REGEX =
+  /(?:^|\s)(author|path|file|branch|ref|after|from|since|before|to|until):(?:"([^"]+)"|'([^']+)'|(\S+))/gi;
+
+/**
+ * Parse inline structured search operators (e.g. `author:"Jane Doe"`, `path:src/`,
+ * `branch:main`, `after:2025-01-01`, `before:2025-12-31`) from the raw search input.
+ */
+export function parseStructuredSearchQuery(rawQuery: string): ParsedSearchQuery {
+  let author = '';
+  let dateFrom = '';
+  let dateTo = '';
+  let filePath = '';
+  let branch = '';
+  let matchedAny = false;
+
+  const remaining = rawQuery.replace(
+    STRUCTURED_OPERATOR_REGEX,
+    (full, rawKey: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
+      const key = rawKey.toLowerCase();
+      const val = (doubleQuoted ?? singleQuoted ?? unquoted) as string;
+      if (key === 'author') {
+        matchedAny = true;
+        author = val;
+      } else if (key === 'path' || key === 'file') {
+        matchedAny = true;
+        filePath = val;
+      } else if (key === 'branch' || key === 'ref') {
+        matchedAny = true;
+        branch = val;
+      } else if (key === 'after' || key === 'from' || key === 'since') {
+        if (!Number.isFinite(Date.parse(val))) {
+          return full;
+        }
+        matchedAny = true;
+        dateFrom = val;
+      } else {
+        if (!Number.isFinite(Date.parse(val))) {
+          return full;
+        }
+        matchedAny = true;
+        dateTo = val;
+      }
+      return ' ';
+    },
+  );
+
+  return {
+    query: matchedAny ? remaining.replace(/\s+/g, ' ').trim() : rawQuery,
+    author,
+    dateFrom,
+    dateTo,
+    filePath,
+    branch,
+  };
+}
+
 @customElement('gn-search-bar')
 export class GnSearchBar extends LitElement {
   static styles = [
@@ -34,19 +99,20 @@ export class GnSearchBar extends LitElement {
         display: flex;
         align-items: center;
         gap: 8px;
-        background: var(--input-background);
-        border: 1px solid var(--border-color);
-        border-radius: 6px;
-        padding: 4px 8px;
-        transition: border-color 0.2s;
+        background: var(--color-bg-primary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        padding: 2px 8px;
+        transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
       }
 
       .search-container:focus-within {
-        border-color: var(--accent-color);
+        border-color: var(--color-primary);
+        box-shadow: 0 0 0 2px var(--color-primary-bg);
       }
 
       .search-icon {
-        color: var(--text-secondary);
+        color: var(--color-text-tertiary);
         flex-shrink: 0;
       }
 
@@ -54,15 +120,15 @@ export class GnSearchBar extends LitElement {
         flex: 1;
         border: none;
         background: transparent;
-        color: var(--text-primary);
-        font-size: 13px;
-        padding: 6px 0;
+        color: var(--color-text-primary);
+        font-size: var(--font-size-sm);
+        padding: 5px 0;
         outline: none;
-        min-width: 150px;
+        min-width: 0;
       }
 
       input::placeholder {
-        color: var(--text-tertiary);
+        color: var(--color-text-muted);
       }
 
       .clear-btn {
@@ -73,60 +139,62 @@ export class GnSearchBar extends LitElement {
         height: 20px;
         border: none;
         background: transparent;
-        color: var(--text-secondary);
+        color: var(--color-text-secondary);
         cursor: pointer;
-        border-radius: 3px;
+        border-radius: var(--radius-sm);
         padding: 0;
       }
 
       .clear-btn:hover {
-        background: var(--hover-background);
-        color: var(--text-primary);
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
       }
 
       .filter-btn {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 28px;
-        height: 28px;
+        width: 26px;
+        height: 26px;
         border: none;
         background: transparent;
-        color: var(--text-secondary);
+        color: var(--color-text-secondary);
         cursor: pointer;
-        border-radius: 4px;
+        border-radius: var(--radius-sm);
       }
 
       .filter-btn:hover {
-        background: var(--hover-background);
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
       }
 
       .filter-btn.active {
-        color: var(--accent-color);
-        background: var(--accent-background);
+        color: var(--color-primary);
+        background: var(--color-primary-bg);
       }
 
       .semantic-btn {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 28px;
-        height: 28px;
+        width: 26px;
+        height: 26px;
         border: none;
         background: transparent;
-        color: var(--text-secondary);
+        color: var(--color-text-secondary);
         cursor: pointer;
-        border-radius: 4px;
+        border-radius: var(--radius-sm);
         font-size: 14px;
       }
 
       .semantic-btn:hover {
-        background: var(--hover-background);
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
       }
 
       .semantic-btn.active {
-        color: var(--accent-color);
-        background: var(--accent-background);
+        color: var(--color-primary);
+        background: var(--color-primary-bg);
       }
 
       .filters-panel {
@@ -135,11 +203,11 @@ export class GnSearchBar extends LitElement {
         left: 0;
         right: 0;
         margin-top: 4px;
-        background: var(--panel-background);
-        border: 1px solid var(--border-color);
-        border-radius: 6px;
+        background: var(--color-bg-secondary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
         padding: 12px;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        box-shadow: var(--shadow-md);
         z-index: 100;
       }
 
@@ -155,24 +223,26 @@ export class GnSearchBar extends LitElement {
       }
 
       .filter-label {
-        font-size: 12px;
-        color: var(--text-secondary);
+        font-size: var(--font-size-xs);
+        color: var(--color-text-secondary);
         min-width: 60px;
       }
 
       .filter-input {
         flex: 1;
+        min-width: 0;
         padding: 6px 8px;
-        border: 1px solid var(--border-color);
-        border-radius: 4px;
-        background: var(--input-background);
-        color: var(--text-primary);
-        font-size: 12px;
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        background: var(--color-bg-primary);
+        color: var(--color-text-primary);
+        font-size: var(--font-size-xs);
       }
 
-      .filter-input:focus {
-        outline: none;
-        border-color: var(--accent-color);
+      .filter-input:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: -1px;
+        border-color: var(--color-primary);
       }
 
       .filter-actions {
@@ -181,15 +251,15 @@ export class GnSearchBar extends LitElement {
         gap: 8px;
         margin-top: 12px;
         padding-top: 12px;
-        border-top: 1px solid var(--border-color);
+        border-top: 1px solid var(--color-border);
       }
 
       .filter-actions button {
         padding: 6px 12px;
-        border-radius: 4px;
-        font-size: 12px;
+        border-radius: var(--radius-sm);
+        font-size: var(--font-size-xs);
         cursor: pointer;
-        border: 1px solid var(--border-color);
+        border: 1px solid var(--color-border);
         background: var(--button-background);
         color: var(--text-primary);
       }
@@ -277,6 +347,7 @@ export class GnSearchBar extends LitElement {
   @property({ type: Number }) resultCount = 0;
   @property({ type: Boolean }) showResultCount = false;
   @property({ type: Boolean }) semanticAvailable = false;
+  @property({ attribute: false }) historyFilter: SearchFilter | null = null;
 
   @state() private query = '';
   @state() private author = '';
@@ -338,15 +409,22 @@ export class GnSearchBar extends LitElement {
   }
 
   private loadPreset(preset: FilterPreset): void {
-    this.query = preset.filter.query;
-    this.author = preset.filter.author;
-    this.dateFrom = preset.filter.dateFrom;
-    this.dateTo = preset.filter.dateTo;
-    this.filePath = preset.filter.filePath;
-    this.branch = preset.filter.branch;
-    // Restore search mode; older presets may lack the field, so default to keyword.
-    this.searchMode = preset.filter.searchMode ?? 'keyword';
+    this.restoreFilter(preset.filter);
     this.emitSearch();
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('historyFilter')) this.restoreFilter(this.historyFilter);
+  }
+
+  private restoreFilter(filter: SearchFilter | null): void {
+    this.query = filter?.query ?? '';
+    this.author = filter?.author ?? '';
+    this.dateFrom = filter?.dateFrom ?? '';
+    this.dateTo = filter?.dateTo ?? '';
+    this.filePath = filter?.filePath ?? '';
+    this.branch = filter?.branch ?? '';
+    this.searchMode = filter?.searchMode ?? 'keyword';
   }
 
   private deletePreset(id: string): void {
@@ -374,6 +452,10 @@ export class GnSearchBar extends LitElement {
 
   private handleKeyDown(e: KeyboardEvent): void {
     if (e.key === 'Escape') {
+      if (this.showFilters) {
+        this.showFilters = false;
+        return;
+      }
       this.query = '';
       this.emitSearch();
       this.inputEl?.blur();
@@ -437,13 +519,14 @@ export class GnSearchBar extends LitElement {
   }
 
   private emitSearch(): void {
+    const parsed = parseStructuredSearchQuery(this.query);
     const filter: SearchFilter = {
-      query: this.query,
-      author: this.author,
-      dateFrom: this.dateFrom,
-      dateTo: this.dateTo,
-      filePath: this.filePath,
-      branch: this.branch,
+      query: parsed.query,
+      author: this.author || parsed.author,
+      dateFrom: this.dateFrom || parsed.dateFrom,
+      dateTo: this.dateTo || parsed.dateTo,
+      filePath: this.filePath || parsed.filePath,
+      branch: this.branch || parsed.branch,
       searchMode: this.searchMode,
     };
 
@@ -457,7 +540,19 @@ export class GnSearchBar extends LitElement {
   }
 
   private hasActiveFilters(): boolean {
-    return !!(this.author || this.dateFrom || this.dateTo || this.filePath || this.branch);
+    const parsed = parseStructuredSearchQuery(this.query);
+    return !!(
+      this.author ||
+      this.dateFrom ||
+      this.dateTo ||
+      this.filePath ||
+      this.branch ||
+      parsed.author ||
+      parsed.dateFrom ||
+      parsed.dateTo ||
+      parsed.filePath ||
+      parsed.branch
+    );
   }
 
   render() {
@@ -467,13 +562,14 @@ export class GnSearchBar extends LitElement {
     return html`
       <div class="wrapper">
         <div class="search-container">
-          <svg class="search-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <svg class="search-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"/>
           </svg>
 
           <input
             type="text"
-            placeholder="${this.searchMode === 'semantic' ? 'Search commits by meaning...' : 'Search commits...'}"
+            aria-label="${this.searchMode === 'semantic' ? 'Search commits by meaning' : 'Search commits'}"
+            placeholder="${this.searchMode === 'semantic' ? 'Search commits by meaning…' : 'Search commits…'}"
             .value=${this.query}
             @input=${this.handleInput}
             @keydown=${this.handleKeyDown}
@@ -485,8 +581,8 @@ export class GnSearchBar extends LitElement {
 
           ${hasQuery || hasFilters
             ? html`
-                <button class="clear-btn" @click=${this.handleClear} title="Clear search">
-                  <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+                <button class="clear-btn" @click=${this.handleClear} title="Clear search" aria-label="Clear search">
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
                     <path d="M6 4.586L1.707.293A1 1 0 00.293 1.707L4.586 6 .293 10.293a1 1 0 101.414 1.414L6 7.414l4.293 4.293a1 1 0 001.414-1.414L7.414 6l4.293-4.293A1 1 0 0010.293.293L6 4.586z"/>
                   </svg>
                 </button>
@@ -498,8 +594,9 @@ export class GnSearchBar extends LitElement {
               class="semantic-btn ${this.searchMode === 'semantic' ? 'active' : ''}"
               @click=${this.toggleSearchMode}
               title="${this.searchMode === 'semantic' ? 'Switch to keyword search' : 'Switch to semantic search'}"
+              aria-label="${this.searchMode === 'semantic' ? 'Switch to keyword search' : 'Switch to semantic search'}"
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                 <path d="M8 1a3.5 3.5 0 0 0-3.5 3.5c0 1.193.603 2.26 1.5 2.898V9.5a1 1 0 0 0 .293.707l1 1a1 1 0 0 0 1.414 0l1-1A1 1 0 0 0 10 9.5V7.398A3.496 3.496 0 0 0 11.5 4.5 3.5 3.5 0 0 0 8 1zm0 1.5a2 2 0 0 1 2 2 2 2 0 0 1-2 2 2 2 0 0 1-2-2 2 2 0 0 1 2-2zM5.5 12a.5.5 0 0 0 0 1h5a.5.5 0 0 0 0-1h-5zm1 2a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1h-3z"/>
               </svg>
             </button>
@@ -509,8 +606,10 @@ export class GnSearchBar extends LitElement {
             class="filter-btn ${hasFilters ? 'active' : ''}"
             @click=${this.toggleFilters}
             title="Advanced filters"
+            aria-label="Advanced filters"
+            aria-expanded=${this.showFilters ? 'true' : 'false'}
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
               <path d="M1.5 1.5A.5.5 0 0 1 2 1h12a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.128.334L10 8.692V13.5a.5.5 0 0 1-.342.474l-3 1A.5.5 0 0 1 6 14.5V8.692L1.628 3.834A.5.5 0 0 1 1.5 3.5v-2z"/>
             </svg>
           </button>
@@ -518,7 +617,18 @@ export class GnSearchBar extends LitElement {
 
         ${this.showFilters
           ? html`
-              <div class="filters-panel">
+              <div
+                class="filters-panel"
+                role="region"
+                aria-label="Search filters"
+                @keydown=${(e: KeyboardEvent) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    this.showFilters = false;
+                    this.inputEl?.focus();
+                  }
+                }}
+              >
                 <div class="filter-row">
                   <span class="filter-label">Author</span>
                   <input

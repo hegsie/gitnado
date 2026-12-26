@@ -738,7 +738,7 @@ test.describe('Output Panel - In-app integration', () => {
 
     await startCommandCapture(page);
     await injectCommandHang(page, 'fetch');
-    await page.locator('gn-context-dashboard').getByRole('button', { name: /Fetch/i }).click();
+    await page.locator('gn-toolbar').getByRole('button', { name: /Fetch/i }).click();
     await waitForCommand(page, 'fetch');
 
     await page.locator('gn-progress-indicator .cancel-btn').click();

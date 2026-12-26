@@ -301,11 +301,8 @@ test.describe('Commit - Button State', () => {
     const stagedCount = await rightPanel.getStagedCount();
     expect(stagedCount).toBe(0);
 
-    // Verify UI: commit message should be cleared
-    await expect(rightPanel.commitMessage).toHaveValue('');
-
-    // Verify UI: commit button should be disabled again (no staged files, no message)
-    await expect(rightPanel.commitButton).toBeDisabled();
+    // Verify UI: on a now-clean working tree, the commit composer collapses to the quiet Amend trigger
+    await expect(page.locator('gn-right-panel .composer-expand-btn')).toBeVisible();
   });
 });
 
@@ -341,12 +338,10 @@ test.describe('Commit - UI Outcome Verification', () => {
       return countEl?.textContent?.trim() === '0' || !countEl;
     });
 
-    // Verify staged files list is empty
+    // Verify staged files list is empty and composer collapsed cleanly
     const finalStaged = await rightPanel.getStagedCount();
     expect(finalStaged).toBe(0);
-
-    // Verify commit message textarea is cleared
-    await expect(rightPanel.commitMessage).toHaveValue('');
+    await expect(page.locator('gn-right-panel .composer-expand-btn')).toBeVisible();
   });
 
   test('should populate previous commit message when amend is toggled on', async ({ page }) => {
@@ -364,11 +359,8 @@ test.describe('Commit - UI Outcome Verification', () => {
     // Now perform the amend commit
     await rightPanel.commitButton.click();
 
-    // After successful amend, the amend checkbox should be unchecked
-    await expect(amendCheckbox).not.toBeChecked();
-
-    // The commit message area should be cleared after successful commit
-    await expect(rightPanel.commitMessage).toHaveValue('');
+    // After successful amend on a clean tree, the composer collapses cleanly
+    await expect(page.locator('gn-right-panel .composer-expand-btn')).toBeVisible();
   });
 
   test('should disable commit button when message is empty', async () => {

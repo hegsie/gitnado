@@ -9,6 +9,8 @@ use crate::error::Result;
 use crate::models::diff::{get_image_type, is_image_file};
 use crate::models::{DiffFile, DiffHunk, DiffLine, DiffLineOrigin, FileStatus};
 
+pub mod comparison;
+
 /// Apply whitespace and algorithm options to a git2::DiffOptions
 fn apply_diff_options(
     opts: &mut git2::DiffOptions,
@@ -702,13 +704,14 @@ pub struct CommitFileEntry {
 }
 
 /// Get list of files changed in a commit
-#[command]
-pub async fn get_commit_files(path: String, commit_oid: String) -> Result<Vec<CommitFileEntry>> {
+pub(crate) async fn get_commit_files(
+    path: String,
+    comparison: impl Into<comparison::CommitComparison>,
+) -> Result<Vec<CommitFileEntry>> {
+    let comparison = comparison.into();
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
-        let commit = repo.find_commit(git2::Oid::from_str(&commit_oid)?)?;
-
-        let parent = commit.parent(0).ok();
+        let (commit, parent) = comparison.resolve(&repo)?;
         let parent_tree = parent.as_ref().map(|p| p.tree()).transpose()?;
         let commit_tree = commit.tree()?;
 
@@ -887,13 +890,8 @@ pub async fn get_commits_stats(path: String, commit_oids: Vec<String>) -> Result
     .await
 }
 
-/// Get diff for a specific file in a commit
-///
-/// `ignore_whitespace` and `context_lines` behave exactly as in
-/// [`get_file_diff`], and are applied to the rename-pair re-diff below too so a
-/// renamed file is rendered with the same options as any other file.
-#[command]
-pub async fn get_commit_file_diff(
+/// The original first-parent API expects an error for a missing file.
+pub(crate) async fn get_commit_file_diff(
     path: String,
     commit_oid: String,
     file_path: String,
@@ -901,11 +899,32 @@ pub async fn get_commit_file_diff(
     context_lines: Option<u32>,
     ignore_whitespace: Option<String>,
 ) -> Result<DiffFile> {
+    commit_patch(
+        path,
+        commit_oid.into(),
+        file_path,
+        max_lines,
+        context_lines,
+        ignore_whitespace,
+    )
+    .await?
+    .ok_or_else(|| crate::error::GitnadoError::OperationFailed("File not found in commit".into()))
+}
+
+/// `ignore_whitespace` and `context_lines` behave exactly as in
+/// [`get_file_diff`], and are applied to the rename-pair re-diff below too so a
+/// renamed file is rendered with the same options as any other file.
+async fn commit_patch(
+    path: String,
+    comparison: comparison::CommitComparison,
+    file_path: String,
+    max_lines: Option<u32>,
+    context_lines: Option<u32>,
+    ignore_whitespace: Option<String>,
+) -> Result<Option<DiffFile>> {
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
-        let commit = repo.find_commit(git2::Oid::from_str(&commit_oid)?)?;
-
-        let parent = commit.parent(0).ok();
+        let (commit, parent) = comparison.resolve(&repo)?;
         let parent_tree = parent.as_ref().map(|p| p.tree()).transpose()?;
         let commit_tree = commit.tree()?;
 
@@ -1015,7 +1034,7 @@ pub async fn get_commit_file_diff(
                             && f.old_path.as_deref() == Some(target))
                 });
                 if let Some(found) = matched {
-                    return Ok(maybe_truncate_diff(found, max_lines));
+                    return Ok(Some(maybe_truncate_diff(found, max_lines)));
                 }
             }
         }
@@ -1036,15 +1055,11 @@ pub async fn get_commit_file_diff(
             )?;
             detect_renames(&mut plain_diff)?;
             if let Some(file) = parse_diff(&plain_diff)?.into_iter().next() {
-                return Ok(empty_diff_for(file));
+                return Ok(Some(empty_diff_for(file)));
             }
         }
 
-        filtered
-            .map(|f| maybe_truncate_diff(f, max_lines))
-            .ok_or_else(|| {
-                crate::error::GitnadoError::OperationFailed("File not found in commit".to_string())
-            })
+        Ok(filtered.map(|f| maybe_truncate_diff(f, max_lines)))
     })
     .await
 }
@@ -1062,6 +1077,8 @@ pub struct BlameLine {
     pub timestamp: i64,
     pub summary: String,
     pub is_boundary: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orig_path: Option<String>,
 }
 
 /// Blame result for a file
@@ -1091,13 +1108,69 @@ pub async fn get_file_blame(
 ) -> Result<BlameResult> {
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
+        let mut effective_path = file_path.replace('\\', "/");
 
         let mut blame_opts = git2::BlameOptions::new();
 
-        // If a specific commit is provided, blame up to that commit
-        if let Some(ref oid_str) = commit_oid {
-            let oid = git2::Oid::from_str(oid_str)?;
-            blame_opts.newest_commit(oid);
+        // If a specific commit or revspec (e.g. "<oid>~1") is provided, resolve
+        // it once and blame up to that commit.
+        let resolved_commit = if let Some(ref oid_str) = commit_oid {
+            let parent_commit = repo.revparse_single(oid_str)?.peel_to_commit()?;
+
+            // When stepping to a parent revspec ("<oid>~1" or "<oid>^"), follow
+            // file renames between the parent commit and child commit so blaming
+            // prior to a rename commit automatically blames the old path.
+            if let Some(child_spec) = oid_str
+                .strip_suffix("~1")
+                .or_else(|| oid_str.strip_suffix('^'))
+            {
+                if let Ok(child_commit) = repo
+                    .revparse_single(child_spec)
+                    .and_then(|o| o.peel_to_commit())
+                {
+                    if let (Ok(parent_tree), Ok(child_tree)) =
+                        (parent_commit.tree(), child_commit.tree())
+                    {
+                        if let Ok(mut full_diff) =
+                            repo.diff_tree_to_tree(Some(&parent_tree), Some(&child_tree), None)
+                        {
+                            if detect_renames(&mut full_diff).is_ok() {
+                                let target = effective_path.as_str();
+                                if let Some(old_path) = full_diff
+                                    .deltas()
+                                    .find(|delta| {
+                                        matches!(
+                                            delta.status(),
+                                            git2::Delta::Renamed | git2::Delta::Copied
+                                        ) && delta
+                                            .new_file()
+                                            .path()
+                                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                                            .as_deref()
+                                            == Some(target)
+                                    })
+                                    .and_then(|delta| {
+                                        delta
+                                            .old_file()
+                                            .path()
+                                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                                    })
+                                {
+                                    effective_path = old_path;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Some(parent_commit)
+        } else {
+            None
+        };
+
+        if let Some(ref commit) = resolved_commit {
+            blame_opts.newest_commit(commit.id());
         }
 
         // Apply line range if provided (git2 uses 1-indexed lines)
@@ -1108,19 +1181,18 @@ pub async fn get_file_blame(
             blame_opts.max_line(end as usize);
         }
 
-        let blame = repo.blame_file(Path::new(&file_path), Some(&mut blame_opts))?;
+        let blame = repo.blame_file(Path::new(&effective_path), Some(&mut blame_opts))?;
 
         // Read the file content
-        let file_content = if let Some(ref oid_str) = commit_oid {
+        let file_content = if let Some(ref commit) = resolved_commit {
             // Read from specific commit
-            let commit = repo.find_commit(git2::Oid::from_str(oid_str)?)?;
             let tree = commit.tree()?;
-            let entry = tree.get_path(Path::new(&file_path))?;
+            let entry = tree.get_path(Path::new(&effective_path))?;
             let blob = repo.find_blob(entry.id())?;
             String::from_utf8_lossy(blob.content()).to_string()
         } else {
             // Read from working directory
-            let full_path = validate_path_within_repo(Path::new(&path), &file_path)?;
+            let full_path = validate_path_within_repo(Path::new(&path), &effective_path)?;
             std::fs::read_to_string(full_path).unwrap_or_default()
         };
 
@@ -1148,8 +1220,10 @@ pub async fn get_file_blame(
             .unwrap_or(content_lines.len());
 
         let mut lines = Vec::new();
-        let mut commit_cache: std::collections::HashMap<git2::Oid, (String, String, i64, String)> =
-            std::collections::HashMap::new();
+        let mut commit_cache: std::collections::HashMap<
+            git2::Oid,
+            (String, String, i64, String, bool),
+        > = std::collections::HashMap::new();
 
         for (i, line_content) in content_lines
             .iter()
@@ -1176,12 +1250,18 @@ pub async fn get_file_blame(
                         timestamp: 0,
                         summary: String::new(),
                         is_boundary: hunk.is_boundary(),
+                        orig_path: None,
                     });
                     continue;
                 }
 
+                let orig_path = hunk
+                    .path()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .filter(|p| p != &effective_path);
+
                 // Get commit details
-                let (author_name, author_email, timestamp, summary) = commit_cache
+                let (author_name, author_email, timestamp, summary, is_root) = commit_cache
                     .entry(commit_id)
                     .or_insert_with(|| {
                         if let Ok(commit) = repo.find_commit(commit_id) {
@@ -1191,9 +1271,16 @@ pub async fn get_file_blame(
                                 author.email().unwrap_or("").to_string(),
                                 author.when().seconds(),
                                 commit.summary().ok().flatten().unwrap_or("").to_string(),
+                                commit.parent_count() == 0,
                             )
                         } else {
-                            ("Unknown".to_string(), "".to_string(), 0, "".to_string())
+                            (
+                                "Unknown".to_string(),
+                                "".to_string(),
+                                0,
+                                "".to_string(),
+                                false,
+                            )
                         }
                     })
                     .clone();
@@ -1207,13 +1294,14 @@ pub async fn get_file_blame(
                     author_email,
                     timestamp,
                     summary,
-                    is_boundary: hunk.is_boundary(),
+                    is_boundary: hunk.is_boundary() || is_root,
+                    orig_path,
                 });
             }
         }
 
         Ok(BlameResult {
-            path: file_path,
+            path: effective_path,
             lines,
             total_lines,
         })
@@ -1234,13 +1322,13 @@ pub struct ImageVersions {
 }
 
 /// Get base64-encoded image data for old and new versions of a file
-#[command]
-pub async fn get_image_versions(
+pub(crate) async fn get_image_versions(
     path: String,
     file_path: String,
     staged: Option<bool>,
-    commit_oid: Option<String>,
+    source: impl Into<comparison::DiffSource>,
 ) -> Result<ImageVersions> {
+    let source = source.into();
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
         let is_staged = staged.unwrap_or(false);
@@ -1248,11 +1336,11 @@ pub async fn get_image_versions(
         let image_type = get_image_type(&file_path);
 
         // Get old version (from HEAD or parent commit)
-        let old_data = if let Some(ref oid_str) = commit_oid {
-            // For commit diff, get from parent
-            let commit = repo.find_commit(git2::Oid::from_str(oid_str)?)?;
-            if let Ok(parent) = commit.parent(0) {
-                get_blob_base64(&repo, &parent.tree()?, &file_path)
+        let comparison = source.commit.map(|c| c.resolve(&repo)).transpose()?;
+        let old_data = if let Some((_, parent)) = &comparison {
+            if let Some(parent) = parent {
+                let old_path = source.old_path.as_deref().unwrap_or(&file_path);
+                get_blob_base64(&repo, &parent.tree()?, old_path)
             } else {
                 None
             }
@@ -1285,9 +1373,7 @@ pub async fn get_image_versions(
         };
 
         // Get new version
-        let new_data = if let Some(ref oid_str) = commit_oid {
-            // For commit diff, get from commit tree
-            let commit = repo.find_commit(git2::Oid::from_str(oid_str)?)?;
+        let new_data = if let Some((commit, _)) = &comparison {
             get_blob_base64(&repo, &commit.tree()?, &file_path)
         } else if is_staged {
             // The staged diff is HEAD vs INDEX, so "after" is the index blob — not
@@ -3252,5 +3338,95 @@ mod tests {
         assert_eq!(diff.status, FileStatus::New);
         assert!(diff.is_binary);
         assert!(diff.hunks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_get_file_blame_parent_revspec_and_boundary() {
+        let repo = TestRepo::with_initial_commit();
+        let root_oid = repo.head_oid();
+        let second_oid = repo.create_commit("second", &[("README.md", "# Updated\nsecond line\n")]);
+
+        // Blaming at second_oid attributes lines to the second commit (non-boundary).
+        let blame_latest = get_file_blame(
+            repo.path_str(),
+            "README.md".to_string(),
+            Some(second_oid.to_string()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(blame_latest.lines.len(), 2);
+        assert_eq!(blame_latest.lines[0].commit_oid, second_oid.to_string());
+        assert!(!blame_latest.lines[0].is_boundary);
+
+        // Blaming at "<second_oid>~1" resolves the parent revspec and attributes
+        // the original README line to the root commit with is_boundary = true.
+        let blame_prior = get_file_blame(
+            repo.path_str(),
+            "README.md".to_string(),
+            Some(format!("{}~1", second_oid)),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(blame_prior.lines.len(), 1);
+        assert_eq!(blame_prior.lines[0].commit_oid, root_oid.to_string());
+        assert!(blame_prior.lines[0].is_boundary);
+    }
+
+    #[tokio::test]
+    async fn test_get_file_blame_follows_rename_across_parent_revspec() {
+        let repo = TestRepo::with_initial_commit();
+        let first_oid = repo.create_commit("add old", &[("old_name.txt", "line 1\nline 2\n")]);
+
+        // Rename old_name.txt -> new_name.txt and edit line 2
+        let git = repo.repo();
+        let mut index = git.index().unwrap();
+        repo.create_file("new_name.txt", "line 1\nline 2 edited\n");
+        std::fs::remove_file(repo.path.join("old_name.txt")).unwrap();
+        index.remove_path(Path::new("old_name.txt")).unwrap();
+        index.add_path(Path::new("new_name.txt")).unwrap();
+        index.write().unwrap();
+        let tree = git.find_tree(index.write_tree().unwrap()).unwrap();
+        let sig = git.signature().unwrap();
+        let parent = git.head().unwrap().peel_to_commit().unwrap();
+        let rename_oid = git
+            .commit(Some("HEAD"), &sig, &sig, "rename file", &tree, &[&parent])
+            .unwrap();
+
+        // Blaming new_name.txt at HEAD records orig_path = Some("old_name.txt") for line 1
+        let head_blame = get_file_blame(
+            repo.path_str(),
+            "new_name.txt".to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(head_blame.path, "new_name.txt");
+        assert_eq!(
+            head_blame.lines[0].orig_path.as_deref(),
+            Some("old_name.txt")
+        );
+        assert_eq!(head_blame.lines[1].orig_path, None);
+
+        // Blaming new_name.txt at "<rename_oid>~1" automatically resolves the rename
+        // to "old_name.txt" at the parent commit.
+        let prior_blame = get_file_blame(
+            repo.path_str(),
+            "new_name.txt".to_string(),
+            Some(format!("{}~1", rename_oid)),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(prior_blame.path, "old_name.txt");
+        assert_eq!(prior_blame.lines.len(), 2);
+        assert_eq!(prior_blame.lines[0].commit_oid, first_oid.to_string());
+        assert_eq!(prior_blame.lines[1].content, "line 2");
     }
 }

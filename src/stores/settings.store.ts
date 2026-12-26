@@ -498,36 +498,47 @@ function applyFontSize(size: FontSize): void {
   root.style.setProperty('--base-font-size', sizes[size]);
 }
 
+const DENSITY_PRESETS: Record<
+  Density,
+  { rowHeight: string; spacing: string; padding: string; graphRowHeight: number }
+> = {
+  compact: {
+    rowHeight: '28px',
+    spacing: '4px',
+    padding: '4px 8px',
+    graphRowHeight: 28,
+  },
+  comfortable: {
+    rowHeight: '36px',
+    spacing: '8px',
+    padding: '8px 12px',
+    graphRowHeight: 36,
+  },
+  spacious: {
+    rowHeight: '44px',
+    spacing: '12px',
+    padding: '12px 16px',
+    graphRowHeight: 44,
+  },
+};
+
+/**
+ * Base commit-graph row height (in px at zoom 1.0) for a given UI density.
+ */
+export function getDensityGraphRowHeight(density: Density): number {
+  return DENSITY_PRESETS[density].graphRowHeight;
+}
+
 /**
  * Apply density settings to document
  */
 function applyDensity(density: Density): void {
   const root = document.documentElement;
-  const settings = {
-    compact: {
-      rowHeight: '28px',
-      spacing: '4px',
-      padding: '4px 8px',
-      graphRowHeight: '28',
-    },
-    comfortable: {
-      rowHeight: '36px',
-      spacing: '8px',
-      padding: '8px 12px',
-      graphRowHeight: '36',
-    },
-    spacious: {
-      rowHeight: '44px',
-      spacing: '12px',
-      padding: '12px 16px',
-      graphRowHeight: '44',
-    },
-  };
-  const s = settings[density];
+  const s = DENSITY_PRESETS[density];
   root.style.setProperty('--density-row-height', s.rowHeight);
   root.style.setProperty('--density-spacing', s.spacing);
   root.style.setProperty('--density-padding', s.padding);
-  root.style.setProperty('--density-graph-row-height', s.graphRowHeight);
+  root.style.setProperty('--density-graph-row-height', String(s.graphRowHeight));
   root.setAttribute('data-density', density);
 }
 

@@ -71,16 +71,15 @@ pub async fn get_bookmarks() -> Result<Vec<RepoBookmark>> {
     load_bookmarks()
 }
 
-/// Add a new bookmark
-#[command]
-pub async fn add_bookmark(
+/// Append a validated bookmark to an existing list (shared by `add_bookmark` and tests)
+fn append_bookmark(
+    bookmarks: &mut Vec<RepoBookmark>,
     path: String,
     name: String,
     group: Option<String>,
-) -> Result<Vec<RepoBookmark>> {
-    let mut bookmarks = load_bookmarks()?;
-
-    // Check if bookmark already exists for this path
+    pinned: Option<bool>,
+    color: Option<String>,
+) -> Result<()> {
     if bookmarks.iter().any(|b| b.path == path) {
         return Err(GitnadoError::OperationFailed(format!(
             "Bookmark already exists for path: {}",
@@ -94,11 +93,24 @@ pub async fn add_bookmark(
         path,
         name,
         group,
-        pinned: false,
+        pinned: pinned.unwrap_or(false),
         last_opened: now,
-        color: None,
+        color,
     });
+    Ok(())
+}
 
+/// Add a new bookmark
+#[command]
+pub async fn add_bookmark(
+    path: String,
+    name: String,
+    group: Option<String>,
+    pinned: Option<bool>,
+    color: Option<String>,
+) -> Result<Vec<RepoBookmark>> {
+    let mut bookmarks = load_bookmarks()?;
+    append_bookmark(&mut bookmarks, path, name, group, pinned, color)?;
     save_bookmarks(&bookmarks)?;
     Ok(bookmarks)
 }
@@ -503,5 +515,44 @@ mod tests {
         // All pinned entries should be preserved
         let pinned_count = bookmarks.iter().filter(|b| b.pinned).count();
         assert_eq!(pinned_count, 5);
+    }
+
+    #[test]
+    fn test_append_bookmark_preserves_pinned_and_color_and_rejects_duplicates() {
+        let mut bookmarks = Vec::new();
+        append_bookmark(
+            &mut bookmarks,
+            "/repo/a".to_string(),
+            "Repo A".to_string(),
+            Some("Work".to_string()),
+            Some(true),
+            Some("#00ff88".to_string()),
+        )
+        .unwrap();
+        assert_eq!(bookmarks.len(), 1);
+        assert!(bookmarks[0].pinned);
+        assert_eq!(bookmarks[0].color.as_deref(), Some("#00ff88"));
+
+        append_bookmark(
+            &mut bookmarks,
+            "/repo/b".to_string(),
+            "Repo B".to_string(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!bookmarks[1].pinned);
+        assert!(bookmarks[1].color.is_none());
+
+        let dup = append_bookmark(
+            &mut bookmarks,
+            "/repo/a".to_string(),
+            "Duplicate".to_string(),
+            None,
+            None,
+            None,
+        );
+        assert!(dup.is_err());
     }
 }
