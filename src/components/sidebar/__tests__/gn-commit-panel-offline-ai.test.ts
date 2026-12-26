@@ -276,12 +276,18 @@ describe('gn-commit-panel offline mode AI', () => {
     // stops once both tiers become available, and never reschedules after disconnect
     const origSetTimeout = globalThis.setTimeout;
     const origClearTimeout = globalThis.clearTimeout;
-    const scheduled: Array<() => void> = [];
+    let nextTimerId = 1;
+    const scheduled = new Map<number, () => void>();
+    const clearedIds: unknown[] = [];
     (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((fn: () => void) => {
-      scheduled.push(fn);
-      return scheduled.length as unknown as ReturnType<typeof setTimeout>;
+      const id = nextTimerId++;
+      scheduled.set(id, fn);
+      return id as unknown as ReturnType<typeof setTimeout>;
     }) as typeof setTimeout;
-    (globalThis as unknown as { clearTimeout: typeof clearTimeout }).clearTimeout = (() => {}) as typeof clearTimeout;
+    (globalThis as unknown as { clearTimeout: typeof clearTimeout }).clearTimeout = ((id: unknown) => {
+      clearedIds.push(id);
+      scheduled.delete(id as number);
+    }) as typeof clearTimeout;
     try {
       let codeReviewReady = false;
       let holdPollProbe = false;
@@ -306,43 +312,60 @@ describe('gn-commit-panel offline mode AI', () => {
       };
       // Calling startAiAvailabilityPolling twice clears the prior retry timer
       (el as any).startAiAvailabilityPolling();
+      const firstTimerId = [...scheduled.keys()][0];
+      const stalePreDisconnectCb = scheduled.get(firstTimerId)!;
       (el as any).startAiAvailabilityPolling();
-      const stalePreDisconnectCb = scheduled.shift()!;
-      expect(scheduled.length).to.equal(1);
-      await scheduled.shift()!();
+      expect(clearedIds).to.include(firstTimerId);
+      expect(scheduled.size).to.equal(1);
+      const runNextTimer = async () => {
+        const [id, fn] = [...scheduled.entries()][0];
+        scheduled.delete(id);
+        await fn();
+      };
+      await runNextTimer();
       // Still polling because code_review is false
-      expect(scheduled.length).to.equal(1);
+      expect(scheduled.size).to.equal(1);
       codeReviewReady = true;
-      await scheduled.shift()!();
+      await runNextTimer();
       // Stopped polling once both fast_text and code_review are true
-      expect(scheduled.length).to.equal(0);
+      expect(scheduled.size).to.equal(0);
 
-      // Disconnecting while a poll check is in flight must not schedule another retry
+      // Disconnecting clears an active timer and a poll check in flight must not schedule another retry
       codeReviewReady = false;
-      holdPollProbe = true;
       (el as any).startAiAvailabilityPolling();
-      const inFlightPollPromise = scheduled.shift()!();
+      const activeTimerBeforeDisconnect = [...scheduled.keys()][0];
+      holdPollProbe = true;
+      const inFlightPollPromise = runNextTimer();
       await pollProbeStartedPromise;
+      // Schedule a synthetic pending retry id on the panel to verify disconnect clears active timer too
+      (el as any).aiRetryTimer = activeTimerBeforeDisconnect;
       el.remove();
+      expect(clearedIds).to.include(activeTimerBeforeDisconnect);
       releasePollProbe(false);
       await inFlightPollPromise;
-      expect(scheduled.length).to.equal(0);
+      expect(scheduled.size).to.equal(0);
 
       // Stale pre-disconnect callback is also a no-op once disconnected
       await stalePreDisconnectCb();
-      expect(scheduled.length).to.equal(0);
+      expect(scheduled.size).to.equal(0);
 
       // Disconnecting while connectedCallback() awaits initial probes must not install listeners
-      let releaseEarlyInit!: (v: unknown) => void;
-      let earlyInitCaptured!: () => void;
-      const earlyInitPromise = new Promise<void>((resolve) => {
-        earlyInitCaptured = resolve;
+      const earlyInitResolvers: Array<(v: unknown) => void> = [];
+      let bothEarlyCaptured!: () => void;
+      const bothEarlyPromise = new Promise<void>((resolve) => {
+        bothEarlyCaptured = resolve;
       });
+      let postDetachAvailabilityCalls = 0;
+      let afterDetach = false;
       mockInvoke = async (command: string, args?: unknown) => {
         if (command === 'is_ai_available') {
+          if (afterDetach) {
+            postDetachAvailabilityCalls++;
+            return false;
+          }
           return new Promise((resolve) => {
-            releaseEarlyInit = resolve;
-            earlyInitCaptured();
+            earlyInitResolvers.push(resolve);
+            if (earlyInitResolvers.length === 2) bothEarlyCaptured();
           });
         }
         return prevMock(command, args);
@@ -350,11 +373,17 @@ describe('gn-commit-panel offline mode AI', () => {
       const detachedPanel = document.createElement('gn-commit-panel') as Panel;
       (detachedPanel as any).repositoryPath = REPO_PATH;
       document.body.appendChild(detachedPanel);
-      await earlyInitPromise;
+      await bothEarlyPromise;
+      expect(earlyInitResolvers.length).to.equal(2);
       detachedPanel.remove();
-      releaseEarlyInit(false);
+      afterDetach = true;
+      while (earlyInitResolvers.length > 0) earlyInitResolvers.shift()!(false);
+      await new Promise((r) => origSetTimeout(r, 20));
+      // Neither polling nor ai-settings-changed listener was registered after disconnect
+      expect(scheduled.size).to.equal(0);
+      window.dispatchEvent(new CustomEvent('ai-settings-changed'));
       await new Promise((r) => origSetTimeout(r, 10));
-      expect(scheduled.length).to.equal(0);
+      expect(postDetachAvailabilityCalls).to.equal(0);
     } finally {
       (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = origSetTimeout;
       (globalThis as unknown as { clearTimeout: typeof clearTimeout }).clearTimeout = origClearTimeout;

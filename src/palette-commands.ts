@@ -133,7 +133,10 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
         },
         category: 'navigation',
         icon: 'commit',
-        action: shell.requiresRepository(() => shell.graphCanvas?.historyCommand(command)),
+        action: shell.requiresRepository(() => {
+          shell.activateRepositoryCenterPane();
+          shell.graphCanvas?.historyCommand(command);
+        }),
       };
     }),
     {

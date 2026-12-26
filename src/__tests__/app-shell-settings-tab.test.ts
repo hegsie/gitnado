@@ -421,6 +421,28 @@ describe('app-shell settings tab integration', () => {
         expect(dialogs.isOpen('commandPalette')).to.be.false;
         expect(dialogs.isOpen('settings')).to.be.true;
         expect((el as any).settingsActive).to.be.true;
+
+        // Explicit history palette/menu command activates the repository pane from Settings
+        const seenHistoryCmds: string[] = [];
+        (mockCanvas as { historyCommand?: (cmd: string) => void }).historyCommand = (cmd: string) =>
+          seenHistoryCmds.push(cmd);
+        const historyCmd = (el as any)
+          .getPaletteCommands()
+          .find((c: { id: string }) => c.id === 'history-classic');
+        expect(historyCmd).to.exist;
+        historyCmd.action();
+        await el.updateComplete;
+        expect((el as any).settingsActive).to.be.false;
+        expect(seenHistoryCmds).to.deep.equal(['classic']);
+
+        // Also safe when graphCanvas is not yet mounted
+        Object.defineProperty(el, 'graphCanvas', { value: undefined, configurable: true });
+        (el as any).openSettings();
+        await el.updateComplete;
+        historyCmd.action();
+        await el.updateComplete;
+        expect((el as any).settingsActive).to.be.false;
+        Object.defineProperty(el, 'graphCanvas', { value: mockCanvas, configurable: true });
       } finally {
         while (branchResolvers.length > 0) {
           branchResolvers.shift()!([]);
