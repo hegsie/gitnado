@@ -908,12 +908,24 @@ fn line_matches_expected(actual: &[u8], expected: &str) -> bool {
 }
 
 fn parse_header_path(rest: &str, prefix: &str) -> Option<String> {
-    let path = rest.strip_suffix('\r').unwrap_or(rest);
-    if path == "/dev/null" {
+    if rest == "/dev/null" {
         None
     } else {
-        Some(path.strip_prefix(prefix).unwrap_or(path).to_string())
+        Some(rest.strip_prefix(prefix).unwrap_or(rest).to_string())
     }
+}
+
+fn anchor_matches(a: &[u8], b: &[u8]) -> bool {
+    if trim_trailing_cr(a) == trim_trailing_cr(b) {
+        return true;
+    }
+    let strip_ws = |s: &[u8]| -> Vec<u8> {
+        s.iter()
+            .copied()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect()
+    };
+    strip_ws(a) == strip_ws(b)
 }
 
 struct ParsedWorktreeHunk<'a> {
@@ -941,7 +953,8 @@ struct ParsedFilePatch<'a> {
 }
 
 fn parse_unified_patch(patch: &str) -> Result<Vec<ParsedFilePatch<'_>>> {
-    let mut lines = patch.lines().peekable();
+    let trimmed_patch = patch.strip_suffix('\n').unwrap_or(patch);
+    let mut lines = trimmed_patch.split('\n').peekable();
     let mut files: Vec<ParsedFilePatch<'_>> = Vec::new();
     let mut cur_old_rel: Option<String> = None;
     let mut cur_new_rel: Option<String> = None;
@@ -1212,7 +1225,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         // Handle symlinks separately using `read_link` so we never follow
         // symlinks into their target or replace a symlink with a regular file.
         if sym_meta.file_type().is_symlink() || entry.mode == 0o120000 {
-            if !sym_meta.file_type().is_symlink() || entry.mode != 0o120000 {
+            if !sym_meta.file_type().is_symlink() || entry.mode != 0o120000 || rel != index_rel {
                 return Err(mismatch_err());
             }
             let current_target = std::fs::read_link(&full_path).map_err(|e| {
@@ -1238,6 +1251,11 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                         return Err(mismatch_err());
                     }
                 }
+            }
+            // Re-verify the symlink target immediately before replacing it.
+            let latest_target = std::fs::read_link(&full_path).map_err(|_| mismatch_err())?;
+            if latest_target != current_target {
+                return Err(mismatch_err());
             }
             let output = create_command("git")
                 .current_dir(repo_path)
@@ -1275,41 +1293,44 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         let orig_line_count = file_lines.len();
         let index_lines = split_bytes_into_lines(blob.content());
 
-        // Collect live unstaged added/deleted line numbers from the current
-        // index-to-workdir diff so already-staged changes (including insertions
-        // with or without context) are rejected, while allowing diffs generated
-        // with different context or whitespace options (e.g. ignoreWhitespace).
-        let mut diff_opts = git2::DiffOptions::new();
-        diff_opts
-            .pathspec(rel)
-            .disable_pathspec_match(true)
-            .context_lines(0);
-        let live_diff = repo.diff_index_to_workdir(None, Some(&mut diff_opts))?;
+        // Collect live unstaged added/deleted line numbers from both default
+        // and ignore-whitespace index-to-workdir diffs so already-staged
+        // changes (where index == worktree in both modes) are always rejected,
+        // while patches produced with ignoreWhitespace remain accepted.
         let mut live_added_new_lines: std::collections::HashSet<usize> =
             std::collections::HashSet::new();
         let mut live_deleted_old_lines: std::collections::HashSet<usize> =
             std::collections::HashSet::new();
-        let _ = live_diff.foreach(
-            &mut |_, _| true,
-            None,
-            None,
-            Some(&mut |_, _, line| {
-                match line.origin() {
-                    '+' => {
-                        if let Some(n) = line.new_lineno() {
-                            live_added_new_lines.insert(n as usize);
+        for ignore_ws in [false, true] {
+            let mut diff_opts = git2::DiffOptions::new();
+            diff_opts
+                .pathspec(rel)
+                .disable_pathspec_match(true)
+                .context_lines(0)
+                .ignore_whitespace(ignore_ws);
+            let live_diff = repo.diff_index_to_workdir(None, Some(&mut diff_opts))?;
+            let _ = live_diff.foreach(
+                &mut |_, _| true,
+                None,
+                None,
+                Some(&mut |_, _, line| {
+                    match line.origin() {
+                        '+' => {
+                            if let Some(n) = line.new_lineno() {
+                                live_added_new_lines.insert(n as usize);
+                            }
                         }
-                    }
-                    '-' => {
-                        if let Some(o) = line.old_lineno() {
-                            live_deleted_old_lines.insert(o as usize);
+                        '-' => {
+                            if let Some(o) = line.old_lineno() {
+                                live_deleted_old_lines.insert(o as usize);
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                }
-                true
-            }),
-        );
+                    true
+                }),
+            );
+        }
 
         // Detect when the working tree uses CRLF while the index stores LF
         // (e.g. core.autocrlf=true or eol=crlf) so restored `-old` lines keep
@@ -1360,9 +1381,7 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                         if hunk.old_start != 1 || hunk.old_count >= index_lines.len() {
                             return Err(mismatch_err());
                         }
-                        if trim_trailing_cr(&file_lines[0])
-                            != trim_trailing_cr(index_lines[hunk.old_count])
-                        {
+                        if !anchor_matches(&file_lines[0], index_lines[hunk.old_count]) {
                             return Err(mismatch_err());
                         }
                     }
@@ -1370,16 +1389,16 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     if hunk.old_start < 2 || hunk.old_start - 2 >= index_lines.len() {
                         return Err(mismatch_err());
                     }
-                    if trim_trailing_cr(&file_lines[hunk.new_start - 1])
-                        != trim_trailing_cr(index_lines[hunk.old_start - 2])
-                    {
+                    if !anchor_matches(
+                        &file_lines[hunk.new_start - 1],
+                        index_lines[hunk.old_start - 2],
+                    ) {
                         return Err(mismatch_err());
                     }
                     if hunk.new_start < orig_line_count {
                         let after_idx = hunk.old_start - 1 + hunk.old_count;
                         if after_idx >= index_lines.len()
-                            || trim_trailing_cr(&file_lines[hunk.new_start])
-                                != trim_trailing_cr(index_lines[after_idx])
+                            || !anchor_matches(&file_lines[hunk.new_start], index_lines[after_idx])
                         {
                             return Err(mismatch_err());
                         }
@@ -3490,6 +3509,92 @@ mod tests {
         assert_eq!(
             std::fs::read_link(&link_path).unwrap(),
             std::path::PathBuf::from("old.sh")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_ignore_whitespace_insertion_and_deletion() {
+        let repo = TestRepo::with_initial_commit();
+        // Moonshot case: index `a\n`, worktree `a \na\n`, ignoreWhitespace diff `@@ -1,0 +2,1 @@\n+a\n`
+        repo.create_commit(
+            "seed",
+            &[("ws_ins.txt", "a\n"), ("ws_del.txt", "foo \ndeleted\n")],
+        );
+        std::fs::write(repo.path.join("ws_ins.txt"), "a \na\n").unwrap();
+        let ins_patch = "--- a/ws_ins.txt\n+++ b/ws_ins.txt\n@@ -1,0 +2,1 @@\n+a\n";
+        discard_hunk(repo.path_str(), ins_patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("ws_ins.txt")).unwrap(),
+            "a \n"
+        );
+
+        // OpenAI case: index `foo \ndeleted\n`, worktree `foo\n`, ignoreWhitespace diff `@@ -2,1 +1,0 @@\n-deleted\n`
+        std::fs::write(repo.path.join("ws_del.txt"), "foo\n").unwrap();
+        let del_patch = "--- a/ws_del.txt\n+++ b/ws_del.txt\n@@ -2,1 +1,0 @@\n-deleted\n";
+        discard_hunk(repo.path_str(), del_patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("ws_del.txt")).unwrap(),
+            "foo\ndeleted\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_discard_hunk_rejects_mismatched_symlink_paths() {
+        use std::os::unix::fs::symlink;
+
+        let repo = TestRepo::with_initial_commit();
+        symlink("target_a", repo.path.join("link_a")).unwrap();
+        symlink("target_b", repo.path.join("link_b")).unwrap();
+        repo.stage_file("link_a");
+        repo.stage_file("link_b");
+        let status = create_command("git")
+            .current_dir(&repo.path)
+            .args(["commit", "-m", "add two symlinks"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        std::fs::remove_file(repo.path.join("link_b")).unwrap();
+        symlink("edited_b", repo.path.join("link_b")).unwrap();
+
+        let mismatched_patch = "--- a/link_a\n+++ b/link_b\n@@ -1 +1 @@\n-target_a\n+edited_b\n";
+        assert!(
+            discard_hunk(repo.path_str(), mismatched_patch.to_string())
+                .await
+                .is_err(),
+            "must reject symlink patch when old_rel != new_rel"
+        );
+        assert_eq!(
+            std::fs::read_link(repo.path.join("link_b")).unwrap(),
+            std::path::PathBuf::from("edited_b")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_discard_hunk_preserves_cr_in_filename() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("report", "orig\n"), ("report\r", "orig\n")]);
+        std::fs::write(repo.path.join("report"), "edited\n").unwrap();
+        std::fs::write(repo.path.join("report\r"), "edited\n").unwrap();
+
+        let patch = "--- a/report\r\n+++ b/report\r\n@@ -1 +1 @@\n-orig\n+edited\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("report\r")).unwrap(),
+            "orig\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("report")).unwrap(),
+            "edited\n",
+            "sibling file without trailing CR must not be modified"
         );
     }
 }
