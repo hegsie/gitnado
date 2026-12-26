@@ -1699,6 +1699,28 @@ describe('gn-branch-cleanup-dialog (fixture)', () => {
           return 'ado-pat-token';
         }
         if (command === 'list_ado_pull_requests') {
+          const skip = (args as { skip?: number })?.skip;
+          if (!skip) {
+            return Array.from({ length: 100 }, (_, idx) => ({
+              pullRequestId: 1000 + idx,
+              title: `Other PR ${idx}`,
+              description: null,
+              status: 'active',
+              createdBy: {
+                id: 'u0',
+                displayName: 'Other Dev',
+                uniqueName: 'other@example.com',
+                imageUrl: null,
+              },
+              creationDate: '2026-01-01T00:00:00Z',
+              sourceRefName: `refs/heads/feature/other-${idx}`,
+              targetRefName: 'refs/heads/main',
+              mergeStatus: null,
+              isDraft: false,
+              url: `https://dev.azure.com/sefe/proj/_git/repo/pullrequest/${1000 + idx}`,
+              repositoryName: 'repo',
+            }));
+          }
           return [
             {
               pullRequestId: 42,

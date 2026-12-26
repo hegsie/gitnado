@@ -1690,6 +1690,49 @@ describe('gn-graph-canvas', () => {
       }).pullRequestsByCommit;
       expect(Object.keys(prs)).to.have.length(0);
     });
+
+    it('loads pull request badges for non-GitHub providers (GitLab/Bitbucket/Azure DevOps)', async () => {
+      mockInvoke = async (command: string) => {
+        switch (command) {
+          case 'get_commit_history':
+            return defaultCommits;
+          case 'get_refs_by_commit':
+            return defaultRefs;
+          case 'detect_github_repo':
+            return null;
+          case 'detect_ado_repo':
+            return { organization: 'sefe', project: 'proj', repository: 'repo', remoteName: 'origin' };
+          case 'get_keyring_token':
+            return 'ado-token';
+          case 'list_ado_pull_requests':
+            return [
+              {
+                pullRequestId: 88,
+                title: 'Feature PR',
+                sourceRefName: 'refs/heads/feature',
+                targetRefName: 'refs/heads/main',
+                isDraft: false,
+                url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/88',
+                createdBy: { displayName: 'Dev' },
+              },
+            ];
+          default:
+            return null;
+        }
+      };
+
+      const el = await fixture<GnGraphCanvas>(
+        html`<gn-graph-canvas .repositoryPath=${'/test/ado-repo'}></gn-graph-canvas>`,
+      );
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 200));
+
+      const prs = (el as unknown as {
+        pullRequestsByCommit: Record<string, Array<{ number: number }>>;
+      }).pullRequestsByCommit;
+      expect(prs[commit2.oid]).to.not.be.undefined;
+      expect(prs[commit2.oid][0].number).to.equal(88);
+    });
   });
 
   describe('minimap', () => {
@@ -3181,6 +3224,101 @@ describe('gn-graph-canvas SVG export node sizing', () => {
       expect(notices).to.have.lengthOf(1);
       expect(notices[0].type).to.equal('error');
       expect(notices[0].message).to.include('Failed to copy SHA');
+    });
+  });
+
+  describe('non-GitHub pull request badges', () => {
+    it('attaches open and merged PR badges for non-GitHub providers after commits and refs are loaded', async () => {
+      const el = await renderCanvas(10);
+      // Set up refs on commit1 and commit2
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).refsByCommit = {
+        [commit1.oid]: [{ name: 'refs/heads/feat-open', shorthand: 'feat-open', refType: 'localBranch', isHead: false }],
+        [commit2.oid]: [{ name: 'refs/remotes/origin/feat-merged', shorthand: 'origin/feat-merged', refType: 'remoteBranch', isHead: false }],
+      };
+
+      const { unifiedProfileStore } = await import('../../../stores/unified-profile.store.ts');
+      unifiedProfileStore.setState({
+        accounts: [
+          {
+            id: 'gl-1',
+            name: 'GitLab',
+            integrationType: 'gitlab',
+            isDefault: true,
+            cachedUser: null,
+            urlPatterns: [],
+            color: null,
+            config: { type: 'gitlab', instanceUrl: 'https://gitlab.com' },
+          },
+        ],
+        profiles: [],
+      });
+
+      const { invalidateProviderDetection } = await import('../../../services/pull-request.service.ts');
+      invalidateProviderDetection(REPO_PATH);
+
+      mockInvoke = async (command: string, raw?: unknown) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command === 'detect_gitlab_repo') {
+          return { instanceUrl: 'https://gitlab.com', projectPath: 'group/proj', remoteName: 'origin' };
+        }
+        if (command === 'get_keyring_token') {
+          return args.key === 'gitlab_token_gl-1' ? 'gl-token' : null;
+        }
+        if (command === 'list_gitlab_merge_requests') {
+          if (args.state === 'opened') {
+            return [{
+              iid: 101,
+              title: 'Open MR',
+              sourceBranch: 'feat-open',
+              targetBranch: 'main',
+              draft: true,
+              webUrl: 'https://gitlab.com/group/proj/-/merge_requests/101',
+              author: { username: 'alice' },
+              mergeStatus: 'can_be_merged',
+            }];
+          }
+          if (args.state === 'merged') {
+            return [{
+              iid: 102,
+              title: 'Merged MR',
+              sourceBranch: 'feat-merged',
+              targetBranch: 'main',
+              draft: false,
+              webUrl: 'https://gitlab.com/group/proj/-/merge_requests/102',
+              author: { username: 'bob' },
+              mergeStatus: 'can_be_merged',
+            }];
+          }
+        }
+        return null;
+      };
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await (el as any).loadNonGitHubPullRequests(REPO_PATH);
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const prsByCommit = (el as any).pullRequestsByCommit;
+        expect(prsByCommit[commit1.oid]).to.deep.equal([
+          {
+            number: 101,
+            state: 'open',
+            draft: true,
+            url: 'https://gitlab.com/group/proj/-/merge_requests/101',
+          },
+        ]);
+        expect(prsByCommit[commit2.oid]).to.deep.equal([
+          {
+            number: 102,
+            state: 'merged',
+            draft: false,
+            url: 'https://gitlab.com/group/proj/-/merge_requests/102',
+          },
+        ]);
+      } finally {
+        invalidateProviderDetection(REPO_PATH);
+      }
     });
   });
 });

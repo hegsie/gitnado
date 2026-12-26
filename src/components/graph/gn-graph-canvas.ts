@@ -48,6 +48,12 @@ import {
 } from '../../stores/settings.store.ts';
 import { commitsStore } from '../../stores/commits.store.ts';
 import { shouldFetchAvatars } from '../../utils/avatar-policy.ts';
+import {
+  detectPullRequestProvider,
+  getProviderToken,
+  listOpenPullRequests,
+  listRecentMergedPullRequests,
+} from '../../services/pull-request.service.ts';
 
 /**
  * Per-repository cache of the last loaded commit page. Switching back to an
@@ -1423,19 +1429,6 @@ export class GnGraphCanvas extends LitElement {
       // Abort if a newer load has started
       if (this.loadVersion !== currentVersion) return;
 
-      // Check if we have a GitHub repo and fetch PRs
-      if (githubRepoResult.success && githubRepoResult.data) {
-        this.githubRepo = {
-          owner: githubRepoResult.data.owner,
-          repo: githubRepoResult.data.repo,
-        };
-        // Load PRs in background (don't block render)
-        this.loadPullRequests();
-      } else {
-        this.githubRepo = null;
-        this.pullRequestsByCommit = {};
-      }
-
       if (!commitsResult.success || !commitsResult.data) {
         if (options.background) {
           log.warn('Background graph revalidation failed:', commitsResult.error?.message);
@@ -1590,6 +1583,20 @@ export class GnGraphCanvas extends LitElement {
       this.hasMoreCommits = commitsResult.data.length >= this.commitCount;
       commitsStore.getState().setCommits(commitsResult.data, repoPath);
       commitsStore.getState().setHasMore(this.hasMoreCommits, repoPath);
+
+      // Fetch PRs after commits and refsByCommit are populated so SHA and
+      // branch-ref matching always see the current loaded graph.
+      if (githubRepoResult.success && githubRepoResult.data) {
+        this.githubRepo = {
+          owner: githubRepoResult.data.owner,
+          repo: githubRepoResult.data.repo,
+        };
+        this.loadPullRequests();
+      } else {
+        this.githubRepo = null;
+        this.pullRequestsByCommit = {};
+        void this.loadNonGitHubPullRequests(repoPath);
+      }
 
       // Fetch the true total in the background (cheap: served from the
       // backend walk cache) so pagination and the a11y label are exact
@@ -1924,6 +1931,100 @@ export class GnGraphCanvas extends LitElement {
       this.pullRequestsByCommit = prsByCommit;
 
       // Update virtual scroll and re-render
+      this.virtualScroll?.setPullRequests(this.pullRequestsByCommit);
+      this.renderer?.markDirty();
+      this.scheduleRender();
+    } catch {
+      // Failed to load pull requests, continue without them
+    }
+  }
+
+  /**
+   * Load pull/merge requests for non-GitHub providers (GitLab, Bitbucket, Azure DevOps)
+   * and attach badges to commits matching their source branch ref.
+   */
+  private async loadNonGitHubPullRequests(repoPath: string): Promise<void> {
+    if (!repoPath) return;
+    try {
+      const target = await detectPullRequestProvider(repoPath);
+      if (this.repositoryPath !== repoPath || !target || target.provider === 'github') {
+        return;
+      }
+      const token = await getProviderToken(target);
+      if (this.repositoryPath !== repoPath || !token) {
+        return;
+      }
+
+      const [openResult, mergedResult] = await Promise.all([
+        listOpenPullRequests(target, token, 50),
+        listRecentMergedPullRequests(target, token, 20),
+      ]);
+      if (this.repositoryPath !== repoPath) {
+        return;
+      }
+      if (!openResult.success && !mergedResult.success) {
+        return;
+      }
+
+      const prsByCommit: Record<string, GraphPullRequest[]> = {};
+      const graphCommitOids = new Set(this.commits.map((c) => c.oid));
+
+      const addPr = (
+        headSha: string | undefined,
+        sourceBranch: string,
+        pr: GraphPullRequest,
+      ) => {
+        if (headSha && graphCommitOids.has(headSha)) {
+          if (!prsByCommit[headSha]) {
+            prsByCommit[headSha] = [];
+          }
+          if (!prsByCommit[headSha].some((p) => p.number === pr.number)) {
+            prsByCommit[headSha].push(pr);
+          }
+          return;
+        }
+        if (!sourceBranch) return;
+        for (const [oid, refs] of Object.entries(this.refsByCommit)) {
+          const hasMatchingRef = refs.some(
+            (ref) =>
+              ref.shorthand === sourceBranch ||
+              ref.shorthand.endsWith('/' + sourceBranch),
+          );
+          if (hasMatchingRef) {
+            if (!prsByCommit[oid]) {
+              prsByCommit[oid] = [];
+            }
+            if (!prsByCommit[oid].some((p) => p.number === pr.number)) {
+              prsByCommit[oid].push(pr);
+            }
+            break;
+          }
+        }
+      };
+
+      if (openResult.success && openResult.data) {
+        for (const pr of openResult.data) {
+          addPr(pr.headSha, pr.sourceBranch, {
+            number: pr.number,
+            state: pr.state ?? 'open',
+            draft: pr.draft,
+            url: pr.url,
+          });
+        }
+      }
+
+      if (mergedResult.success && mergedResult.data) {
+        for (const pr of mergedResult.data) {
+          addPr(pr.headSha, pr.sourceBranch, {
+            number: pr.number,
+            state: pr.state ?? 'merged',
+            draft: pr.draft,
+            url: pr.url,
+          });
+        }
+      }
+
+      this.pullRequestsByCommit = prsByCommit;
       this.virtualScroll?.setPullRequests(this.pullRequestsByCommit);
       this.renderer?.markDirty();
       this.scheduleRender();

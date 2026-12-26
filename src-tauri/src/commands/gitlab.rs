@@ -252,6 +252,13 @@ fn per_page_query_param(per_page: Option<u32>, default_per_page: u32) -> String 
     format!("per_page={}", per_page.unwrap_or(default_per_page))
 }
 
+fn page_query_param(page: Option<u32>) -> String {
+    match page {
+        Some(p) if p > 1 => format!("&page={}", p),
+        _ => String::new(),
+    }
+}
+
 // ============================================================================
 // Connection Commands
 // ============================================================================
@@ -433,19 +440,21 @@ pub async fn list_gitlab_merge_requests(
     project_path: String,
     state: Option<String>,
     per_page: Option<u32>,
+    page: Option<u32>,
     token: Option<String>,
 ) -> Result<Vec<GitLabMergeRequest>> {
     let token = resolve_token(token)?;
 
     let encoded_path = url_encode(&project_path);
     let url = format!(
-        "{}?{}{}",
+        "{}?{}{}{}",
         build_api_url(
             &instance_url,
             &format!("projects/{}/merge_requests", encoded_path)
         ),
         per_page_query_param(per_page, LIST_DEFAULT_PER_PAGE),
-        state_query_param(state.as_deref())
+        state_query_param(state.as_deref()),
+        page_query_param(page)
     );
 
     let response = gitlab_get(&url, &token).await?;
@@ -1494,6 +1503,9 @@ mod tests {
         // No caller size falls back to this file's default.
         assert_eq!(per_page_query_param(None, 30), "per_page=30");
         assert_eq!(per_page_query_param(None, 20), "per_page=20");
+        assert_eq!(page_query_param(None), "");
+        assert_eq!(page_query_param(Some(1)), "");
+        assert_eq!(page_query_param(Some(2)), "&page=2");
     }
 
     #[test]
@@ -1792,6 +1804,7 @@ mod tests {
         let result = list_gitlab_merge_requests(
             "https://gitlab.com".to_string(),
             "user/repo".to_string(),
+            None,
             None,
             None,
             None,

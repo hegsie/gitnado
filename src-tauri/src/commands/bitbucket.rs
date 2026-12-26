@@ -50,6 +50,13 @@ fn pagelen_query_param(pagelen: Option<u32>, default_pagelen: u32) -> String {
     format!("pagelen={}", pagelen.unwrap_or(default_pagelen))
 }
 
+fn page_query_param(page: Option<u32>) -> String {
+    match page {
+        Some(p) if p > 1 => format!("&page={}", p),
+        _ => String::new(),
+    }
+}
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -425,11 +432,13 @@ fn parse_bitbucket_url(url: &str) -> Option<(String, String)> {
 
 /// List pull requests for a repository
 #[command]
+#[allow(clippy::too_many_arguments)]
 pub async fn list_bitbucket_pull_requests(
     workspace: String,
     repo_slug: String,
     state: Option<String>,
     pagelen: Option<u32>,
+    page: Option<u32>,
     token: Option<String>,
     username: Option<String>,
     app_password: Option<String>,
@@ -442,12 +451,13 @@ pub async fn list_bitbucket_pull_requests(
 
     let state_param = state.unwrap_or_else(|| "OPEN".to_string());
     let url = format!(
-        "{}/repositories/{}/{}/pullrequests?state={}&{}",
+        "{}/repositories/{}/{}/pullrequests?state={}&{}{}",
         BITBUCKET_API_BASE,
         workspace,
         repo_slug,
         state_param,
-        pagelen_query_param(pagelen, LIST_DEFAULT_PAGELEN)
+        pagelen_query_param(pagelen, LIST_DEFAULT_PAGELEN),
+        page_query_param(page)
     );
 
     tracing::debug!(
@@ -1826,6 +1836,9 @@ mod tests {
         // No caller size falls back to this file's default.
         assert_eq!(pagelen_query_param(None, 30), "pagelen=30");
         assert_eq!(pagelen_query_param(None, 20), "pagelen=20");
+        assert_eq!(page_query_param(None), "");
+        assert_eq!(page_query_param(Some(1)), "");
+        assert_eq!(page_query_param(Some(2)), "&page=2");
     }
 
     // ========================================================================

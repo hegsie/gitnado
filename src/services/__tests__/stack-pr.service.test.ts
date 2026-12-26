@@ -173,4 +173,167 @@ describe('stack pull requests', () => {
       message: 'Stack merge requests: created 1 merge request, retargeted 1 merge request, updated 1 merge request, skipped d (it has not been pushed yet)',
     });
   });
+
+  it('paginates through multiple pages of open pull requests when planning a stack', async () => {
+    mockInvoke = async (command, raw) => {
+      const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+      if (command === 'list_pull_requests') {
+        if (args.page === 1) {
+          return Array.from({ length: 100 }, (_, idx) => ghPr(100 + idx, `other-${idx}`, 'main'));
+        }
+        if (args.page === 2) {
+          return [ghPr(250, 'feat-a', 'main')];
+        }
+        return [];
+      }
+      return null;
+    };
+
+    const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+    expect(plan[0].existing?.number).to.equal(250);
+    expect(plan[0].action).to.equal('refresh');
+    expect(calls.filter((c) => c.command === 'list_pull_requests').length).to.equal(2);
+  });
+
+  it('paginates through multiple pages of open pull requests on GitLab, Bitbucket, and Azure DevOps', async () => {
+    const ADO: PullRequestProviderTarget = {
+      provider: 'azure-devops', providerName: 'Azure DevOps', itemNoun: 'pull request', itemNounPlural: 'pull requests',
+      itemNounTitle: 'Pull Requests', repoLabel: 'org/proj/repo',
+      ado: { organization: 'org', project: 'proj', repository: 'repo' } as PullRequestProviderTarget['ado'],
+    };
+    const BITBUCKET: PullRequestProviderTarget = {
+      provider: 'bitbucket', providerName: 'Bitbucket', itemNoun: 'pull request', itemNounPlural: 'pull requests',
+      itemNounTitle: 'Pull Requests', repoLabel: 'ws/slug',
+      bitbucket: { workspace: 'ws', repoSlug: 'slug' } as PullRequestProviderTarget['bitbucket'],
+    };
+
+    mockInvoke = async (command, raw) => {
+      const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+      if (command === 'list_gitlab_merge_requests') {
+        if (!args.page || args.page === 1) {
+          return Array.from({ length: 100 }, (_, idx) => ({
+            iid: 100 + idx, title: `MR ${idx}`, sourceBranch: `other-${idx}`, targetBranch: 'main',
+            draft: false, webUrl: `https://gl/mr/${100 + idx}`, author: { name: 'me' }, mergeStatus: 'can_be_merged',
+          }));
+        }
+        return [{
+          iid: 301, title: 'MR 301', sourceBranch: 'feat-a', targetBranch: 'main',
+          draft: false, webUrl: 'https://gl/mr/301', author: { name: 'me' }, mergeStatus: 'can_be_merged',
+        }];
+      }
+      if (command === 'list_bitbucket_pull_requests') {
+        if (!args.page || args.page === 1) {
+          return Array.from({ length: 100 }, (_, idx) => ({
+            id: 100 + idx, title: `PR ${idx}`, sourceBranch: `other-${idx}`, destinationBranch: 'main',
+            url: `https://bb/pr/${100 + idx}`, author: { displayName: 'me' },
+          }));
+        }
+        return [{
+          id: 401, title: 'PR 401', sourceBranch: 'feat-a', destinationBranch: 'main',
+          url: 'https://bb/pr/401', author: { displayName: 'me' },
+        }];
+      }
+      if (command === 'list_ado_pull_requests') {
+        if (!args.skip) {
+          return Array.from({ length: 100 }, (_, idx) => ({
+            pullRequestId: 100 + idx, title: `PR ${idx}`, sourceRefName: `refs/heads/other-${idx}`, targetRefName: 'refs/heads/main',
+            isDraft: false, url: `https://ado/pr/${100 + idx}`, createdBy: { displayName: 'me' },
+          }));
+        }
+        return [{
+          pullRequestId: 501, title: 'PR 501', sourceRefName: 'refs/heads/feat-a', targetRefName: 'refs/heads/main',
+          isDraft: false, url: 'https://ado/pr/501', createdBy: { displayName: 'me' },
+        }];
+      }
+      return null;
+    };
+
+    const glPlan = (await planStackPullRequests(STACK, BRANCHES, GITLAB, 'tok')).data!;
+    expect(glPlan[0].existing?.number).to.equal(301);
+
+    const bbPlan = (await planStackPullRequests(STACK, BRANCHES, BITBUCKET, 'tok')).data!;
+    expect(bbPlan[0].existing?.number).to.equal(401);
+
+    const adoPlan = (await planStackPullRequests(STACK, BRANCHES, ADO, 'tok')).data!;
+    expect(adoPlan[0].existing?.number).to.equal(501);
+  });
+
+  it('listRecentMergedPullRequests normalises merged/closed PRs across GitHub, GitLab, Bitbucket, and Azure DevOps', async () => {
+    const { listRecentMergedPullRequests } = await import('../pull-request.service.ts');
+    const GITLAB: PullRequestProviderTarget = {
+      provider: 'gitlab', providerName: 'GitLab', itemNoun: 'merge request', itemNounPlural: 'merge requests',
+      itemNounTitle: 'Merge Requests', repoLabel: 'grp/proj',
+      gitlab: { instanceUrl: 'https://gitlab.com', projectPath: 'grp/proj' } as PullRequestProviderTarget['gitlab'],
+    };
+    const ADO: PullRequestProviderTarget = {
+      provider: 'azure-devops', providerName: 'Azure DevOps', itemNoun: 'pull request', itemNounPlural: 'pull requests',
+      itemNounTitle: 'Pull Requests', repoLabel: 'org/proj/repo',
+      ado: { organization: 'org', project: 'proj', repository: 'repo' } as PullRequestProviderTarget['ado'],
+    };
+    const BITBUCKET: PullRequestProviderTarget = {
+      provider: 'bitbucket', providerName: 'Bitbucket', itemNoun: 'pull request', itemNounPlural: 'pull requests',
+      itemNounTitle: 'Pull Requests', repoLabel: 'ws/slug',
+      bitbucket: { workspace: 'ws', repoSlug: 'slug' } as PullRequestProviderTarget['bitbucket'],
+    };
+
+    mockInvoke = async (command, raw) => {
+      const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+      if (command === 'list_pull_requests') {
+        expect(args.state).to.equal('closed');
+        return [
+          {
+            number: 10, title: 'GH merged', headRef: 'feat-gh', baseRef: 'main',
+            headSha: 'abc123', draft: false, htmlUrl: 'https://gh/10',
+            mergedAt: '2026-01-01T00:00:00Z', user: { login: 'alice' },
+          },
+          {
+            number: 11, title: 'GH closed', headRef: 'feat-closed', baseRef: 'main',
+            headSha: 'def456', draft: false, htmlUrl: 'https://gh/11',
+            mergedAt: null, user: { name: 'Bob' },
+          },
+        ];
+      }
+      if (command === 'list_gitlab_merge_requests') {
+        expect(args.state).to.equal('merged');
+        return [{
+          iid: 20, title: 'GL merged', sourceBranch: 'feat-gl', targetBranch: 'main',
+          draft: false, webUrl: 'https://gl/20', author: { username: 'carol' },
+        }];
+      }
+      if (command === 'list_bitbucket_pull_requests') {
+        expect(args.state).to.equal('MERGED');
+        return [{
+          id: 30, title: 'BB merged', sourceBranch: 'feat-bb', destinationBranch: 'main',
+          url: 'https://bb/30', author: { username: 'dave' },
+        }];
+      }
+      if (command === 'list_ado_pull_requests') {
+        expect(args.status).to.equal('completed');
+        return [{
+          pullRequestId: 40, title: 'ADO merged', sourceRefName: 'refs/heads/feat-ado',
+          targetRefName: 'refs/heads/main', isDraft: false, url: 'https://ado/40',
+          createdBy: { displayName: 'Eve' },
+        }];
+      }
+      return null;
+    };
+
+    const gh = await listRecentMergedPullRequests(GITHUB, 'tok');
+    expect(gh.success).to.be.true;
+    expect(gh.data?.[0].state).to.equal('merged');
+    expect(gh.data?.[0].headSha).to.equal('abc123');
+    expect(gh.data?.[1].state).to.equal('closed');
+
+    const gl = await listRecentMergedPullRequests(GITLAB, 'tok');
+    expect(gl.data?.[0].state).to.equal('merged');
+    expect(gl.data?.[0].sourceBranch).to.equal('feat-gl');
+
+    const bb = await listRecentMergedPullRequests(BITBUCKET, 'tok');
+    expect(bb.data?.[0].state).to.equal('merged');
+    expect(bb.data?.[0].sourceBranch).to.equal('feat-bb');
+
+    const ado = await listRecentMergedPullRequests(ADO, 'tok');
+    expect(ado.data?.[0].state).to.equal('merged');
+    expect(ado.data?.[0].sourceBranch).to.equal('feat-ado');
+  });
 });
