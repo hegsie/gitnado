@@ -14,6 +14,7 @@ pub fn sync_app_menu(
     app: AppHandle,
     items: Vec<MenuItemUpdate>,
     history_mode: Option<String>,
+    history_labels: Option<std::collections::HashMap<String, String>>,
 ) -> Result<()> {
     // `try_state` rather than `state`: the menu is not installed when the menu
     // build failed at startup (or on a platform without one), and a missing
@@ -23,7 +24,11 @@ pub fn sync_app_menu(
         .try_state::<AppMenuState>()
         .ok_or_else(|| GitnadoError::OperationFailed("application menu is not available".into()))?;
 
-    state.apply_with_history(&items, history_mode.as_deref())
+    state.apply_with_history(
+        &items,
+        history_mode.as_deref(),
+        &history_labels.unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]

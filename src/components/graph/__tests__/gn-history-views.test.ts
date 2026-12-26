@@ -378,6 +378,9 @@ describe('Shared history host', () => {
     const ref = oneEvent(el, 'ref-context-menu');
     button(el, remote.shorthand).dispatchEvent(new MouseEvent('contextmenu'));
     expect((await ref).detail.fullName).to.equal(remote.name);
+    const activated = oneEvent(el, 'ref-context-menu');
+    button(el, remote.shorthand).click();
+    expect((await activated).detail.fullName).to.equal(remote.name);
     const line = root.querySelectorAll('select')[1];
     line.selectedIndex = 1;
     line.dispatchEvent(new Event('change'));

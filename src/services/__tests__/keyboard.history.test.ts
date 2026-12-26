@@ -98,6 +98,11 @@ describe('history shortcuts', () => {
     }
   });
 
+  it('accepts digits produced with Shift on AZERTY layouts', () => {
+    for (const key of ['1', '2', '3', '4', '0']) press(document, key, { shiftKey: true });
+    expect(commands).to.deep.equal(['classic', 'river', 'atlas', 'metro', 'reset']);
+  });
+
   it('leaves composition and keys already handled by a local control alone', () => {
     expect(press(document, '3', { isComposing: true }).defaultPrevented).to.be.false;
     document.body.addEventListener('keydown', (event) => event.preventDefault(), { once: true });

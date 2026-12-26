@@ -5,6 +5,7 @@ import type { PaletteCommand } from '../components/dialogs/gn-command-palette.ts
 import { clearHistoryTabs } from '../graph/history-navigation.ts';
 import { commit, oid } from '../graph/__tests__/history-fixture.ts';
 import { keyboardService } from '../services/keyboard.service.ts';
+import { setAppLocale } from '../i18n/index.ts';
 import { repositoryStore, uiStore } from '../stores/index.ts';
 import { pushOverlay, resetOverlayStack } from '../utils/overlay-stack.ts';
 
@@ -14,11 +15,18 @@ interface CommandRoutes {
 }
 
 const menuModes: Array<string | null> = [];
+let menuLabels: Record<string, string>;
 let cb = 0;
 (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
   metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
-  invoke: (command: string, args: { historyMode: string | null }) => {
-    if (command === 'sync_app_menu') menuModes.push(args.historyMode);
+  invoke: (
+    command: string,
+    args: { historyMode: string | null; historyLabels: Record<string, string> },
+  ) => {
+    if (command === 'sync_app_menu') {
+      menuModes.push(args.historyMode);
+      menuLabels = args.historyLabels;
+    }
     if (['get_stashes', 'get_tags', 'get_branches', 'get_commit_history'].includes(command)) {
       return Promise.resolve([]);
     }
@@ -146,6 +154,7 @@ describe('app-shell history commands', () => {
     shell.shadowRoot!.querySelector('gn-toolbar')!.addEventListener('search-change', (event) => {
       queries.push((event as CustomEvent).detail.filter?.query);
     });
+
     input()!.value = 'audit';
     input()!.dispatchEvent(new Event('input'));
     await waitUntil(() => shell.graphCanvas?.searchFilter?.query === 'audit');
@@ -160,6 +169,27 @@ describe('app-shell history commands', () => {
     open('first');
     await waitUntil(() => shell.graphCanvas?.repositoryPath === '/history/first');
     expect(shell.graphCanvas?.searchFilter).to.be.null;
+  });
+
+  it('refreshes native labels and cached palette commands after changing language', async () => {
+    const shell = await fixture<AppShell>(html`<gn-app-shell></gn-app-shell>`);
+    open('first');
+    await waitUntil(() => menuModes.at(-1) === 'classic');
+    const routes = shell as unknown as CommandRoutes;
+    const active = routes.getPaletteCommands().find((item) => item.id === 'history-classic')!;
+    try {
+      await setAppLocale('fr');
+      await waitUntil(() => menuLabels['history-next'] === 'Vue suivante de l’historique');
+      expect(menuLabels['history-view']).not.to.equal('History view');
+      expect(active.label).to.equal('Vue de l’historique : Classic (vue active)');
+      expect(
+        keyboardService.getAllBindings().find((b) => b.id === active.id)!.description,
+      ).to.equal('Vue de l’historique : Classic');
+    } finally {
+      await setAppLocale('en');
+    }
+    expect(active.label).to.equal('History view: Classic (current)');
+    expect(menuLabels['history-next']).to.equal('Next history view');
   });
 
   it('keeps a merge and its open patch on the same parent, ignoring obsolete panel events', async () => {

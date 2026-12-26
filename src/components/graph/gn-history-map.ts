@@ -849,7 +849,7 @@ export class GnHistoryMap extends LitElement {
           ? html`<div class="row">
               ${msg('Incoming')} ${merge.incoming.size} · ${msg('Shared')} ${merge.shared.size}
               ${merge.missing.size || this.shallow ? msg('History incomplete') : ''}
-              <span class="muted">${msg('Result against parent one in Details')}</span>
+              <span class="muted">${msg('See the selected parent comparison in Details')}</span>
             </div>`
           : ''
       }
@@ -883,6 +883,15 @@ export class GnHistoryMap extends LitElement {
             (ref) =>
               html`<button
                 title=${ref.name}
+                ?disabled=${ref.refType === 'detachedHead'}
+                aria-haspopup="menu"
+                @click=${(e: MouseEvent) => {
+                  const button = e.currentTarget as HTMLButtonElement;
+                  const rect = button.getBoundingClientRect();
+                  button.dispatchEvent(
+                    new MouseEvent('contextmenu', { clientX: rect.left, clientY: rect.bottom }),
+                  );
+                }}
                 @contextmenu=${(e: MouseEvent) => {
                   e.preventDefault();
                   if (ref.refType !== 'detachedHead')

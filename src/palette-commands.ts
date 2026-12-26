@@ -1,3 +1,4 @@
+import { msg, str } from '@lit/localize';
 import type { Commit } from './types/git.types.ts';
 import type { IntegrationType } from './types/integration-accounts.types.ts';
 import type { OpenRepository } from './stores/index.ts';
@@ -120,7 +121,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
         id,
         // The shell memoises command objects across tab switches and rebinds.
         get label() {
-          return shell.graphCanvas?.historyMode === command ? `${label} (current)` : label;
+          return shell.graphCanvas?.historyMode === command ? msg(str`${label()} (current)`) : label();
         },
         get shortcut() {
           const binding = keyboardService.getBinding(id);

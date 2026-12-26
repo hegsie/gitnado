@@ -913,9 +913,6 @@
 <trans-unit id="sf072d582c213e3d4">
   <source>Shared</source>
   <target>Communs</target></trans-unit>
-<trans-unit id="sc6682a2c719122da">
-  <source>Result against parent one in Details</source>
-  <target>Résultat par rapport au premier parent dans Détails</target></trans-unit>
 <trans-unit id="s6a9d388e500e791f">
   <source>Patch unavailable</source>
   <target>Patch indisponible</target></trans-unit>
@@ -1006,6 +1003,50 @@
 <trans-unit id="s43809cc80b3f099a">
   <source>Clear highlight</source>
   <target>Effacer le surlignage</target></trans-unit>
+<trans-unit id="sd85911772bb44046">
+  <source>See the selected parent comparison in Details</source>
+  <target>Voir la comparaison avec le parent sélectionné dans Détails</target>
+</trans-unit>
+<trans-unit id="sc2715b2789385035">
+  <source><x id="0" equiv-text="${label()}"/> (current)</source>
+  <target><x id="0" equiv-text="${label()}"/> (vue active)</target>
+</trans-unit>
+<trans-unit id="sff001067b0658b8e">
+  <source>History view: Classic</source>
+  <target>Vue de l’historique : Classic</target>
+</trans-unit>
+<trans-unit id="scdbcbc1decd6f704">
+  <source>History view: River</source>
+  <target>Vue de l’historique : River</target>
+</trans-unit>
+<trans-unit id="s6ea4923a11b0e661">
+  <source>History view: Atlas</source>
+  <target>Vue de l’historique : Atlas</target>
+</trans-unit>
+<trans-unit id="s1a9370adcfd0032f">
+  <source>History view: Metro</source>
+  <target>Vue de l’historique : Metro</target>
+</trans-unit>
+<trans-unit id="sbea61ff79addb7b1">
+  <source>Next history view</source>
+  <target>Vue suivante de l’historique</target>
+</trans-unit>
+<trans-unit id="s51445a0d5b55ad51">
+  <source>Previous history view</source>
+  <target>Vue précédente de l’historique</target>
+</trans-unit>
+<trans-unit id="sa2eae9d03151e09e">
+  <source>Reset history view preference</source>
+  <target>Réinitialiser la vue de l’historique</target>
+</trans-unit>
+<trans-unit id="s125f8329e7d0087a">
+  <source>History: Back</source>
+  <target>Historique : retour</target>
+</trans-unit>
+<trans-unit id="sd62aa49160edda62">
+  <source>History: Forward</source>
+  <target>Historique : avancer</target>
+</trans-unit>
 </body>
 </file>
 </xliff>

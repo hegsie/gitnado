@@ -15,9 +15,10 @@
  *   included.
  */
 
+import { msg } from '@lit/localize';
 import type { PaletteCommand } from '../components/dialogs/gn-command-palette.ts';
 import type { HistoryMode } from '../graph/history-navigation.ts';
-import { keyboardService, type ShortcutBinding } from './keyboard.service.ts';
+import { HISTORY_COMMANDS, keyboardService, type ShortcutBinding } from './keyboard.service.ts';
 import { invokeCommand } from './tauri-api.ts';
 import type { CommandResult } from '../types/api.types.ts';
 
@@ -247,6 +248,10 @@ export async function syncAppMenu(
   return invokeCommand<void>('sync_app_menu', {
     items: buildMenuUpdates(hasRepository),
     historyMode: hasRepository ? historyMode : null,
+    historyLabels: {
+      'history-view': msg('History view'),
+      ...Object.fromEntries(HISTORY_COMMANDS.map(({ command, label }) => [`history-${command}`, label()])),
+    },
   });
 }
 

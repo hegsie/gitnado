@@ -1,6 +1,6 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state, query } from 'lit/decorators.js';
-import { localized, msg } from '@lit/localize';
+import { localized, msg, LOCALE_STATUS_EVENT } from '@lit/localize';
 import { sharedStyles } from './styles/shared-styles.ts';
 import { repositoryStore, uiStore, type OpenRepository } from './stores/index.ts';
 import {
@@ -5328,9 +5328,16 @@ export class AppShell extends LitElement {
     this.appMenuWatchDispose = startAcceleratorWatch();
 
     // Rebinding a shortcut in Settings must re-print it on the menu.
-    this.appMenuShortcutUnsubscribe = keyboardService.addSettingsChangeListener(() => {
-      this.syncAppMenuState(this.hasOpenRepository(), true);
-    });
+    const refresh = () => this.syncAppMenuState(this.hasOpenRepository(), true);
+    const unsubscribe = keyboardService.addSettingsChangeListener(refresh);
+    const localeChanged = (event: WindowEventMap[typeof LOCALE_STATUS_EVENT]) => {
+      if (event.detail.status === 'ready') refresh();
+    };
+    window.addEventListener(LOCALE_STATUS_EVENT, localeChanged);
+    this.appMenuShortcutUnsubscribe = () => {
+      unsubscribe();
+      window.removeEventListener(LOCALE_STATUS_EVENT, localeChanged);
+    };
 
     try {
       const unlisten = await listenToEvent<string>(MENU_ACTION_EVENT, (id) => {

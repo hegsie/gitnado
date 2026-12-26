@@ -230,17 +230,19 @@ type MenuItems = HashMap<&'static str, (MenuItemDef, MenuItem<Wry>)>;
 #[derive(Default)]
 pub struct AppMenuState {
     items: Mutex<MenuItems>,
+    history: Option<Submenu<Wry>>,
 }
 
 impl AppMenuState {
-    fn new(items: MenuItems) -> Self {
+    fn new(items: MenuItems, history: Option<Submenu<Wry>>) -> Self {
         Self {
             items: Mutex::new(items),
+            history,
         }
     }
 
     pub fn apply(&self, updates: &[MenuItemUpdate]) -> Result<()> {
-        self.apply_with_history(updates, None)
+        self.apply_with_history(updates, None, &HashMap::new())
     }
 
     /// Apply frontend-pushed enabled/accelerator and active view updates.
@@ -252,6 +254,7 @@ impl AppMenuState {
         &self,
         updates: &[MenuItemUpdate],
         history_mode: Option<&str>,
+        history_labels: &HashMap<String, String>,
     ) -> Result<()> {
         let items = self
             .items
@@ -259,6 +262,11 @@ impl AppMenuState {
             .map_err(|_| GitnadoError::OperationFailed("app menu state is poisoned".into()))?;
 
         let mut failures: Vec<String> = Vec::new();
+        if let (Some(menu), Some(title)) = (&self.history, history_labels.get("history-view")) {
+            if let Err(e) = menu.set_text(title) {
+                failures.push(format!("history-view label: {e}"));
+            }
+        }
 
         for update in updates {
             let Some((def, menu_item)) = items.get(update.id.as_str()) else {
@@ -270,7 +278,12 @@ impl AppMenuState {
                 failures.push(format!("{}: {}", update.id, e));
             }
 
-            if let Some(label) = def.history_label(history_mode) {
+            let label = def.history_label(history_mode);
+            if let Some(label) = label.as_ref().or_else(|| {
+                history_labels
+                    .get(def.id)
+                    .filter(|_| def.id.starts_with("history-"))
+            }) {
                 if let Err(e) = menu_item.set_text(label) {
                     failures.push(format!("{} label: {}", update.id, e));
                 }
@@ -301,12 +314,13 @@ fn build_submenu(
     app: &AppHandle,
     section: &MenuSection,
     items: &mut MenuItems,
+    history: &mut Option<Submenu<Wry>>,
 ) -> tauri::Result<Submenu<Wry>> {
     let mut submenu = SubmenuBuilder::new(app, section.label);
     for entry in section.entries {
         submenu = match entry {
             MenuEntry::Separator => submenu.separator(),
-            MenuEntry::Submenu(child) => submenu.item(&build_submenu(app, child, items)?),
+            MenuEntry::Submenu(child) => submenu.item(&build_submenu(app, child, items, history)?),
             MenuEntry::Item(def) => {
                 let item = MenuItem::with_id(
                     app,
@@ -326,7 +340,11 @@ fn build_submenu(
     if section.id == "file" {
         submenu = submenu.separator().quit();
     }
-    submenu.build()
+    let submenu = submenu.build()?;
+    if section.id == "history-view" {
+        *history = Some(submenu.clone());
+    }
+    Ok(submenu)
 }
 
 /// Build the application menu, attach it, and forward chosen items to the
@@ -336,6 +354,7 @@ fn build_submenu(
 /// not fire — and the frontend enables them as soon as one is opened.
 pub fn init_app_menu(app: &AppHandle) -> tauri::Result<()> {
     let mut items = MenuItems::new();
+    let mut history = None;
     let mut menu = MenuBuilder::new(app);
 
     // macOS keeps the application menu (Services/Hide/Quit) and the Edit menu's
@@ -364,7 +383,7 @@ pub fn init_app_menu(app: &AppHandle) -> tauri::Result<()> {
     }
 
     for section in APP_MENU {
-        menu = menu.item(&build_submenu(app, section, &mut items)?);
+        menu = menu.item(&build_submenu(app, section, &mut items, &mut history)?);
 
         #[cfg(target_os = "macos")]
         if section.id == "file" {
@@ -382,7 +401,7 @@ pub fn init_app_menu(app: &AppHandle) -> tauri::Result<()> {
     }
 
     app.set_menu(menu.build()?)?;
-    app.manage(AppMenuState::new(items));
+    app.manage(AppMenuState::new(items, history));
 
     app.on_menu_event(move |app, event| {
         let id = event.id().as_ref();
