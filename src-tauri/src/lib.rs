@@ -35,7 +35,70 @@ pub fn run_mcp_stdio_bridge() -> i32 {
     services::ai::mcp::stdio::run_from_env()
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn is_wayland_session(
+    xdg_session_type: Option<&str>,
+    wayland_display: Option<&str>,
+    gdk_backend: Option<&str>,
+) -> bool {
+    if gdk_backend.is_some_and(|backend| backend.eq_ignore_ascii_case("x11")) {
+        return false;
+    }
+    xdg_session_type.is_some_and(|session| session.eq_ignore_ascii_case("wayland"))
+        || wayland_display.is_some_and(|display| !display.trim().is_empty())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn strip_appmenu_gtk_module(gtk_modules: &str) -> Option<String> {
+    let modules: Vec<&str> = gtk_modules
+        .split(':')
+        .map(str::trim)
+        .filter(|module| !module.is_empty())
+        .collect();
+    let filtered: Vec<&str> = modules
+        .iter()
+        .copied()
+        .filter(|module| *module != "appmenu-gtk-module")
+        .collect();
+    if filtered.len() == modules.len() {
+        None
+    } else {
+        Some(filtered.join(":"))
+    }
+}
+
+/// Remove `appmenu-gtk-module` from `GTK_MODULES` on Linux Wayland sessions before
+/// GTK initializes. That X11-oriented module causes infinite recursion / stack
+/// overflow in GTK3 when Gitnado installs its application menu under GNOME Wayland.
+#[cfg(target_os = "linux")]
+fn sanitize_gtk_modules() {
+    let xdg_session_type = std::env::var("XDG_SESSION_TYPE").ok();
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let gdk_backend = std::env::var("GDK_BACKEND").ok();
+
+    if !is_wayland_session(
+        xdg_session_type.as_deref(),
+        wayland_display.as_deref(),
+        gdk_backend.as_deref(),
+    ) {
+        return;
+    }
+
+    if let Ok(gtk_modules) = std::env::var("GTK_MODULES") {
+        if let Some(sanitized) = strip_appmenu_gtk_module(&gtk_modules) {
+            if sanitized.is_empty() {
+                std::env::remove_var("GTK_MODULES");
+            } else {
+                std::env::set_var("GTK_MODULES", sanitized);
+            }
+        }
+    }
+}
+
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    sanitize_gtk_modules();
+
     // Set up panic hook FIRST to capture crash information before abort
     // This runs even with panic="abort" in release builds
     std::panic::set_hook(Box::new(|panic_info| {
@@ -1027,4 +1090,64 @@ pub fn run() {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_wayland_session, strip_appmenu_gtk_module};
+
+    #[test]
+    fn test_is_wayland_session_detects_wayland_env() {
+        assert!(is_wayland_session(Some("wayland"), None, None));
+        assert!(is_wayland_session(Some("Wayland"), None, None));
+        assert!(is_wayland_session(None, Some("wayland-0"), None));
+        assert!(is_wayland_session(
+            Some("wayland"),
+            Some("wayland-0"),
+            Some("wayland")
+        ));
+    }
+
+    #[test]
+    fn test_is_wayland_session_false_for_x11_or_empty() {
+        assert!(!is_wayland_session(Some("x11"), None, None));
+        assert!(!is_wayland_session(
+            Some("wayland"),
+            Some("wayland-0"),
+            Some("x11")
+        ));
+        assert!(!is_wayland_session(
+            Some("wayland"),
+            Some("wayland-0"),
+            Some("X11")
+        ));
+        assert!(!is_wayland_session(None, Some("  "), None));
+        assert!(!is_wayland_session(None, None, None));
+    }
+
+    #[test]
+    fn test_strip_appmenu_gtk_module_removes_only_appmenu() {
+        assert_eq!(
+            strip_appmenu_gtk_module("gail:atk-bridge:appmenu-gtk-module"),
+            Some("gail:atk-bridge".to_string())
+        );
+        assert_eq!(
+            strip_appmenu_gtk_module("appmenu-gtk-module:gail"),
+            Some("gail".to_string())
+        );
+        assert_eq!(
+            strip_appmenu_gtk_module("appmenu-gtk-module"),
+            Some(String::new())
+        );
+        assert_eq!(
+            strip_appmenu_gtk_module("gail::appmenu-gtk-module:atk-bridge:"),
+            Some("gail:atk-bridge".to_string())
+        );
+    }
+
+    #[test]
+    fn test_strip_appmenu_gtk_module_returns_none_when_absent() {
+        assert_eq!(strip_appmenu_gtk_module("gail:atk-bridge"), None);
+        assert_eq!(strip_appmenu_gtk_module(""), None);
+    }
 }
