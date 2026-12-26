@@ -900,11 +900,14 @@ fn trim_trailing_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-fn line_matches_expected(actual: &[u8], expected: &str) -> bool {
+fn line_matches_expected(actual: &[u8], expected: &str, newline_terminated: bool) -> bool {
+    if !newline_terminated {
+        return actual == expected.as_bytes()
+            || String::from_utf8_lossy(actual).as_ref() == expected;
+    }
     let actual_norm = trim_trailing_cr(actual);
-    let exp_norm = trim_trailing_cr(expected.as_bytes());
-    actual_norm == exp_norm
-        || String::from_utf8_lossy(actual_norm).as_ref() == expected.trim_end_matches('\r')
+    let exp_str = expected.strip_suffix('\r').unwrap_or(expected);
+    actual_norm == exp_str.as_bytes() || String::from_utf8_lossy(actual_norm).as_ref() == exp_str
 }
 
 fn parse_header_path(rest: &str, prefix: &str) -> Option<String> {
@@ -1234,7 +1237,9 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     return Err(mismatch_err());
                 }
                 for (i, exp) in hunk.expected_old.iter().enumerate() {
-                    if !line_matches_expected(index_lines[hunk.old_start - 1 + i], exp) {
+                    let idx = hunk.old_start - 1 + i;
+                    let terminated = idx + 1 < index_lines.len() || blob.content().ends_with(b"\n");
+                    if !line_matches_expected(index_lines[idx], exp, terminated) {
                         return Err(mismatch_err());
                     }
                 }
@@ -1314,12 +1319,14 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     return Err(mismatch_err());
                 }
                 for (i, exp) in hunk.expected_old.iter().enumerate() {
-                    if !line_matches_expected(index_lines[i], exp) {
+                    let terminated = i + 1 < index_lines.len() || blob.content().ends_with(b"\n");
+                    if !line_matches_expected(index_lines[i], exp, terminated) {
                         return Err(mismatch_err());
                     }
                 }
                 for (i, exp) in hunk.expected_new.iter().enumerate() {
-                    if !line_matches_expected(wt_lines[i], exp) {
+                    let terminated = i + 1 < wt_lines.len() || current_target_str.ends_with('\n');
+                    if !line_matches_expected(wt_lines[i], exp, terminated) {
                         return Err(mismatch_err());
                     }
                 }
@@ -1461,17 +1468,20 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     return Err(mismatch_err());
                 }
                 for (i, exp) in hunk.expected_old.iter().enumerate() {
-                    let idx_line = index_lines[hunk.old_start - 1 + i];
+                    let idx = hunk.old_start - 1 + i;
+                    let idx_line = index_lines[idx];
+                    let idx_terminated =
+                        idx + 1 < index_lines.len() || blob.content().ends_with(b"\n");
                     if hunk.old_context_new_idx[i].is_some() {
                         // In ignoreWhitespace diffs, context lines are emitted
                         // from the worktree side and may differ from the index
                         // only in whitespace.
-                        if !line_matches_expected(idx_line, exp)
+                        if !line_matches_expected(idx_line, exp, idx_terminated)
                             && !anchor_matches(idx_line, exp.as_bytes())
                         {
                             return Err(mismatch_err());
                         }
-                    } else if !line_matches_expected(idx_line, exp) {
+                    } else if !line_matches_expected(idx_line, exp, idx_terminated) {
                         return Err(mismatch_err());
                     }
                 }
@@ -1532,7 +1542,9 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     return Err(mismatch_err());
                 }
                 for (i, exp) in hunk.expected_new.iter().enumerate() {
-                    if !line_matches_expected(&file_lines[start_idx + i], exp) {
+                    let wt_idx = start_idx + i;
+                    let wt_terminated = wt_idx + 1 < orig_line_count || orig_trailing_newline;
+                    if !line_matches_expected(&file_lines[wt_idx], exp, wt_terminated) {
                         return Err(mismatch_err());
                     }
                 }
@@ -1614,23 +1626,24 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                     .change_runs
                     .iter()
                     .all(|run| live_mode_hunks[0].contains(run));
-            let has_crlf_context = hunk
-                .expected_new
-                .iter()
-                .enumerate()
-                .any(|(i, l)| !hunk.new_is_addition[i] && l.ends_with('\r'));
+            let new_line_terminated =
+                |i: usize| splice_start + i + 1 < orig_line_count || orig_trailing_newline;
+            let old_line_terminated = |i: usize| {
+                (hunk.old_start - 1 + i) + 1 < index_lines.len() || blob.content().ends_with(b"\n")
+            };
+            let has_crlf_context = hunk.expected_new.iter().enumerate().any(|(i, l)| {
+                !hunk.new_is_addition[i] && new_line_terminated(i) && l.ends_with('\r')
+            });
             let patch_converts_lf_to_crlf = matched_default_diff
                 && !has_crlf_context
-                && hunk
-                    .expected_new
-                    .iter()
-                    .enumerate()
-                    .any(|(i, l)| hunk.new_is_addition[i] && l.ends_with('\r'))
-                && !hunk
-                    .expected_old
-                    .iter()
-                    .enumerate()
-                    .any(|(i, l)| hunk.old_context_new_idx[i].is_none() && l.ends_with('\r'));
+                && hunk.expected_new.iter().enumerate().any(|(i, l)| {
+                    hunk.new_is_addition[i] && new_line_terminated(i) && l.ends_with('\r')
+                })
+                && !hunk.expected_old.iter().enumerate().any(|(i, l)| {
+                    hunk.old_context_new_idx[i].is_none()
+                        && old_line_terminated(i)
+                        && l.ends_with('\r')
+                });
 
             let restored: Vec<Vec<u8>> = if hunk.old_count == 0 {
                 Vec::new()
@@ -4277,6 +4290,41 @@ mod tests {
             std::fs::read(repo.path.join("term_cr.txt")).unwrap(),
             b"a\r\nb\r\nc\r",
             "literal trailing CR on unterminated final index line must not disable CRLF worktree detection"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_unterminated_terminal_cr_reversal_and_staleness() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit(
+            "seed",
+            &[("conv_cr.txt", "a\nb\r"), ("stale_cr.txt", "old")],
+        );
+
+        // Case 1: LF->CRLF conversion on line 1 with unterminated `b\r` context must revert to LF.
+        std::fs::write(repo.path.join("conv_cr.txt"), "A\r\nb\r").unwrap();
+        let conv_patch = "--- a/conv_cr.txt\n+++ b/conv_cr.txt\n@@ -1,2 +1,2 @@\n-a\n+A\r\n b\r\n\\ No newline at end of file\n";
+        discard_hunk(repo.path_str(), conv_patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("conv_cr.txt")).unwrap(),
+            b"a\nb\r",
+            "unterminated context line ending in literal CR must not block LF-to-CRLF reversal"
+        );
+
+        // Case 2: stale patch expecting unterminated `new` must reject worktree edited to `new\r`.
+        std::fs::write(repo.path.join("stale_cr.txt"), "new\r").unwrap();
+        let stale_patch = "--- a/stale_cr.txt\n+++ b/stale_cr.txt\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
+        assert!(
+            discard_hunk(repo.path_str(), stale_patch.to_string())
+                .await
+                .is_err(),
+            "must reject stale patch when unterminated EOF line gained a literal trailing CR"
+        );
+        assert_eq!(
+            std::fs::read(repo.path.join("stale_cr.txt")).unwrap(),
+            b"new\r"
         );
     }
 }
