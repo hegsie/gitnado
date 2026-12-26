@@ -61,6 +61,7 @@ async function readyPanel(): Promise<Panel> {
   `);
   await el.updateComplete;
   (el as any).aiAvailable = true;
+  (el as any).codeReviewAiAvailable = true;
   (el as any).aiUnavailableReason = '';
   await el.updateComplete;
   return el;
@@ -168,5 +169,40 @@ describe('gn-commit-panel offline mode AI', () => {
 
     expect((el as any).aiAvailable).to.equal(false);
     expect(generateButton(el).title).to.contain('Offline mode');
+  });
+
+  it('gates Vibe Check and Split Check on code_review tier independently of fast_text', async () => {
+    const prevMock = mockInvoke;
+    mockInvoke = async (command: string, args?: unknown) => {
+      if (command === 'is_ai_available') {
+        const tier = (args as { tier?: string } | undefined)?.tier;
+        return tier === 'code_review';
+      }
+      if (command === 'ai_unavailable_reason') return 'fast_text unavailable';
+      return prevMock(command, args);
+    };
+
+    const el = await fixture<Panel>(html`
+      <gn-commit-panel .repositoryPath=${REPO_PATH} .stagedCount=${2}></gn-commit-panel>
+    `);
+    await el.updateComplete;
+    await (el as any).checkAiAvailability();
+    await el.updateComplete;
+
+    expect((el as any).aiAvailable).to.equal(false);
+    expect((el as any).codeReviewAiAvailable).to.equal(true);
+    const buttons = Array.from(el.shadowRoot!.querySelectorAll('.check-btn')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(buttons.some((t) => t?.includes('Vibe Check'))).to.equal(true);
+    expect(buttons.some((t) => t?.includes('Split Check'))).to.equal(true);
+
+    (el as any).splitSuggestion = {
+      shouldSplit: true,
+      groups: [{ name: 'g1', files: ['a.ts'], suggestedMessage: 'feat: a' }],
+      explanation: 'unrelated changes',
+    };
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.split-result')).to.not.equal(null);
   });
 });

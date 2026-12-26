@@ -942,6 +942,7 @@ export class GnCommitPanel extends LitElement {
 
   // AI state
   @state() private aiAvailable: boolean = false;
+  @state() private codeReviewAiAvailable: boolean = false;
   /** Why AI is unavailable — names the selected provider when it is the one at fault. */
   @state() private aiUnavailableReason: string = '';
   @state() private isGenerating: boolean = false;
@@ -1206,19 +1207,19 @@ export class GnCommitPanel extends LitElement {
   }
 
   private async checkAiAvailability(): Promise<void> {
-    try {
-      this.aiAvailable = await aiService.isAiAvailable('fast_text');
-      // A selected provider is never substituted, so "unavailable" usually means
-      // that one provider is unreachable rather than nothing being configured.
-      // Carry the reason so the tooltip can say which provider needs attention.
-      this.aiUnavailableReason = this.aiAvailable
-        ? ''
-        : ((await aiService.getAiUnavailableReason('fast_text'))?.reason ?? '');
-      console.log('[gn-commit-panel] checkAiAvailability:', this.aiAvailable);
-    } catch {
-      this.aiAvailable = false;
-      this.aiUnavailableReason = '';
-    }
+    const [fastAvailable, reviewAvailable] = await Promise.all([
+      aiService.isAiAvailable('fast_text'),
+      aiService.isAiAvailable('code_review'),
+    ]);
+    this.aiAvailable = fastAvailable;
+    this.codeReviewAiAvailable = reviewAvailable;
+    // A selected provider is never substituted, so "unavailable" usually means
+    // that one provider is unreachable rather than nothing being configured.
+    // Carry the reason so the tooltip can say which provider needs attention.
+    this.aiUnavailableReason = this.aiAvailable
+      ? ''
+      : ((await aiService.getAiUnavailableReason('fast_text'))?.reason ?? '');
+    console.log('[gn-commit-panel] checkAiAvailability:', this.aiAvailable);
   }
 
   private loadCommitHistory(): void {
@@ -2199,7 +2200,7 @@ export class GnCommitPanel extends LitElement {
 
       <div class="ai-checks">
         <div class="check-buttons">
-          ${this.aiAvailable && this.stagedCount > 0 ? html`
+          ${this.codeReviewAiAvailable && this.stagedCount > 0 ? html`
             <button
               class="check-btn"
               @click=${this.handleVibeCheck}
@@ -2235,7 +2236,7 @@ export class GnCommitPanel extends LitElement {
           </button>
         </div>
 
-        ${this.aiAvailable && this.stagedCount > 0 && this.vibeCheckResult ? html`
+        ${this.codeReviewAiAvailable && this.stagedCount > 0 && this.vibeCheckResult ? html`
             <div class="vibe-result ${this.vibeCheckResult.riskLevel}">
               <div class="vibe-summary" @click=${() => { this.showVibeDetails = !this.showVibeDetails; }}>
                 <span class="risk-badge ${this.vibeCheckResult.riskLevel}">${this.vibeCheckResult.riskLevel}</span>
@@ -2261,7 +2262,7 @@ export class GnCommitPanel extends LitElement {
             </div>
           ` : nothing}
 
-        ${this.aiAvailable && this.stagedCount > 0 && this.splitSuggestion?.shouldSplit ? html`
+        ${this.codeReviewAiAvailable && this.stagedCount > 0 && this.splitSuggestion?.shouldSplit ? html`
             <div class="split-result">
               <div class="split-header" @click=${() => { this.showSplitDetails = !this.showSplitDetails; }}>
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.25a.25.25 0 0 1 .25-.25h5.5a.25.25 0 0 1 .25.25v5.5a.25.25 0 0 1-.25.25h-5.5a.25.25 0 0 1-.25-.25v-5.5z"/></svg>

@@ -387,6 +387,51 @@ describe('app-shell settings tab integration', () => {
       (el as any).handleCloseSettings();
       await el.updateComplete;
       await Promise.resolve();
+      expect(dialogs.isOpen('settings')).to.be.false;
+      expect((el as any).settingsActive).to.be.false;
+      expect(settingsDialog.shadowRoot!.activeElement).to.not.equal(searchInput);
+      expect(document.activeElement).to.equal(triggerBtn);
+
+      // In-flight openCommandPalette request is invalidated when openSettings() runs before it resolves
+      repositoryStore.getState().addRepository(mockRepo('/repo/palette', 'palette'));
+      await el.updateComplete;
+      const prevInvoke = (globalThis as unknown as {
+        __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+      }).__TAURI_INTERNALS__.invoke;
+      const branchResolvers: Array<(val: unknown) => void> = [];
+      (globalThis as unknown as {
+        __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+      }).__TAURI_INTERNALS__.invoke = (cmd: string, args?: unknown) => {
+        if (cmd === 'get_branches') {
+          return new Promise((resolve) => {
+            branchResolvers.push(resolve);
+          });
+        }
+        return prevInvoke(cmd, args);
+      };
+      try {
+        const pendingPalette = (el as any).openCommandPalette();
+        await Promise.resolve();
+        (el as any).openSettings();
+        while (branchResolvers.length > 0) {
+          branchResolvers.shift()!([]);
+        }
+        await pendingPalette;
+        await el.updateComplete;
+        expect(dialogs.isOpen('commandPalette')).to.be.false;
+        expect(dialogs.isOpen('settings')).to.be.true;
+        expect((el as any).settingsActive).to.be.true;
+      } finally {
+        while (branchResolvers.length > 0) {
+          branchResolvers.shift()!([]);
+        }
+        (globalThis as unknown as {
+          __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+        }).__TAURI_INTERNALS__.invoke = prevInvoke;
+        repositoryStore.getState().removeRepository('/repo/palette');
+        (el as any).handleCloseSettings();
+        await el.updateComplete;
+      }
 
       // Non-HTMLElement activeElement (e.g., focusable SVG) is skipped cleanly
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

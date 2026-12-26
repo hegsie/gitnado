@@ -922,6 +922,15 @@ impl AiService {
             candidate.active_provider = Some(provider_type);
         }
 
+        // Capture prior keyring state so a config persistence failure rolls back
+        // the keyring mutation cleanly instead of leaving keyring/config split-brain.
+        let prev_key = self
+            .config
+            .providers
+            .get(&provider_type)
+            .and_then(|s| s.api_key.clone());
+        let had_key_error = self.config.key_errors.contains_key(&provider_type);
+
         // Keyring first: if it fails, nothing changes and the error is surfaced.
         let account = api_key_account(provider_type);
         match &api_key {
@@ -930,7 +939,20 @@ impl AiService {
         }
         .map_err(|e| format!("Failed to update the API key in the OS keyring: {}", e))?;
 
-        self.persist_config(&candidate)?;
+        if let Err(err) = self.persist_config(&candidate) {
+            let rollback = match &prev_key {
+                Some(old) => self.secrets.set(&account, old),
+                None if !had_key_error => self.secrets.delete(&account),
+                None => Ok(()),
+            };
+            if let Err(rb_err) = rollback {
+                return Err(format!(
+                    "{}; additionally failed to roll back OS keyring: {}",
+                    err, rb_err
+                ));
+            }
+            return Err(err);
+        }
         self.config = candidate;
         // Reinitialize providers to pick up new key
         self.init_providers();
@@ -1082,7 +1104,7 @@ impl AiService {
     /// chosen in Settings is never substituted, so a downloaded model does not
     /// make some other unavailable choice work.
     pub async fn unavailable_reason(&self) -> Option<String> {
-        match self.resolve_provider().await {
+        match self.resolve_provider_inner(false).await {
             Ok(_) => None,
             Err(reason) => {
                 if self.local_inference_would_serve() && self.has_loadable_local_model().await {
@@ -1102,11 +1124,13 @@ impl AiService {
     /// Why an AI request for `tier` would fail right now, or `None` if it would succeed.
     ///
     /// Respects any explicit `task_routes` override for `tier` without probing or
-    /// loading the unrelated global `active_provider`.
+    /// loading the unrelated global `active_provider`. Availability checks never
+    /// lazily load a local GGUF model (reserving loading for actual inference so
+    /// explicit Unload stays unloaded).
     pub async fn unavailable_reason_for_tier(&self, tier: AiTaskTier) -> Option<String> {
         if let Some(route) = self.config.task_routes.get(&tier) {
             let pt = route.provider;
-            return match self.resolve_provider_for_tier(tier).await {
+            return match self.resolve_provider_for_tier_inner(tier, false).await {
                 Ok(_) => None,
                 Err(reason) => {
                     if pt == AiProviderType::LocalInference
@@ -1160,8 +1184,15 @@ impl AiService {
     /// scan below tries local inference first. The scan across every other
     /// provider applies only when nothing has been chosen.
     pub async fn resolve_provider(&self) -> Result<(&dyn AiProvider, AiProviderType), String> {
+        self.resolve_provider_inner(true).await
+    }
+
+    async fn resolve_provider_inner(
+        &self,
+        lazy_load_local: bool,
+    ) -> Result<(&dyn AiProvider, AiProviderType), String> {
         if let Some(pt) = self.config.active_provider {
-            if pt == AiProviderType::LocalInference {
+            if lazy_load_local && pt == AiProviderType::LocalInference {
                 // Deferred from startup to avoid races; loaded here since the
                 // user chose this provider explicitly.
                 if let Err(e) = self.ensure_local_model_loaded().await {
@@ -1202,8 +1233,10 @@ impl AiService {
         // Nothing chosen — use whatever is reachable. Local inference ranks
         // above every other fallback, so it gets first refusal: load it now,
         // deferred from startup to avoid races.
-        if let Err(e) = self.ensure_local_model_loaded().await {
-            tracing::debug!("Lazy model load skipped: {}", e);
+        if lazy_load_local {
+            if let Err(e) = self.ensure_local_model_loaded().await {
+                tracing::debug!("Lazy model load skipped: {}", e);
+            }
         }
         if let Some(provider) = self.providers.get(&AiProviderType::LocalInference) {
             if provider.is_available().await {
@@ -1254,9 +1287,17 @@ impl AiService {
         &self,
         tier: AiTaskTier,
     ) -> Result<(&dyn AiProvider, AiProviderType, Option<String>), String> {
+        self.resolve_provider_for_tier_inner(tier, true).await
+    }
+
+    async fn resolve_provider_for_tier_inner(
+        &self,
+        tier: AiTaskTier,
+        lazy_load_local: bool,
+    ) -> Result<(&dyn AiProvider, AiProviderType, Option<String>), String> {
         if let Some(route) = self.config.task_routes.get(&tier) {
             let pt = route.provider;
-            if pt == AiProviderType::LocalInference {
+            if lazy_load_local && pt == AiProviderType::LocalInference {
                 if let Err(e) = self.ensure_local_model_loaded().await {
                     tracing::debug!("Lazy model load for tier {:?} skipped: {}", tier, e);
                 }
@@ -1301,9 +1342,34 @@ impl AiService {
             ));
         }
 
-        let (provider, pt) = self.resolve_provider().await?;
+        let (provider, pt) = self.resolve_provider_inner(lazy_load_local).await?;
         let model = self.config.providers.get(&pt).and_then(|s| s.model.clone());
         Ok((provider, pt, model))
+    }
+
+    async fn resolve_ledger_model_name(
+        &self,
+        provider_type: AiProviderType,
+        model_override: Option<&str>,
+    ) -> String {
+        if provider_type == AiProviderType::LocalInference {
+            return self
+                .get_loaded_model_name()
+                .await
+                .unwrap_or_else(|| provider_type.default_model().to_string());
+        }
+        model_override
+            .map(str::to_string)
+            .unwrap_or_else(|| provider_type.default_model().to_string())
+    }
+
+    /// Execute `op` while preventing concurrent local-model loads from starting,
+    /// returning an error if a local model load is currently in progress.
+    pub async fn run_while_local_model_not_loading<T, F>(&self, op: F) -> Result<T, String>
+    where
+        F: FnOnce() -> Result<T, String>,
+    {
+        self.local_provider.run_while_not_loading(op).await
     }
 
     /// Endpoint that a request for `tier` will target, preferring any explicit
@@ -1320,24 +1386,20 @@ impl AiService {
     pub async fn active_route_info(&self, tier: Option<AiTaskTier>) -> Option<AiPrivacyBadgeInfo> {
         let (pt, model_opt) = match tier {
             Some(t) => {
-                let (_provider, pt, model) = self.resolve_provider_for_tier(t).await.ok()?;
+                let (_provider, pt, model) =
+                    self.resolve_provider_for_tier_inner(t, false).await.ok()?;
                 (pt, model)
             }
             None => {
-                let (_provider, pt) = self.resolve_provider().await.ok()?;
+                let (_provider, pt) = self.resolve_provider_inner(false).await.ok()?;
                 let model = self.config.providers.get(&pt).and_then(|s| s.model.clone());
                 (pt, model)
             }
         };
 
-        let model = if pt == AiProviderType::LocalInference {
-            self.get_loaded_model_name()
-                .await
-                .or(model_opt)
-                .unwrap_or_else(|| pt.default_model().to_string())
-        } else {
-            model_opt.unwrap_or_else(|| pt.default_model().to_string())
-        };
+        let model = self
+            .resolve_ledger_model_name(pt, model_opt.as_deref())
+            .await;
 
         Some(AiPrivacyBadgeInfo {
             provider_type: pt,
@@ -1392,9 +1454,9 @@ impl AiService {
             diff
         };
 
-        let model_name = model_override
-            .clone()
-            .unwrap_or_else(|| provider_type.default_model().to_string());
+        let model_name = self
+            .resolve_ledger_model_name(provider_type, model_override.as_deref())
+            .await;
         let is_local = self.is_local_provider(provider_type);
         let prompt_bytes = COMMIT_MESSAGE_PROMPT.len() + truncated_diff.len();
         let start = std::time::Instant::now();
@@ -1455,9 +1517,9 @@ impl AiService {
         let (provider, provider_type, model_override) =
             self.resolve_provider_for_tier(tier).await?;
 
-        let model_name = model_override
-            .clone()
-            .unwrap_or_else(|| provider_type.default_model().to_string());
+        let model_name = self
+            .resolve_ledger_model_name(provider_type, model_override.as_deref())
+            .await;
         let is_local = self.is_local_provider(provider_type);
         let prompt_bytes = system_prompt.len() + user_prompt.len();
         let start = std::time::Instant::now();
@@ -2817,6 +2879,152 @@ mod tests {
                 )
                 .is_err());
             assert!(service.config.task_routes.is_empty());
+        }
+
+        #[test]
+        fn set_api_key_rolls_back_keyring_and_memory_when_disk_save_fails() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(MemorySecretStore::default());
+            let mut service = store_service(&dir, &store);
+
+            // Seed an existing key for Anthropic before making disk writes fail
+            service
+                .set_api_key(AiProviderType::Anthropic, Some("sk-old".to_string()))
+                .unwrap();
+
+            let blocking_file = dir.path().join("not-a-directory");
+            std::fs::write(&blocking_file, "blocker").unwrap();
+            service.config_dir = blocking_file;
+
+            // 1. First-time setup failure removes newly written secret from keyring
+            assert!(service
+                .set_api_key(AiProviderType::OpenAi, Some("sk-new".to_string()))
+                .is_err());
+            assert!(store
+                .secrets
+                .lock()
+                .unwrap()
+                .get(&config::api_key_account(AiProviderType::OpenAi))
+                .is_none());
+            assert!(!service
+                .config
+                .providers
+                .contains_key(&AiProviderType::OpenAi));
+
+            // 2. Rotation failure restores prior secret in keyring and memory
+            assert!(service
+                .set_api_key(AiProviderType::Anthropic, Some("sk-rotated".to_string()))
+                .is_err());
+            assert_eq!(
+                store
+                    .secrets
+                    .lock()
+                    .unwrap()
+                    .get(&config::api_key_account(AiProviderType::Anthropic))
+                    .map(String::as_str),
+                Some("sk-old")
+            );
+            assert_eq!(
+                service.config.providers[&AiProviderType::Anthropic]
+                    .api_key
+                    .as_deref(),
+                Some("sk-old")
+            );
+
+            // 3. Deletion failure restores prior secret in keyring and memory
+            assert!(service
+                .set_api_key(AiProviderType::Anthropic, None)
+                .is_err());
+            assert_eq!(
+                store
+                    .secrets
+                    .lock()
+                    .unwrap()
+                    .get(&config::api_key_account(AiProviderType::Anthropic))
+                    .map(String::as_str),
+                Some("sk-old")
+            );
+            assert_eq!(
+                service.config.providers[&AiProviderType::Anthropic]
+                    .api_key
+                    .as_deref(),
+                Some("sk-old")
+            );
+        }
+
+        #[tokio::test]
+        async fn availability_checks_do_not_reload_unloaded_local_model() {
+            let _policy = no_policy();
+            let models = tempfile::tempdir().unwrap();
+            // Fake GGUF bytes: if any availability probe triggered ensure_local_model_loaded,
+            // GgufEngine::load would fail and transition status to Error.
+            write_model(models.path(), "ready-model", true);
+            let (mut service, _cfg) = service_with_models(models.path().to_path_buf());
+            service.config.active_provider = Some(AiProviderType::LocalInference);
+            service.config.task_routes.insert(
+                AiTaskTier::CodeReview,
+                AiTaskRoute {
+                    provider: AiProviderType::LocalInference,
+                    model: Some("ignored-override".to_string()),
+                },
+            );
+
+            assert!(service.has_available_provider().await);
+            assert!(service
+                .has_available_provider_for_tier(AiTaskTier::CodeReview)
+                .await);
+            assert!(service.unavailable_reason().await.is_none());
+            assert!(service
+                .unavailable_reason_for_tier(AiTaskTier::CodeReview)
+                .await
+                .is_none());
+            assert!(service.active_route_info(Some(AiTaskTier::CodeReview)).await.is_none());
+            assert_eq!(
+                service.get_local_model_status().await,
+                providers::LocalModelStatus::Unloaded
+            );
+        }
+
+        #[tokio::test]
+        async fn run_while_local_model_not_loading_rejects_concurrent_load() {
+            let dir = tempfile::tempdir().unwrap();
+            let service = test_service(&dir);
+
+            assert!(service.local_provider.try_start_loading().await);
+            let err = service
+                .run_while_local_model_not_loading(|| Ok(()))
+                .await
+                .unwrap_err();
+            assert!(err.contains("loading"), "{err}");
+
+            service.unload_local_model().await;
+            assert!(service
+                .run_while_local_model_not_loading(|| Ok(42))
+                .await
+                .unwrap()
+                == 42);
+        }
+
+        #[tokio::test]
+        async fn resolve_ledger_model_name_ignores_override_for_local_inference() {
+            let dir = tempfile::tempdir().unwrap();
+            let service = test_service(&dir);
+
+            assert_eq!(
+                service
+                    .resolve_ledger_model_name(
+                        AiProviderType::LocalInference,
+                        Some("stale-cloud-model"),
+                    )
+                    .await,
+                AiProviderType::LocalInference.default_model()
+            );
+            assert_eq!(
+                service
+                    .resolve_ledger_model_name(AiProviderType::Anthropic, Some("claude-sonnet-4-6"))
+                    .await,
+                "claude-sonnet-4-6"
+            );
         }
 
         #[test]

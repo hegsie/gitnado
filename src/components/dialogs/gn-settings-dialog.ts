@@ -683,6 +683,7 @@ export class GnSettingsDialog extends LitElement {
   /** Same guard for the provider listing, which the security settings can now
    * re-request while an earlier request is still in flight. */
   private aiProvidersLoadToken = 0;
+  private providerSelectionEpoch = 0;
   private localAiLoadToken = 0;
   private providerTestTokens: Partial<Record<AiProviderType, number>> = {};
   @state() private savingProvider = false;
@@ -942,6 +943,7 @@ export class GnSettingsDialog extends LitElement {
 
   private async loadAiProviders(): Promise<void> {
     const token = ++this.aiProvidersLoadToken;
+    const selectionEpoch = this.providerSelectionEpoch;
     const [providersResult, activeResult] = await Promise.all([
       aiService.getAiProviders(),
       aiService.getActiveAiProvider(),
@@ -959,7 +961,11 @@ export class GnSettingsDialog extends LitElement {
       if (keyError) this.aiError = keyError;
     }
 
-    if (activeResult.success && activeResult.data !== undefined) {
+    if (
+      selectionEpoch === this.providerSelectionEpoch &&
+      activeResult.success &&
+      activeResult.data !== undefined
+    ) {
       this.activeProvider = activeResult.data;
     }
   }
@@ -994,7 +1000,7 @@ export class GnSettingsDialog extends LitElement {
   private async handleProviderSelect(providerType: AiProviderType): Promise<void> {
     this.aiError = null;
     this.savingProvider = true;
-    this.aiProvidersLoadToken++;
+    this.providerSelectionEpoch++;
     try {
       const result = await aiService.setAiProvider(providerType);
       if (result.success) {
@@ -1817,9 +1823,12 @@ export class GnSettingsDialog extends LitElement {
       localAiService.getModelStatus(),
       localAiService.getLoadedModelName(),
     ]);
-    const isReady = statusRes.success
-      ? statusRes.data === 'ready'
-      : this.localModelStatus === 'ready';
+    const liveStatus = statusRes.success ? statusRes.data : this.localModelStatus;
+    if (liveStatus === 'loading') {
+      this.localAiError = msg('Cannot delete a model while a model is loading');
+      return;
+    }
+    const isReady = liveStatus === 'ready';
     const liveLoadedName = loadedRes.success
       ? (loadedRes.data ?? null)
       : this.loadedModelName;
@@ -3076,7 +3085,11 @@ export class GnSettingsDialog extends LitElement {
                           ?disabled=${this.localModelStatus === 'loading'}
                         >${msg('Load')}</button>
                       `}
-                      <button class="danger" @click=${() => this.handleDeleteModel(model.id)}>${msg('Delete')}</button>
+                      <button
+                        class="danger"
+                        ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId === model.id}
+                        @click=${() => this.handleDeleteModel(model.id)}
+                      >${msg('Delete')}</button>
                     ` : downloading ? html`
                       <button @click=${() => this.handleCancelDownload(model.id)}>${msg('Cancel')}</button>
                     ` : hasDownloadError ? html`
@@ -3129,7 +3142,11 @@ export class GnSettingsDialog extends LitElement {
                         ?disabled=${this.localModelStatus === 'loading'}
                       >${msg('Load')}</button>
                     `}
-                    <button class="danger" @click=${() => this.handleDeleteModel(model.id)}>${msg('Delete')}</button>
+                    <button
+                      class="danger"
+                      ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId === model.id}
+                      @click=${() => this.handleDeleteModel(model.id)}
+                    >${msg('Delete')}</button>
                   </div>
                 </div>
               </div>

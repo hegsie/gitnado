@@ -156,11 +156,16 @@ pub async fn cancel_model_download(
 }
 
 #[command]
-pub async fn delete_model(state: State<'_, SharedLocalAiState>, model_id: String) -> Result<()> {
-    let state = state.read().await;
-    state
-        .model_manager
-        .delete_model(&model_id)
+pub async fn delete_model(
+    local_state: State<'_, SharedLocalAiState>,
+    ai_state: State<'_, AiState>,
+    model_id: String,
+) -> Result<()> {
+    let service = ai_state.read().await;
+    let local = local_state.read().await;
+    service
+        .run_while_local_model_not_loading(|| local.model_manager.delete_model(&model_id))
+        .await
         .map_err(GitnadoError::OperationFailed)
 }
 

@@ -367,7 +367,10 @@ export class GnAiRoutingLedger extends LitElement {
 
     const provider = normalized as AiProviderType;
     const existing = this.taskRoutes[tier];
-    const existingModel = existing?.provider === provider ? (existing.model ?? null) : null;
+    const existingModel =
+      provider !== 'local_inference' && existing?.provider === provider
+        ? (existing.model ?? null)
+        : null;
     const route: AiTaskRoute = { provider, model: existingModel };
     const res = await aiService.setAiTaskRoute(tier, route);
     if (res.success) {
@@ -502,7 +505,7 @@ export class GnAiRoutingLedger extends LitElement {
                     `,
                   )}
                 </div>
-                ${selectedProvider
+                ${selectedProvider && selectedProvider !== 'local_inference'
                   ? (() => {
                       const providerModels =
                         this.providers.find((p) => p.providerType === selectedProvider)?.models ?? [];

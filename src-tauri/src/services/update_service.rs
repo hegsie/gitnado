@@ -754,6 +754,14 @@ mod tests {
             .expect("check_for_update_scheduled has a body")
             .0;
         assert!(
+            scheduled_body.contains("check_for_update_manual"),
+            "scheduled checks must delegate to the notify-only check_for_update_manual path"
+        );
+        assert!(
+            !scheduled_body.contains("check_and_install_update"),
+            "scheduled checks must never delegate to check_and_install_update"
+        );
+        assert!(
             !scheduled_body.contains("download_and_install"),
             "scheduled checks must not download binaries automatically"
         );

@@ -191,6 +191,44 @@ describe('gn-ai-routing-ledger', () => {
       'input.tier-model-input[data-tier="reasoning_merge"]',
     )!;
     expect(mergeInput.hasAttribute('list')).to.be.false;
+
+    // Re-selecting the same non-local provider preserves its model override (both non-null and null)
+    invokedCommands.length = 0;
+    await (el as unknown as {
+      handleTierProviderChange: (tier: string, provider: string) => Promise<void>;
+    }).handleTierProviderChange('fast_text', 'anthropic');
+    await el.updateComplete;
+    const sameProviderCall = invokedCommands.find((c) => c.command === 'set_ai_task_route');
+    expect((sameProviderCall?.args as { route?: { provider?: string; model?: string | null } })?.route).to.deep.equal({
+      provider: 'anthropic',
+      model: 'claude-haiku-4-5-20251001',
+    });
+
+    invokedCommands.length = 0;
+    await (el as unknown as {
+      handleTierProviderChange: (tier: string, provider: string) => Promise<void>;
+    }).handleTierProviderChange('code_review', 'ollama');
+    await el.updateComplete;
+    const sameNullModelCall = invokedCommands.find((c) => c.command === 'set_ai_task_route');
+    expect((sameNullModelCall?.args as { route?: { provider?: string; model?: string | null } })?.route).to.deep.equal({
+      provider: 'ollama',
+      model: null,
+    });
+
+    // Selecting local_inference omits the model override input and sends model: null
+    invokedCommands.length = 0;
+    await (el as unknown as {
+      handleTierProviderChange: (tier: string, provider: string) => Promise<void>;
+    }).handleTierProviderChange('fast_text', 'local_inference');
+    await el.updateComplete;
+    const setRouteCall = invokedCommands.find((c) => c.command === 'set_ai_task_route');
+    expect((setRouteCall?.args as { route?: { provider?: string; model?: string | null } })?.route).to.deep.equal({
+      provider: 'local_inference',
+      model: null,
+    });
+    expect(
+      el.shadowRoot!.querySelector<HTMLInputElement>('input.tier-model-input[data-tier="fast_text"]'),
+    ).to.equal(null);
   });
 
   it('refreshes on ai-settings-changed while connected and unsubscribes on disconnect', async () => {

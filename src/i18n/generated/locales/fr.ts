@@ -146,6 +146,7 @@
 's73178931dcc8148f': `Lignes de contexte`,
 's733e597f81f2730a': `Uniquement les branches d'agents (correspondant au motif ci-dessous), ou chaque push`,
 's76c11f3845111b1d': `Réinitialiser les réglages`,
+'s782fb30f135e2e54': `Impossible de supprimer un modèle pendant qu'un modèle est en cours de chargement`,
 's7852cf4cdecf73c7': `Profils et comptes`,
 's78b7cd55dbaa7b05': `Erreur du moteur`,
 's7a1478bdab69db47': `Outil de fusion`,

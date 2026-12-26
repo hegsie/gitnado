@@ -3796,8 +3796,8 @@ export class AppShell extends LitElement {
 
   openSettings(): void {
     const dismissedPalette = dialogs.isOpen('commandPalette');
+    this.commandPaletteRequestId++;
     if (dismissedPalette) {
-      this.commandPaletteRequestId++;
       dialogs.close('commandPalette');
     }
     if (!this.settingsActive) {

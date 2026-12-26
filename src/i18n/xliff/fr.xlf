@@ -858,6 +858,10 @@
   <source>Engine error</source>
   <target>Erreur du moteur</target>
 </trans-unit>
+<trans-unit id="s782fb30f135e2e54">
+  <source>Cannot delete a model while a model is loading</source>
+  <target>Impossible de supprimer un modèle pendant qu'un modèle est en cours de chargement</target>
+</trans-unit>
 <trans-unit id="s9fd3f5e7ef6c80e3">
   <source>Missing file</source>
   <target>Fichier manquant</target>

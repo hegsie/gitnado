@@ -659,6 +659,74 @@ describe('gn-settings-dialog AI error reset', () => {
       resolveSlowCaps({ totalRamBytes: 16e9, availableRamBytes: 8e9, hasGpu: false, gpuName: null });
       await staleLoad;
       expect(internal.localModelStatus).to.equal('unloaded');
+
+      // Delete is rejected when live local model status is 'loading'
+      const prevForDelete = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+        .__TAURI_INTERNALS__.invoke;
+      let deleteCalls = 0;
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string, args?: unknown) => {
+          if (command === 'get_model_status') return 'loading';
+          if (command === 'delete_model') {
+            deleteCalls++;
+            return null;
+          }
+          return prevForDelete(command, args);
+        };
+      try {
+        await (el as unknown as { handleDeleteModel: (id: string) => Promise<void> }).handleDeleteModel('m1');
+        expect(deleteCalls).to.equal(0);
+        expect((el as unknown as { localAiError: string | null }).localAiError).to.include('loading');
+      } finally {
+        (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+          prevForDelete;
+      }
+
+      // handleProviderSelect does not discard fresh aiProviders from an in-flight loadAiProviders
+      const prevForRefresh = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+        .__TAURI_INTERNALS__.invoke;
+      let delayNextProviders = true;
+      let resolveDelayedProviders!: (val: unknown) => void;
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string, args?: unknown) => {
+          if (command === 'get_ai_providers' && delayNextProviders) {
+            delayNextProviders = false;
+            return new Promise((resolve) => {
+              resolveDelayedProviders = resolve;
+            });
+          }
+          if (command === 'get_active_ai_provider') return 'open_ai';
+          if (command === 'set_ai_provider') return null;
+          return prevForRefresh(command, args);
+        };
+      try {
+        const refreshPromise = (el as unknown as { loadAiProviders: () => Promise<void> }).loadAiProviders();
+        await waitUntil(() => Boolean(resolveDelayedProviders));
+        await internal.handleProviderSelect('anthropic');
+        expect(internal.activeProvider).to.equal('anthropic');
+
+        resolveDelayedProviders([
+          {
+            providerType: 'anthropic',
+            name: 'Anthropic Claude',
+            available: true,
+            probed: true,
+            requiresApiKey: true,
+            hasApiKey: true,
+            endpoint: 'https://api.anthropic.com/v1',
+            models: ['claude-sonnet-4-6', 'claude-opus-4-6'],
+            selectedModel: 'claude-opus-4-6',
+          },
+        ]);
+        await refreshPromise;
+        // Fresh provider metadata applied, while newer activeProvider selection preserved
+        const providers = (el as unknown as { aiProviders: Array<{ selectedModel: string | null }> }).aiProviders;
+        expect(providers[0]?.selectedModel).to.equal('claude-opus-4-6');
+        expect(internal.activeProvider).to.equal('anthropic');
+      } finally {
+        (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+          prevForRefresh;
+      }
     } finally {
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
     }

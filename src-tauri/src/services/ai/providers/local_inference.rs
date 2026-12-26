@@ -198,6 +198,20 @@ impl LocalInferenceProvider {
         true
     }
 
+    /// Execute `op` while holding the status write lock so a concurrent load
+    /// cannot start while files are being removed, rejecting if a load is
+    /// currently in progress.
+    pub async fn run_while_not_loading<T, F>(&self, op: F) -> Result<T, String>
+    where
+        F: FnOnce() -> Result<T, String>,
+    {
+        let status = self.status.write().await;
+        if *status == LocalModelStatus::Loading {
+            return Err("Cannot delete a model while a model is loading".to_string());
+        }
+        op()
+    }
+
     /// Set status to error
     pub async fn set_error(&self) {
         *self.status.write().await = LocalModelStatus::Error;
