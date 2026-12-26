@@ -907,6 +907,16 @@ fn line_matches_expected(actual: &[u8], expected: &str) -> bool {
         || String::from_utf8_lossy(actual_norm).as_ref() == expected.trim_end_matches('\r')
 }
 
+fn parse_header_path(rest: &str, prefix: &str) -> Option<String> {
+    let no_cr = rest.strip_suffix('\r').unwrap_or(rest);
+    let path = no_cr.split('\t').next().unwrap_or(no_cr);
+    if path == "/dev/null" {
+        None
+    } else {
+        Some(path.strip_prefix(prefix).unwrap_or(path).to_string())
+    }
+}
+
 struct ParsedWorktreeHunk<'a> {
     old_start: usize,
     old_count: usize,
@@ -914,6 +924,10 @@ struct ParsedWorktreeHunk<'a> {
     new_count: usize,
     expected_old: Vec<&'a str>,
     expected_new: Vec<&'a str>,
+    /// For each entry in `expected_old`, `Some(new_idx)` when the line is an
+    /// unchanged context line (so we preserve exact worktree bytes), or `None`
+    /// when it is a removed (`-`) line restored from the index blob.
+    old_context_new_idx: Vec<Option<usize>>,
     old_no_trailing_newline: bool,
     new_no_trailing_newline: bool,
 }
@@ -968,21 +982,11 @@ fn parse_unified_patch(patch: &str) -> Result<Vec<ParsedFilePatch<'_>>> {
                     &mut cur_hunks,
                 );
             }
-            let trimmed = rest.trim();
-            cur_old_rel = if trimmed == "/dev/null" {
-                None
-            } else {
-                Some(trimmed.strip_prefix("a/").unwrap_or(trimmed).to_string())
-            };
+            cur_old_rel = parse_header_path(rest, "a/");
             continue;
         }
         if let Some(rest) = line.strip_prefix("+++ ") {
-            let trimmed = rest.trim();
-            cur_new_rel = if trimmed == "/dev/null" {
-                None
-            } else {
-                Some(trimmed.strip_prefix("b/").unwrap_or(trimmed).to_string())
-            };
+            cur_new_rel = parse_header_path(rest, "b/");
             continue;
         }
 
@@ -1005,6 +1009,7 @@ fn parse_unified_patch(patch: &str) -> Result<Vec<ParsedFilePatch<'_>>> {
             // starting with "--- " or "+++ " are never mistaken for file headers.
             let mut expected_old: Vec<&str> = Vec::with_capacity(old_count);
             let mut expected_new: Vec<&str> = Vec::with_capacity(new_count);
+            let mut old_context_new_idx: Vec<Option<usize>> = Vec::with_capacity(old_count);
             let mut old_seen = 0usize;
             let mut new_seen = 0usize;
             let mut last_kind: Option<char> = None;
@@ -1030,12 +1035,14 @@ fn parse_unified_patch(patch: &str) -> Result<Vec<ParsedFilePatch<'_>>> {
                     continue;
                 }
                 if let Some(body) = hunk_line.strip_prefix(' ') {
+                    old_context_new_idx.push(Some(new_seen));
                     old_seen += 1;
                     new_seen += 1;
                     expected_old.push(body);
                     expected_new.push(body);
                     last_kind = Some(' ');
                 } else if let Some(body) = hunk_line.strip_prefix('-') {
+                    old_context_new_idx.push(None);
                     old_seen += 1;
                     expected_old.push(body);
                     last_kind = Some('-');
@@ -1075,6 +1082,7 @@ fn parse_unified_patch(patch: &str) -> Result<Vec<ParsedFilePatch<'_>>> {
                 new_count,
                 expected_old,
                 expected_new,
+                old_context_new_idx,
                 old_no_trailing_newline,
                 new_no_trailing_newline,
             });
@@ -1153,10 +1161,27 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                 }
             }
 
-            if let Some(parent) = full_path.parent() {
-                std::fs::create_dir_all(parent)?;
+            // Restore via `git checkout-index -f -- <rel>` so Git file modes
+            // (100755), symlinks (120000), core.autocrlf, and smudge filters
+            // (e.g. LFS) are all honored.
+            let output = create_command("git")
+                .current_dir(repo_path)
+                .args(["checkout-index", "-f", "--", rel])
+                .output()
+                .map_err(|e| {
+                    crate::error::GitnadoError::OperationFailed(format!(
+                        "Failed to run git checkout-index for '{}': {}",
+                        rel, e
+                    ))
+                })?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(crate::error::GitnadoError::OperationFailed(format!(
+                    "Failed to restore deleted file '{}': {}",
+                    rel,
+                    stderr.trim()
+                )));
             }
-            std::fs::write(&full_path, blob.content())?;
             continue;
         }
 
@@ -1164,6 +1189,14 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         let rel = fp.new_rel.as_deref().unwrap();
         let index_rel = fp.old_rel.as_deref().unwrap_or(rel);
         let full_path = validate_path_within_repo(Path::new(repo_path), rel)?;
+        let orig_perms = std::fs::metadata(&full_path)
+            .map_err(|e| {
+                crate::error::GitnadoError::OperationFailed(format!(
+                    "Failed to stat '{}' for hunk verification: {}",
+                    rel, e
+                ))
+            })?
+            .permissions();
         let bytes = std::fs::read(&full_path).map_err(|e| {
             crate::error::GitnadoError::OperationFailed(format!(
                 "Failed to read '{}' for hunk verification: {}",
@@ -1183,6 +1216,20 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         let blob = repo.find_blob(entry.id)?;
         let index_lines = split_bytes_into_lines(blob.content());
 
+        // Detect when the working tree uses CRLF while the index stores LF
+        // (e.g. core.autocrlf=true or eol=crlf) so restored `-old` lines keep
+        // the working tree's EOL convention instead of introducing mixed EOLs.
+        let non_final_wt_lines = if orig_trailing_newline {
+            &file_lines[..]
+        } else if !file_lines.is_empty() {
+            &file_lines[..file_lines.len() - 1]
+        } else {
+            &[]
+        };
+        let worktree_uses_crlf = !non_final_wt_lines.is_empty()
+            && non_final_wt_lines.iter().all(|l| l.ends_with(b"\r"))
+            && index_lines.iter().any(|l| !l.ends_with(b"\r"));
+
         // Validate every hunk against BOTH the index (`-old`) and working tree (`+new`).
         for hunk in &fp.hunks {
             if hunk.old_count > 0 {
@@ -1195,8 +1242,41 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
                         return Err(mismatch_err());
                     }
                 }
-            } else if hunk.old_start > index_lines.len() {
-                return Err(mismatch_err());
+            } else {
+                if hunk.old_start > index_lines.len() {
+                    return Err(mismatch_err());
+                }
+                // Zero-context insertion (`old_count == 0`): verify via the live
+                // index-to-workdir diff that this insertion is still unstaged
+                // (rejecting patches whose insertion has already been staged).
+                if hunk.new_count > 0 {
+                    let mut diff_opts = git2::DiffOptions::new();
+                    diff_opts
+                        .pathspec(rel)
+                        .disable_pathspec_match(true)
+                        .context_lines(0)
+                        .interhunk_lines(0);
+                    let live_diff = repo.diff_index_to_workdir(None, Some(&mut diff_opts))?;
+                    let mut found_live_hunk = false;
+                    let _ = live_diff.foreach(
+                        &mut |_, _| true,
+                        None,
+                        Some(&mut |_, live_hunk| {
+                            if live_hunk.old_start() as usize == hunk.old_start
+                                && live_hunk.old_lines() as usize == 0
+                                && live_hunk.new_start() as usize == hunk.new_start
+                                && live_hunk.new_lines() as usize == hunk.new_count
+                            {
+                                found_live_hunk = true;
+                            }
+                            true
+                        }),
+                        None,
+                    );
+                    if !found_live_hunk {
+                        return Err(mismatch_err());
+                    }
+                }
             }
 
             if hunk.new_count == 0 {
@@ -1278,27 +1358,47 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
             }
             last_start = splice_start;
 
+            let touches_eof = splice_end == orig_line_count;
+            let restored_reaches_index_eof =
+                hunk.old_count > 0 && (hunk.old_start - 1 + hunk.old_count) == index_lines.len();
+            let next_trailing_newline = if touches_eof {
+                if hunk.old_no_trailing_newline {
+                    false
+                } else if hunk.new_no_trailing_newline {
+                    true
+                } else if restored_reaches_index_eof && !blob.content().is_empty() {
+                    blob.content().ends_with(b"\n")
+                } else {
+                    trailing_newline
+                }
+            } else {
+                trailing_newline
+            };
+
             let restored: Vec<Vec<u8>> = if hunk.old_count == 0 {
                 Vec::new()
             } else {
-                index_lines[(hunk.old_start - 1)..(hunk.old_start - 1 + hunk.old_count)]
-                    .iter()
-                    .map(|l| l.to_vec())
+                (0..hunk.old_count)
+                    .map(|i| {
+                        if let Some(new_offset) = hunk.old_context_new_idx[i] {
+                            // Preserve unchanged context line's exact working-tree bytes.
+                            file_lines[splice_start + new_offset].clone()
+                        } else {
+                            let mut line = index_lines[hunk.old_start - 1 + i].to_vec();
+                            let is_final_without_nl =
+                                touches_eof && i + 1 == hunk.old_count && !next_trailing_newline;
+                            if worktree_uses_crlf && !is_final_without_nl && !line.ends_with(b"\r")
+                            {
+                                line.push(b'\r');
+                            }
+                            line
+                        }
+                    })
                     .collect()
             };
 
-            let touches_eof = splice_end == orig_line_count;
             file_lines.splice(splice_start..splice_end, restored);
-
-            if touches_eof {
-                if hunk.old_no_trailing_newline {
-                    trailing_newline = false;
-                } else if hunk.new_no_trailing_newline {
-                    trailing_newline = true;
-                } else if !blob.content().is_empty() {
-                    trailing_newline = blob.content().ends_with(b"\n");
-                }
-            }
+            trailing_newline = next_trailing_newline;
         }
 
         let mut out = Vec::with_capacity(bytes.len());
@@ -1311,7 +1411,38 @@ fn reverse_apply_to_worktree(repo_path: &str, patch: &str) -> Result<()> {
         if !file_lines.is_empty() && trailing_newline {
             out.push(b'\n');
         }
-        std::fs::write(&full_path, out)?;
+
+        // Write atomically via a same-directory temp file, preserving original
+        // permissions and re-verifying the file has not changed concurrently.
+        let parent_dir = full_path.parent().ok_or_else(|| {
+            crate::error::GitnadoError::OperationFailed(format!(
+                "Cannot determine parent directory for '{}'",
+                rel
+            ))
+        })?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent_dir).map_err(|e| {
+            crate::error::GitnadoError::OperationFailed(format!(
+                "Failed to create temp file for '{}': {}",
+                rel, e
+            ))
+        })?;
+        std::io::Write::write_all(&mut tmp, &out)?;
+        std::fs::set_permissions(tmp.path(), orig_perms)?;
+        let current_bytes = std::fs::read(&full_path).map_err(|e| {
+            crate::error::GitnadoError::OperationFailed(format!(
+                "Failed to re-verify '{}' before replacing: {}",
+                rel, e
+            ))
+        })?;
+        if current_bytes != bytes {
+            return Err(mismatch_err());
+        }
+        tmp.persist(&full_path).map_err(|e| {
+            crate::error::GitnadoError::OperationFailed(format!(
+                "Failed to atomically replace '{}': {}",
+                rel, e.error
+            ))
+        })?;
     }
 
     Ok(())
@@ -3016,6 +3147,141 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.path.join("staged.txt")).unwrap(),
             "line1\nnew\nline3\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_preserves_crlf_line_endings_in_worktree() {
+        let repo = TestRepo::with_initial_commit();
+        // Index stores LF, working tree has CRLF (e.g. core.autocrlf=true / eol=crlf).
+        repo.create_commit("seed", &[("crlf.txt", "line1\nold\nline3\n")]);
+        std::fs::write(repo.path.join("crlf.txt"), "line1\r\nnew\r\nline3\r\n").unwrap();
+
+        let patch = "--- a/crlf.txt\n+++ b/crlf.txt\n@@ -1,3 +1,3 @@\n line1\n-old\n+new\n line3\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(repo.path.join("crlf.txt")).unwrap(),
+            b"line1\r\nold\r\nline3\r\n",
+            "restored lines and context must preserve CRLF endings"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_discard_hunk_restores_deleted_executable_and_symlink() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let repo = TestRepo::with_initial_commit();
+        let script_path = repo.path.join("run.sh");
+        std::fs::write(&script_path, "#!/bin/sh\necho hi\n").unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link_path = repo.path.join("alias.sh");
+        symlink("run.sh", &link_path).unwrap();
+
+        repo.stage_file("run.sh");
+        repo.stage_file("alias.sh");
+        // Commit both entries with their Git modes (100755 and 120000)
+        let status = create_command("git")
+            .current_dir(&repo.path)
+            .args(["commit", "-m", "add exec and symlink"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        std::fs::remove_file(&script_path).unwrap();
+        std::fs::remove_file(&link_path).unwrap();
+
+        let exec_patch = "--- a/run.sh\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-#!/bin/sh\n-echo hi\n";
+        discard_hunk(repo.path_str(), exec_patch.to_string())
+            .await
+            .unwrap();
+        let restored_mode = std::fs::metadata(&script_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(
+            restored_mode & 0o111,
+            0,
+            "restored 100755 file must retain executable bit"
+        );
+
+        let link_patch = "--- a/alias.sh\n+++ /dev/null\n@@ -1 +0,0 @@\n-run.sh\n";
+        discard_hunk(repo.path_str(), link_patch.to_string())
+            .await
+            .unwrap();
+        let meta = std::fs::symlink_metadata(&link_path).unwrap();
+        assert!(
+            meta.file_type().is_symlink(),
+            "restored 120000 entry must be recreated as a symlink"
+        );
+        assert_eq!(
+            std::fs::read_link(&link_path).unwrap(),
+            std::path::PathBuf::from("run.sh")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_zero_context_insertion_rejects_when_already_staged() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("ins.txt", "line1\nline2\n")]);
+        std::fs::write(repo.path.join("ins.txt"), "line1\ninserted\nline2\n").unwrap();
+
+        let patch = "--- a/ins.txt\n+++ b/ins.txt\n@@ -1,0 +2,1 @@\n+inserted\n";
+        // Stage the insertion before discarding
+        repo.stage_file("ins.txt");
+
+        let err = discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("expected line"));
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("ins.txt")).unwrap(),
+            "line1\ninserted\nline2\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_discard_hunk_eof_hunk_keeps_newline_when_index_eof_was_deleted_later() {
+        let repo = TestRepo::with_initial_commit();
+        // Index ends without trailing newline on line 3 ("c"), while line 2 ("b") had a newline.
+        repo.create_commit("seed", &[("eof.txt", "a\nb\nc")]);
+        // Working tree modified line 2 and deleted line 3, ending with newline after "B".
+        std::fs::write(repo.path.join("eof.txt"), "a\nB\n").unwrap();
+
+        // Zero-context hunk only reverts line 2 ("b" -> "B"), NOT the line-3 deletion.
+        let patch = "--- a/eof.txt\n+++ b/eof.txt\n@@ -2,1 +2,1 @@\n-b\n+B\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("eof.txt")).unwrap(),
+            "a\nb\n",
+            "must preserve trailing newline because restored line 2 is not index EOF"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_discard_hunk_preserves_trailing_space_in_filename() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("seed", &[("report", "orig\n"), ("report ", "orig\n")]);
+        std::fs::write(repo.path.join("report"), "edited\n").unwrap();
+        std::fs::write(repo.path.join("report "), "edited\n").unwrap();
+
+        let patch = "--- a/report \n+++ b/report \n@@ -1 +1 @@\n-orig\n+edited\n";
+        discard_hunk(repo.path_str(), patch.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("report ")).unwrap(),
+            "orig\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("report")).unwrap(),
+            "edited\n",
+            "sibling file without trailing space must not be modified"
         );
     }
 }
