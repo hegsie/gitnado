@@ -67,7 +67,16 @@ export async function checkPushGuardrail(repoPath: string, branchOverride?: stri
 
   const scan = result.data;
   if (scan.findings.length === 0) {
-    if (scan.truncated) showToast(`${branch}: the push was too large to scan completely`, 'warning');
+    if (scan.truncated) {
+      if (blocking) {
+        showToast(
+          `Push blocked: ${branch} was too large to scan completely for secrets`,
+          'error',
+        );
+        return false;
+      }
+      showToast(`${branch}: the push was too large to scan completely`, 'warning');
+    }
     return true;
   }
 

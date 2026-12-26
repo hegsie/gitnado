@@ -147,15 +147,9 @@ impl AiProvider for OpenAiCompatibleProvider {
             .await
             .map_err(|e| format!("Failed to parse response: {}", e))?;
 
-        // Filter and sort models - for OpenAI, prefer GPT models
+        // Filter and sort models - rank newer flagship/mini families first
         let mut model_ids: Vec<String> = models.data.into_iter().map(|m| m.id).collect();
-
-        // Sort with preferred models first
-        model_ids.sort_by(|a, b| {
-            let a_preferred = a.contains("gpt-4") || a.contains("gpt-3.5");
-            let b_preferred = b.contains("gpt-4") || b.contains("gpt-3.5");
-            b_preferred.cmp(&a_preferred).then(a.cmp(b))
-        });
+        sort_openai_models(&mut model_ids);
 
         Ok(model_ids)
     }
@@ -338,9 +332,60 @@ fn parse_commit_message(text: &str) -> Result<GeneratedCommitMessage, String> {
     Ok(GeneratedCommitMessage { summary, body })
 }
 
+/// Rank OpenAI model families so current generations appear first in pickers.
+fn openai_model_priority(id: &str) -> u8 {
+    if id.contains("gpt-6") {
+        0
+    } else if id.contains("gpt-5") {
+        1
+    } else if id.starts_with("o4") || id.starts_with("o3") {
+        2
+    } else if id.contains("gpt-4") {
+        3
+    } else if id.contains("gpt-3.5") {
+        4
+    } else {
+        5
+    }
+}
+
+fn sort_openai_models(model_ids: &mut [String]) {
+    model_ids.sort_by(|a, b| {
+        openai_model_priority(a)
+            .cmp(&openai_model_priority(b))
+            .then_with(|| a.cmp(b))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_sort_openai_models_prefers_current_families() {
+        let mut models = vec![
+            "text-embedding-3-small".to_string(),
+            "gpt-3.5-turbo".to_string(),
+            "gpt-4o-mini".to_string(),
+            "o4-mini".to_string(),
+            "gpt-5.4-mini".to_string(),
+            "gpt-6-astra".to_string(),
+            "o3-mini".to_string(),
+        ];
+        sort_openai_models(&mut models);
+        assert_eq!(
+            models,
+            vec![
+                "gpt-6-astra",
+                "gpt-5.4-mini",
+                "o3-mini",
+                "o4-mini",
+                "gpt-4o-mini",
+                "gpt-3.5-turbo",
+                "text-embedding-3-small",
+            ]
+        );
+    }
 
     #[test]
     fn test_parse_commit_message_simple() {

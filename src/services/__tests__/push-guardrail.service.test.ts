@@ -110,10 +110,14 @@ describe('push guardrail', () => {
     expect(toasts()).to.deep.equal([]);
   });
 
-  it('warns about a push too large to scan fully', async () => {
+  it('warns about a push too large to scan fully in warn mode, and blocks in block mode', async () => {
     responses.scan_outgoing_changes = { ...CLEAN, truncated: true };
     expect(await checkPushGuardrail(REPO)).to.be.true;
     expect(toasts()).to.deep.equal(['warning:agent/fix: the push was too large to scan completely']);
+
+    settingsStore.setState({ pushGuardrail: 'block' });
+    expect(await checkPushGuardrail(REPO)).to.be.false;
+    expect(toasts()).to.include('error:Push blocked: agent/fix was too large to scan completely for secrets');
   });
 
   it('warn mode asks, naming each finding and file, and follows the answer', async () => {

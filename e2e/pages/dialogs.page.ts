@@ -186,10 +186,8 @@ export class SettingsDialogPage extends BaseDialog {
   readonly resetButton: Locator;
 
   constructor(page: Page) {
-    // Settings dialog uses gn-modal which adds role="dialog" with aria-labelledby
-    super(page, 'gn-modal:has(gn-settings-dialog)');
-    // Use locator for modal dialog (gn-modal with Settings title)
-    this.dialog = page.locator('gn-modal:has(gn-settings-dialog)');
+    super(page, 'gn-settings-dialog');
+    this.closeButton = page.getByRole('button', { name: 'Close Settings tab' });
     // Theme select - the select element inside settings-dialog
     this.themeSelect = page.locator('gn-settings-dialog #theme-select');
     // Toggle switches for boolean settings (showAvatars, showCommitSize, wordWrap, confirmBeforeDiscard)

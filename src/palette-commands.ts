@@ -55,6 +55,7 @@ export interface PaletteCommandHost {
   handleUnstageAll(): void;
   handleCreateStash(): Promise<void>;
   handleToggleSearch(): void;
+  openSettings(): void;
   handleRunGc(aggressive?: boolean): Promise<void>;
   handleRunFsck(): Promise<void>;
   handleRunPrune(): Promise<void>;
@@ -247,7 +248,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       category: 'action',
       icon: 'settings',
       shortcut: `${mod},`,
-      action: () => { dialogs.open('settings'); },
+      action: () => shell.openSettings(),
     },
     {
       id: 'remotes',

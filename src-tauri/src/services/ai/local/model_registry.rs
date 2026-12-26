@@ -53,9 +53,11 @@ const GB: u64 = 1_073_741_824;
 pub const MODEL_REGISTRY: &[&str] = &[
     "gemma-3-1b-q4km",
     "llama-3.2-1b-q4km",
-    "phi-4-mini-q4km",
+    "qwen-3-4b-q4km",
+    "gemma-4-e2b-q4km",
     "gemma-3-4b-q4km",
-    "gemma-3-4b-it-q4km",
+    "phi-4-mini-q4km",
+    "qwen-3.5-9b-q4km",
     "qwen-2.5-coder-7b-q4km",
     "qwen-2.5-coder-14b-q4km",
 ];
@@ -96,17 +98,30 @@ impl Default for ModelRegistry {
                     context_length: 8192,
                 },
                 ModelEntry {
-                    id: "phi-4-mini-q4km".to_string(),
-                    display_name: "Phi-4 Mini 3.8B (Q4_K_M)".to_string(),
-                    hf_repo: "unsloth/Phi-4-mini-instruct-GGUF".to_string(),
-                    hf_filename: "Phi-4-mini-instruct-Q4_K_M.gguf".to_string(),
-                    sha256: "88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a"
+                    id: "qwen-3-4b-q4km".to_string(),
+                    display_name: "Qwen 3 4B Instruct (Q4_K_M)".to_string(),
+                    hf_repo: "unsloth/Qwen3-4B-Instruct-2507-GGUF".to_string(),
+                    hf_filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf".to_string(),
+                    sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
                         .to_string(),
-                    size_bytes: 2_300 * 1_048_576,
+                    size_bytes: 2_497_281_120,
                     min_ram_bytes: 16 * GB,
                     tier: ModelTier::Standard,
-                    architecture: "phi".to_string(),
-                    context_length: 4096,
+                    architecture: "qwen3".to_string(),
+                    context_length: 8192,
+                },
+                ModelEntry {
+                    id: "gemma-4-e2b-q4km".to_string(),
+                    display_name: "Gemma 4 E2B (Q4_K_M)".to_string(),
+                    hf_repo: "unsloth/gemma-4-E2B-it-GGUF".to_string(),
+                    hf_filename: "gemma-4-E2B-it-Q4_K_M.gguf".to_string(),
+                    sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8"
+                        .to_string(),
+                    size_bytes: 3_106_738_272,
+                    min_ram_bytes: 16 * GB,
+                    tier: ModelTier::Standard,
+                    architecture: "gemma4".to_string(),
+                    context_length: 8192,
                 },
                 ModelEntry {
                     id: "gemma-3-4b-q4km".to_string(),
@@ -122,16 +137,29 @@ impl Default for ModelRegistry {
                     context_length: 8192,
                 },
                 ModelEntry {
-                    id: "gemma-3-4b-it-q4km".to_string(),
-                    display_name: "Gemma 3 4B Instruct Q4_K_M".to_string(),
-                    hf_repo: "unsloth/gemma-3-4b-it-GGUF".to_string(),
-                    hf_filename: "gemma-3-4b-it-Q4_K_M.gguf".to_string(),
-                    sha256: "04a43a22e8d2003deda5acc262f68ec1005fa76c735a9962a8c77042a74a7d19"
+                    id: "phi-4-mini-q4km".to_string(),
+                    display_name: "Phi-4 Mini 3.8B (Q4_K_M)".to_string(),
+                    hf_repo: "unsloth/Phi-4-mini-instruct-GGUF".to_string(),
+                    hf_filename: "Phi-4-mini-instruct-Q4_K_M.gguf".to_string(),
+                    sha256: "88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a"
                         .to_string(),
-                    size_bytes: 2_500 * 1_048_576,
+                    size_bytes: 2_300 * 1_048_576,
                     min_ram_bytes: 16 * GB,
                     tier: ModelTier::Standard,
-                    architecture: "gemma3".to_string(),
+                    architecture: "phi".to_string(),
+                    context_length: 4096,
+                },
+                ModelEntry {
+                    id: "qwen-3.5-9b-q4km".to_string(),
+                    display_name: "Qwen 3.5 9B (Q4_K_M)".to_string(),
+                    hf_repo: "unsloth/Qwen3.5-9B-GGUF".to_string(),
+                    hf_filename: "Qwen3.5-9B-Q4_K_M.gguf".to_string(),
+                    sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+                        .to_string(),
+                    size_bytes: 5_680_522_464,
+                    min_ram_bytes: 16 * GB,
+                    tier: ModelTier::Pro,
+                    architecture: "qwen35".to_string(),
                     context_length: 8192,
                 },
                 ModelEntry {
@@ -142,7 +170,7 @@ impl Default for ModelRegistry {
                     sha256: "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
                         .to_string(),
                     size_bytes: 4_683_073_536,
-                    min_ram_bytes: 32 * GB,
+                    min_ram_bytes: 16 * GB,
                     tier: ModelTier::Pro,
                     architecture: "qwen2".to_string(),
                     context_length: 8192,
@@ -206,10 +234,15 @@ impl ModelRegistry {
 
         let tier_models = self.get_for_tier(tier);
 
-        // Prefer Gemma or Qwen2 as default recommendation
+        // Prefer newest Qwen 3/3.5 or Gemma 4 models, falling back to Gemma 3 / Qwen 2
         tier_models
             .iter()
-            .find(|m| m.architecture == "gemma3" || m.architecture == "qwen2")
+            .find(|m| matches!(m.architecture.as_str(), "qwen35" | "qwen3" | "gemma4"))
+            .or_else(|| {
+                tier_models
+                    .iter()
+                    .find(|m| m.architecture == "gemma3" || m.architecture == "qwen2")
+            })
             .or(tier_models.first())
             .copied()
     }
@@ -228,8 +261,24 @@ mod tests {
     fn test_get_all_returns_known_models() {
         let reg = registry();
         let all = reg.get_all();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 9);
         assert_eq!(all.len(), MODEL_REGISTRY.len());
+    }
+
+    #[test]
+    fn test_no_duplicate_ids_or_artifacts() {
+        let reg = registry();
+        let mut ids = std::collections::HashSet::new();
+        let mut files = std::collections::HashSet::new();
+        for entry in reg.get_all() {
+            assert!(ids.insert(&entry.id), "duplicate model id: {}", entry.id);
+            assert!(
+                files.insert((&entry.hf_repo, &entry.hf_filename)),
+                "duplicate HF artifact: {}/{}",
+                entry.hf_repo,
+                entry.hf_filename
+            );
+        }
     }
 
     #[test]
@@ -252,13 +301,24 @@ mod tests {
         assert!(entry.is_some());
         assert_eq!(entry.unwrap().display_name, "Gemma 3 1B (Q4_K_M)");
 
+        let qwen3 = reg.get_by_id("qwen-3-4b-q4km");
+        assert!(qwen3.is_some());
+        assert_eq!(qwen3.unwrap().tier, ModelTier::Standard);
+
+        let gemma4 = reg.get_by_id("gemma-4-e2b-q4km");
+        assert!(gemma4.is_some());
+        assert_eq!(gemma4.unwrap().tier, ModelTier::Standard);
+
+        let qwen35 = reg.get_by_id("qwen-3.5-9b-q4km");
+        assert!(qwen35.is_some());
+        assert_eq!(qwen35.unwrap().tier, ModelTier::Pro);
+
         let qwen14 = reg.get_by_id("qwen-2.5-coder-14b-q4km");
         assert!(qwen14.is_some());
         assert_eq!(qwen14.unwrap().tier, ModelTier::Pro);
 
-        let gemma4b = reg.get_by_id("gemma-3-4b-it-q4km");
-        assert!(gemma4b.is_some());
-        assert_eq!(gemma4b.unwrap().tier, ModelTier::Standard);
+        // Duplicate gemma-3-4b-it-q4km entry was removed
+        assert!(reg.get_by_id("gemma-3-4b-it-q4km").is_none());
     }
 
     #[test]
@@ -281,7 +341,7 @@ mod tests {
     fn test_get_for_tier_standard() {
         let reg = registry();
         let models = reg.get_for_tier(ModelTier::Standard);
-        assert_eq!(models.len(), 3);
+        assert_eq!(models.len(), 4);
         for m in &models {
             assert_eq!(m.tier, ModelTier::Standard);
         }
@@ -291,9 +351,10 @@ mod tests {
     fn test_get_for_tier_pro() {
         let reg = registry();
         let models = reg.get_for_tier(ModelTier::Pro);
-        assert_eq!(models.len(), 2);
-        assert_eq!(models[0].id, "qwen-2.5-coder-7b-q4km");
-        assert_eq!(models[1].id, "qwen-2.5-coder-14b-q4km");
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].id, "qwen-3.5-9b-q4km");
+        assert_eq!(models[1].id, "qwen-2.5-coder-7b-q4km");
+        assert_eq!(models[2].id, "qwen-2.5-coder-14b-q4km");
         for m in &models {
             assert_eq!(m.tier, ModelTier::Pro);
         }
@@ -324,7 +385,7 @@ mod tests {
         assert!(recommended.is_some());
         let model = recommended.unwrap();
         assert_eq!(model.tier, ModelTier::Pro);
-        assert_eq!(model.id, "qwen-2.5-coder-7b-q4km");
+        assert_eq!(model.id, "qwen-3.5-9b-q4km");
     }
 
     #[test]
@@ -345,8 +406,8 @@ mod tests {
         assert!(recommended.is_some());
         let model = recommended.unwrap();
         assert_eq!(model.tier, ModelTier::Standard);
-        // Should prefer Gemma
-        assert_eq!(model.id, "gemma-3-4b-q4km");
+        // Should prefer Qwen 3 4B Instruct
+        assert_eq!(model.id, "qwen-3-4b-q4km");
     }
 
     #[test]

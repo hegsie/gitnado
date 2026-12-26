@@ -606,14 +606,20 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
     this.aiBlockedReason = unavailable?.providerSelected ? unavailable.reason : '';
   }
 
+  private readonly boundHandleSettingsChanged = (): void => {
+    void this.checkMergeToolAvailability();
+  };
+
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener('ai-settings-changed', this.boundHandleAiSettingsChanged);
+    window.addEventListener('settings-changed', this.boundHandleSettingsChanged);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('ai-settings-changed', this.boundHandleAiSettingsChanged);
+    window.removeEventListener('settings-changed', this.boundHandleSettingsChanged);
   }
 
   async updated(changedProperties: Map<string, unknown>): Promise<void> {

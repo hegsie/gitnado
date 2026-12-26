@@ -240,16 +240,19 @@ test.describe('Dialog Backdrop', () => {
     await setupOpenRepository(page);
   });
 
-  test('clicking backdrop should close settings dialog', async ({ page }) => {
+  test('settings opens in center pane without a modal backdrop', async ({ page }) => {
     await page.keyboard.press('Meta+,');
     await expect(dialogs.settings.dialog).toBeVisible();
+    await expect(page.locator('gn-modal:has(gn-settings-dialog)')).toHaveCount(0);
+  });
 
-    // Click the overlay behind the dialog to close it
-    // The overlay covers the full viewport but Playwright considers it "hidden"
-    // because it's behind the dialog in stacking order. Use force: true to click it.
-    const overlay = page.locator('gn-modal[open] .overlay');
+  test('clicking backdrop should close modal dialogs', async ({ page }) => {
+    await page.keyboard.press('?');
+    await expect(dialogs.keyboardShortcuts.dialog).toBeVisible();
+
+    const overlay = page.locator('gn-keyboard-shortcuts-dialog[open] .overlay');
     await overlay.click({ position: { x: 5, y: 5 }, force: true });
-    await expect(dialogs.settings.dialog).not.toBeVisible();
+    await expect(dialogs.keyboardShortcuts.dialog).not.toBeVisible();
   });
 });
 

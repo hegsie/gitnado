@@ -58,10 +58,10 @@ struct CandidateContent {
 
 /// Available Gemini models
 const GEMINI_MODELS: &[&str] = &[
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-1.5-pro",
-    "gemini-1.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
 ];
 
 /// Google Gemini provider implementation
@@ -81,27 +81,43 @@ impl GeminiProvider {
         }
     }
 
-    /// Build the generateContent endpoint URL for a given model.
-    /// Enforces HTTPS to prevent cleartext transmission of the API key.
-    fn generate_url(&self, model: &str) -> String {
+    /// Normalize the configured base URL, enforcing HTTPS for non-loopback hosts
+    /// to prevent cleartext transmission of the API key.
+    fn normalized_base_url(&self) -> String {
         let base = self.endpoint.trim_end_matches('/');
-        // Enforce HTTPS to protect API key in query parameter
-        let base = if base.starts_with("http://") {
+        let is_loopback = reqwest::Url::parse(base)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]")))
+            .unwrap_or(false);
+        if base.starts_with("http://") && !is_loopback {
             base.replacen("http://", "https://", 1)
         } else {
             base.to_string()
-        };
-        format!("{}/v1beta/models/{}:generateContent", base, model)
+        }
     }
 
-    /// Build a POST request for a given model, attaching the API key
-    /// as a query parameter over HTTPS only.
+    /// Build the generateContent endpoint URL for a given model.
+    fn generate_url(&self, model: &str) -> String {
+        format!(
+            "{}/v1beta/models/{}:generateContent",
+            self.normalized_base_url(),
+            model
+        )
+    }
+
+    /// Build the models list endpoint URL used for lightweight credential verification.
+    fn models_url(&self) -> String {
+        format!("{}/v1beta/models", self.normalized_base_url())
+    }
+
+    /// Build a POST request for a given model, attaching the API key via header
+    /// so it is never leaked in URL query logs.
     fn build_request(&self, model: &str) -> reqwest::RequestBuilder {
         let url = self.generate_url(model);
         let key = self.api_key.as_deref().unwrap_or("");
         self.client
             .post(url)
-            .query(&[("key", key)])
+            .header("x-goog-api-key", key)
             .header("content-type", "application/json")
     }
 }
@@ -118,6 +134,32 @@ impl AiProvider for GeminiProvider {
 
     async fn is_available(&self) -> bool {
         self.api_key.is_some()
+    }
+
+    async fn verify_connection(&self) -> Result<bool, String> {
+        let Some(api_key) = self.api_key.as_deref() else {
+            return Ok(false);
+        };
+
+        let response = self
+            .client
+            .get(self.models_url())
+            .header("x-goog-api-key", api_key)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to connect to Gemini: {}", e))?;
+
+        if response.status().is_success() {
+            Ok(true)
+        } else if response.status() == reqwest::StatusCode::BAD_REQUEST
+            || response.status() == reqwest::StatusCode::UNAUTHORIZED
+            || response.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            Ok(false)
+        } else {
+            Err(format!("Gemini API returned {}", response.status()))
+        }
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
@@ -292,13 +334,56 @@ fn parse_commit_message(text: &str) -> Result<GeneratedCommitMessage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_status_server(status_line: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        format!("http://{}", addr)
+    }
 
     #[test]
     fn test_gemini_models() {
-        assert!(GEMINI_MODELS.contains(&"gemini-2.0-flash"));
-        assert!(GEMINI_MODELS.contains(&"gemini-1.5-pro"));
-        assert!(GEMINI_MODELS.contains(&"gemini-2.0-flash-lite"));
-        assert!(GEMINI_MODELS.contains(&"gemini-1.5-flash"));
+        assert!(GEMINI_MODELS.contains(&"gemini-3.5-flash-lite"));
+        assert!(GEMINI_MODELS.contains(&"gemini-4-neon"));
+        assert!(GEMINI_MODELS.contains(&"gemini-4-carbon"));
+        assert!(GEMINI_MODELS.contains(&"gemini-4-hydrogen"));
+        assert!(!GEMINI_MODELS.contains(&"gemini-2.0-flash"));
+        assert!(!GEMINI_MODELS.contains(&"gemini-1.5-pro"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_connection_checks_credentials_against_models_endpoint() {
+        let missing = GeminiProvider::new("http://127.0.0.1:1".to_string(), None);
+        assert_eq!(missing.verify_connection().await.unwrap(), false);
+
+        let ok_url = spawn_status_server("200 OK").await;
+        let ok_provider = GeminiProvider::new(ok_url, Some("AIza-valid".to_string()));
+        assert_eq!(ok_provider.verify_connection().await.unwrap(), true);
+
+        for status in ["400 Bad Request", "401 Unauthorized", "403 Forbidden"] {
+            let url = spawn_status_server(status).await;
+            let provider = GeminiProvider::new(url, Some("bad".to_string()));
+            assert_eq!(provider.verify_connection().await.unwrap(), false);
+        }
+
+        let err_url = spawn_status_server("500 Internal Server Error").await;
+        let err_provider = GeminiProvider::new(err_url, Some("AIza-valid".to_string()));
+        assert!(err_provider.verify_connection().await.is_err());
+
+        let unreachable = GeminiProvider::new("http://127.0.0.1:1".to_string(), Some("k".to_string()));
+        assert!(unreachable.verify_connection().await.is_err());
     }
 
     #[test]
@@ -334,22 +419,28 @@ mod tests {
             "http://generativelanguage.googleapis.com".to_string(),
             Some("test-key".to_string()),
         );
-        let url = provider.generate_url("gemini-2.0-flash");
+        let url = provider.generate_url("gemini-3.5-flash-lite");
         assert!(url.starts_with("https://"));
-        assert!(url.contains("gemini-2.0-flash"));
-        // API key is not in the URL — it's added via .query() at request time
+        assert!(url.contains("gemini-3.5-flash-lite"));
+        // API key is not in the URL — it is sent in the x-goog-api-key header
         assert!(!url.contains("test-key"));
     }
 
     #[test]
-    fn test_generate_url_preserves_https() {
+    fn test_generate_url_preserves_https_and_allows_loopback() {
         let provider = GeminiProvider::new(
             "https://generativelanguage.googleapis.com".to_string(),
             Some("my-key".to_string()),
         );
-        let url = provider.generate_url("gemini-1.5-pro");
+        let url = provider.generate_url("gemini-4-neon");
         assert!(url.starts_with("https://"));
-        assert!(url.contains("gemini-1.5-pro"));
+        assert!(url.contains("gemini-4-neon"));
         assert!(!url.contains("my-key"));
+
+        let loopback = GeminiProvider::new("http://localhost:8080".to_string(), None);
+        assert!(loopback.models_url().starts_with("http://localhost:8080/"));
+
+        let spoofed = GeminiProvider::new("http://localhost.example.com".to_string(), None);
+        assert!(spoofed.models_url().starts_with("https://localhost.example.com/"));
     }
 }

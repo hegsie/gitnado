@@ -122,8 +122,10 @@ impl McpConfig {
         serde_json::from_str(&contents).map_err(|e| format!("Failed to parse MCP config: {}", e))
     }
 
-    /// Save configuration to disk
+    /// Save configuration to disk atomically (write to temp file, then rename)
     pub fn save(&self, config_dir: &Path) -> Result<(), String> {
+        static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
         std::fs::create_dir_all(config_dir)
             .map_err(|e| format!("Failed to create config dir: {}", e))?;
 
@@ -132,8 +134,25 @@ impl McpConfig {
         let contents = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize MCP config: {}", e))?;
 
-        std::fs::write(&config_path, contents)
-            .map_err(|e| format!("Failed to write MCP config: {}", e))
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = config_dir.join(format!(
+            ".{}.tmp.{}.{}",
+            MCP_CONFIG_FILE,
+            std::process::id(),
+            seq
+        ));
+
+        if let Err(e) = std::fs::write(&tmp_path, contents) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("Failed to write MCP config: {}", e));
+        }
+
+        if let Err(e) = std::fs::rename(&tmp_path, &config_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("Failed to persist MCP config: {}", e));
+        }
+
+        Ok(())
     }
 }
 
@@ -474,8 +493,10 @@ impl McpServer {
     /// Existing clients stop working until they are given the new token.
     pub fn regenerate_auth_token(&mut self) -> Result<String, String> {
         let token = generate_auth_token();
-        self.config.auth_token = token.clone();
-        self.config.save(&self.config_dir)?;
+        let mut next_config = self.config.clone();
+        next_config.auth_token = token.clone();
+        next_config.save(&self.config_dir)?;
+        self.config = next_config;
         self.sync_auth();
         tracing::info!("MCP access token regenerated");
         Ok(token)
@@ -606,11 +627,12 @@ impl McpServer {
             self.config.auth_token.clone()
         };
 
-        self.config = McpConfig {
+        let next_config = McpConfig {
             auth_token: token,
             ..config
         };
-        self.config.save(&self.config_dir)?;
+        next_config.save(&self.config_dir)?;
+        self.config = next_config;
         self.sync_auth();
         Ok(())
     }
@@ -1213,7 +1235,7 @@ mod tests {
 
     #[test]
     fn test_set_config() {
-        let (_dir, mut server) = test_server();
+        let (dir, mut server) = test_server();
         let config = McpConfig {
             enabled: true,
             port: 8080,
@@ -1223,6 +1245,56 @@ mod tests {
         server.set_config(config).expect("Failed to set config");
         assert!(server.config.enabled);
         assert_eq!(server.config.port, 8080);
+
+        // Atomic save leaves no temporary files behind
+        let leftover_temps: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_temps.is_empty());
+    }
+
+    #[test]
+    fn test_set_config_and_regenerate_token_preserve_state_on_save_failure() {
+        let (dir, mut server) = test_server();
+        let original_port = server.config.port;
+        let original_token = server.config.auth_token.clone();
+
+        // Replace mcp_config.json with a directory so atomic rename fails
+        let config_path = dir.path().join(MCP_CONFIG_FILE);
+        let _ = std::fs::remove_file(&config_path);
+        std::fs::create_dir(&config_path).unwrap();
+
+        let err = server.set_config(McpConfig {
+            enabled: true,
+            port: 9999,
+            allowed_origins: vec!["https://example.com".to_string()],
+            auth_token: String::new(),
+        });
+        assert!(err.is_err());
+        assert_eq!(server.config.port, original_port);
+        assert!(!server.config.enabled);
+        assert_eq!(server.auth.read().unwrap().token, original_token);
+
+        let token_err = server.regenerate_auth_token();
+        assert!(token_err.is_err());
+        assert_eq!(server.config.auth_token, original_token);
+        assert_eq!(server.auth.read().unwrap().token, original_token);
+
+        // Failed rename cleans up its temp file
+        let leftover_temps: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_temps.is_empty());
+
+        // Also test write failure when config_dir is actually a regular file
+        let blocker_file = dir.path().join("not-a-dir");
+        std::fs::write(&blocker_file, b"file").unwrap();
+        let save_err = McpConfig::default().save(&blocker_file);
+        assert!(save_err.is_err());
     }
 
     #[test]

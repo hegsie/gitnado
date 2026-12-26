@@ -166,9 +166,9 @@ async function openSettings(page: Page) {
   await expect(page.locator('gn-settings-dialog')).toBeVisible();
 }
 
-/** Close the settings dialog, which unmounts it along with its listeners */
+/** Close the settings tab, which unmounts it along with its listeners */
 async function closeSettings(page: Page) {
-  await page.locator('gn-modal:has(gn-settings-dialog) .close-btn[aria-label="Close"]').click();
+  await page.locator('gn-toolbar .tab-close[aria-label="Close Settings tab"]').click();
   await expect(page.locator('gn-settings-dialog')).toHaveCount(0);
 }
 

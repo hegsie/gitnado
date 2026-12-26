@@ -55,10 +55,20 @@ fn format_prompt(arch: &str, system: &str, user: &str) -> String {
             "<start_of_turn>user\n{system}\n\n{user}<end_of_turn>\n\
              <start_of_turn>model\n"
         ),
+        "gemma4" => format!(
+            "<|turn>system\n{system}<turn|>\n\
+             <|turn>user\n{user}<turn|>\n\
+             <|turn>model\n"
+        ),
         "phi" => format!(
             "<|system|>\n{system}<|end|>\n\
              <|user|>\n{user}<|end|>\n\
              <|assistant|>\n"
+        ),
+        "qwen35" => format!(
+            "<|im_start|>system\n{system}<|im_end|>\n\
+             <|im_start|>user\n{user}<|im_end|>\n\
+             <|im_start|>assistant\n<think>\n\n</think>\n\n"
         ),
         "qwen2" | "qwen3" | "qwen" => format!(
             "<|im_start|>system\n{system}<|im_end|>\n\
@@ -892,6 +902,33 @@ mod tests {
         fn model_meta(&self) -> Option<&LoadedModelMeta> {
             self.meta.as_ref()
         }
+    }
+
+    #[test]
+    fn test_format_prompt_architectures() {
+        let gemma4 = format_prompt("gemma4", "sys", "usr");
+        assert_eq!(
+            gemma4,
+            "<|turn>system\nsys<turn|>\n<|turn>user\nusr<turn|>\n<|turn>model\n"
+        );
+
+        let qwen35 = format_prompt("qwen35", "sys", "usr");
+        assert_eq!(
+            qwen35,
+            "<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nusr<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        );
+
+        let qwen3 = format_prompt("qwen3", "sys", "usr");
+        assert_eq!(
+            qwen3,
+            "<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nusr<|im_end|>\n<|im_start|>assistant\n"
+        );
+
+        assert!(format_prompt("gemma3", "sys", "usr").contains("<start_of_turn>model\n"));
+        assert!(format_prompt("llama", "sys", "usr").contains("<|start_header_id|>assistant"));
+        assert!(format_prompt("phi", "sys", "usr").contains("<|assistant|>"));
+        assert_eq!(format_prompt("mistral", "sys", "usr"), "[INST] sys\n\nusr [/INST]");
+        assert_eq!(format_prompt("other", "sys", "usr"), "sys\n\nusr");
     }
 
     #[tokio::test]
