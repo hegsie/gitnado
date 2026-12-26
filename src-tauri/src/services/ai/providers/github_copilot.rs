@@ -652,6 +652,170 @@ mod tests {
         assert!(!bad_provider.verify_connection().await.unwrap());
     }
 
+    #[tokio::test]
+    async fn test_session_token_expiry_renewal_and_gateway_401_single_retry() {
+        let _guard = crate::services::security::test_support::no_policy();
+
+        // 1. Expiry-based renewal: first exchange returns an already-expiring token so the
+        //    second call must re-exchange before hitting the gateway.
+        let exp_exchange = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let exp_exchange_addr = exp_exchange.local_addr().unwrap();
+        let exp_exchange_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let exp_exchange_calls_bg = exp_exchange_calls.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = exp_exchange.accept().await {
+                let _ = super::super::read_http_request_head(&mut socket).await;
+                let n = exp_exchange_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                // Call 1 returns an expires_at inside the 60s safety window; call 2 returns a fresh token.
+                let exp = if n == 1 {
+                    GithubCopilotProvider::now_secs() + 10
+                } else {
+                    GithubCopilotProvider::now_secs() + 1800
+                };
+                let body = format!(r#"{{"token":"tid=exp_{n}","expires_at":{exp}}}"#);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let exp_gw = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let exp_gw_addr = exp_gw.local_addr().unwrap();
+        let seen_tokens = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_tokens_bg = seen_tokens.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = exp_gw.accept().await {
+                let req = super::super::read_http_request_head(&mut socket).await;
+                seen_tokens_bg.lock().await.push(req);
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let exp_provider = GithubCopilotProvider::new_with_token_exchange(
+            format!("http://{}", exp_gw_addr),
+            format!("http://{}/copilot_internal/v2/token", exp_exchange_addr),
+            Some("ghu_exp_test".to_string()),
+        );
+        assert!(exp_provider.verify_connection().await.unwrap());
+        assert!(exp_provider.verify_connection().await.unwrap());
+        assert_eq!(exp_exchange_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        {
+            let reqs = seen_tokens.lock().await;
+            assert!(reqs[0].to_ascii_lowercase().contains("bearer tid=exp_1"));
+            assert!(reqs[1].to_ascii_lowercase().contains("bearer tid=exp_2"));
+        }
+
+        // 2. Gateway 401 triggers forced token refresh + single retry on both /models and /chat/completions
+        let retry_exchange = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let retry_exchange_addr = retry_exchange.local_addr().unwrap();
+        let retry_exchange_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let retry_exchange_calls_bg = retry_exchange_calls.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = retry_exchange.accept().await {
+                let _ = super::super::read_http_request_head(&mut socket).await;
+                let n = retry_exchange_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let exp = GithubCopilotProvider::now_secs() + 1800;
+                let body = format!(r#"{{"token":"tid=retry_{n}","expires_at":{exp}}}"#);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let retry_gw = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let retry_gw_addr = retry_gw.local_addr().unwrap();
+        let retry_gw_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let retry_gw_calls_bg = retry_gw_calls.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = retry_gw.accept().await {
+                let req = super::super::read_http_request_head(&mut socket).await;
+                let lower = req.to_ascii_lowercase();
+                retry_gw_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (status, body) = if req.starts_with("GET /models ") {
+                    if lower.contains("bearer tid=retry_1") {
+                        ("401 Unauthorized", "stale")
+                    } else {
+                        ("200 OK", "[]")
+                    }
+                } else if lower.contains("bearer tid=retry_2") {
+                    ("401 Unauthorized", "stale chat token")
+                } else {
+                    ("200 OK", r#"{"choices":[{"message":{"content":"retried ok"}}]}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let retry_provider = GithubCopilotProvider::new_with_token_exchange(
+            format!("http://{}", retry_gw_addr),
+            format!("http://{}/copilot_internal/v2/token", retry_exchange_addr),
+            Some("ghu_retry_test".to_string()),
+        );
+        assert!(retry_provider.verify_connection().await.unwrap());
+        let chat_out = retry_provider
+            .generate_text("sys", "usr", None, Some(64))
+            .await
+            .unwrap();
+        assert_eq!(chat_out, "retried ok");
+        assert_eq!(retry_exchange_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(retry_gw_calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+
+        // 3. Repeated 401 on gateway does NOT loop: exchanges twice total (initial + 1 forced refresh)
+        let always401_exchange = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let always401_exchange_addr = always401_exchange.local_addr().unwrap();
+        let always401_exchange_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let always401_exchange_calls_bg = always401_exchange_calls.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = always401_exchange.accept().await {
+                let _ = super::super::read_http_request_head(&mut socket).await;
+                let n = always401_exchange_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let exp = GithubCopilotProvider::now_secs() + 1800;
+                let body = format!(r#"{{"token":"tid=bad_{n}","expires_at":{exp}}}"#);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        let always401_gw = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let always401_gw_addr = always401_gw.local_addr().unwrap();
+        let always401_gw_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let always401_gw_calls_bg = always401_gw_calls.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = always401_gw.accept().await {
+                let _ = super::super::read_http_request_head(&mut socket).await;
+                always401_gw_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        let always401_provider = GithubCopilotProvider::new_with_token_exchange(
+            format!("http://{}", always401_gw_addr),
+            format!("http://{}/copilot_internal/v2/token", always401_exchange_addr),
+            Some("ghu_always401".to_string()),
+        );
+        assert!(!always401_provider.verify_connection().await.unwrap());
+        assert_eq!(always401_exchange_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(always401_gw_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(always401_provider.generate_text("sys", "usr", None, Some(64)).await.is_err());
+        // Cached tid=bad_2 hit 401 -> 1 forced refresh -> tid=bad_3 hit 401 -> stopped (3 total exchanges, 4 total gateway calls)
+        assert_eq!(always401_exchange_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(always401_gw_calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+    }
+
     #[test]
     fn test_parse_commit_message() {
         let result = parse_commit_message("fix: correct typo").unwrap();

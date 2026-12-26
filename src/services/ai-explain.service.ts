@@ -9,11 +9,12 @@
 import { invokeCommand } from './tauri-api.ts';
 import { checkOutboundHostAllowed, isNetworkPolicyActive } from './git.service.ts';
 import {
-  getActiveAiProvider,
   getAiProviders,
   getProviderDisplayName,
   isLocalAiProvider,
+  resolveProviderForTier,
   type AiProviderType,
+  type AiTaskTier,
 } from './ai.service.ts';
 import type { CommandResult } from '../types/api.types.ts';
 
@@ -118,11 +119,10 @@ const COPILOT_TOKEN_EXCHANGE_URL = 'https://api.github.com/copilot_internal/v2/t
 /**
  * Guard an AI request against offline mode and the remote host allowlist.
  */
-export async function guardAiRequest<T>(): Promise<CommandResult<T> | null> {
+export async function guardAiRequest<T>(tier?: AiTaskTier): Promise<CommandResult<T> | null> {
   if (!isNetworkPolicyActive()) return null;
 
-  const active = await getActiveAiProvider();
-  const provider = active.success ? (active.data ?? null) : null;
+  const provider = await resolveProviderForTier(tier);
   if (!provider) return null;
 
   const resolved = await resolveProviderEndpoint(provider);
@@ -155,7 +155,7 @@ export async function explainGitTarget(
   baseRef?: string,
   filePath?: string,
 ): Promise<CommandResult<AiExplanation>> {
-  const blocked = await guardAiRequest<AiExplanation>();
+  const blocked = await guardAiRequest<AiExplanation>('code_review');
   if (blocked) return blocked;
   return invokeCommand<AiExplanation>('explain_git_target', {
     path,
@@ -176,7 +176,7 @@ export async function explainGitTargetStream(
   targetId: string,
   baseRef?: string,
 ): Promise<CommandResult<AiExplanation>> {
-  const blocked = await guardAiRequest<AiExplanation>();
+  const blocked = await guardAiRequest<AiExplanation>('code_review');
   if (blocked) return blocked;
   return invokeCommand<AiExplanation>('explain_git_target_stream', {
     path,
@@ -193,7 +193,7 @@ export async function suggestBranchName(
   path: string,
   issueContext?: string,
 ): Promise<CommandResult<BranchNameSuggestion>> {
-  const blocked = await guardAiRequest<BranchNameSuggestion>();
+  const blocked = await guardAiRequest<BranchNameSuggestion>('fast_text');
   if (blocked) return blocked;
   return invokeCommand<BranchNameSuggestion>('suggest_branch_name', {
     path,
@@ -208,7 +208,7 @@ export async function suggestStashMessage(
   path: string,
   includeUntracked?: boolean,
 ): Promise<CommandResult<string>> {
-  const blocked = await guardAiRequest<string>();
+  const blocked = await guardAiRequest<string>('fast_text');
   if (blocked) return blocked;
   return invokeCommand<string>('suggest_stash_message', {
     path,

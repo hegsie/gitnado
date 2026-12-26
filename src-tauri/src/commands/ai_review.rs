@@ -132,12 +132,7 @@ fn guard_ai_request_for_tier(
     service: &AiService,
     tier: crate::services::ai::AiTaskTier,
 ) -> Result<(), String> {
-    match service.endpoint_for_tier(tier) {
-        Some(endpoint) => {
-            crate::services::security::guard_endpoint(&endpoint).map_err(|e| e.to_string())
-        }
-        None => Ok(()),
-    }
+    service.guard_tier_network(tier).map_err(|e| e.to_string())
 }
 
 /// Strip markdown code fences from an LLM response if present.

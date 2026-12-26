@@ -366,6 +366,135 @@ describe('gn-settings-dialog AI error reset', () => {
         };
       await internal.handleTestProvider('open_ai');
       expect(internal.aiError).to.equal('Blocked by security settings');
+
+      // Failing test completing while set_ai_api_key is in flight must not leave a stale aiError
+      let resolveSave!: () => void;
+      let resolveFailingTest!: (v: boolean) => void;
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string, args?: unknown) => {
+          if (command === 'test_ai_provider') {
+            return new Promise<boolean>((resolve) => {
+              resolveFailingTest = resolve;
+            });
+          }
+          if (command === 'set_ai_api_key') {
+            return new Promise<null>((resolve) => {
+              resolveSave = () => resolve(null);
+            });
+          }
+          return prevInvoke(command, args);
+        };
+      const testP = internal.handleTestProvider('open_ai');
+      await waitUntil(() => Boolean(resolveFailingTest));
+      internal.apiKeyInputs = { ...internal.apiKeyInputs, open_ai: 'sk-race' };
+      const saveP = internal.handleSaveApiKey('open_ai');
+      await waitUntil(() => Boolean(resolveSave));
+      resolveFailingTest(false);
+      await testP;
+      resolveSave();
+      await saveP;
+      expect(internal.aiError).to.be.null;
+      expect(internal.providerTestStatus.open_ai).to.equal('untested');
+    } finally {
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
+  });
+
+  it('detects migrated legacy Gemma display names, refreshes on active reactivation, and queries live loaded status before delete', async () => {
+    const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+      .__TAURI_INTERNALS__.invoke;
+    let modelStatus = 'unloaded';
+    let loadedName: string | null = null;
+    let unloadCalls = 0;
+    let statusCalls = 0;
+    let failLiveStatus = false;
+    (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+      async (command: string, args?: unknown) => {
+        if (command === 'get_available_models') {
+          return [
+            {
+              id: 'gemma-3-4b-q4km',
+              displayName: 'Gemma 3 4B (Q4_K_M)',
+              sizeBytes: 2500000000,
+              tier: 'standard',
+              architecture: 'gemma3',
+            },
+          ];
+        }
+        if (command === 'get_downloaded_models') {
+          return [
+            {
+              id: 'gemma-3-4b-q4km',
+              displayName: 'Gemma 3 4B Instruct Q4_K_M',
+              sizeBytes: 2500000000,
+              path: '/models/gemma-3-4b',
+              status: 'ready',
+            },
+          ];
+        }
+        if (command === 'get_model_status') {
+          statusCalls++;
+          if (failLiveStatus) throw new Error('status err');
+          return modelStatus;
+        }
+        if (command === 'get_loaded_model_name') {
+          if (failLiveStatus) throw new Error('name err');
+          return loadedName;
+        }
+        if (command === 'unload_model') {
+          unloadCalls++;
+          modelStatus = 'unloaded';
+          loadedName = null;
+          return null;
+        }
+        if (command === 'delete_model') {
+          return null;
+        }
+        return prevInvoke(command, args);
+      };
+
+    try {
+      const el = await createComponent();
+      const internal = el as unknown as {
+        active: boolean;
+        localModelStatus: string;
+        loadedModelName: string | null;
+        handleDeleteModel: (id: string) => Promise<void>;
+      };
+
+      // Model gets lazily loaded with legacy display name while Settings is inactive
+      modelStatus = 'ready';
+      loadedName = 'Gemma 3 4B Instruct Q4_K_M';
+      const callsBefore = statusCalls;
+      internal.active = true;
+      await el.updateComplete;
+      await waitUntil(() => statusCalls > callsBefore && internal.localModelStatus === 'ready');
+      await el.updateComplete;
+
+      // Migrated Gemma still renders Loaded + Unload button despite differing registry displayName
+      const unloadBtn = Array.from(el.shadowRoot!.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Unload',
+      );
+      expect(unloadBtn, 'migrated legacy Gemma should render Unload button').to.exist;
+
+      // Delete unloads the migrated model even when its displayName differs from availableModels
+      await internal.handleDeleteModel('gemma-3-4b-q4km');
+      expect(unloadCalls).to.equal(1);
+
+      // Live fallback branch when get_model_status/get_loaded_model_name fail during delete
+      internal.localModelStatus = 'ready';
+      internal.loadedModelName = 'Gemma 3 4B (Q4_K_M)';
+      failLiveStatus = true;
+      await internal.handleDeleteModel('gemma-3-4b-q4km');
+      expect(unloadCalls).to.equal(2);
+
+      // Ready status with null loadedModelName treats known model as not loaded (skips unload)
+      failLiveStatus = false;
+      modelStatus = 'ready';
+      loadedName = null;
+      internal.loadedModelName = null;
+      await internal.handleDeleteModel('gemma-3-4b-q4km');
+      expect(unloadCalls).to.equal(2);
     } finally {
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
     }

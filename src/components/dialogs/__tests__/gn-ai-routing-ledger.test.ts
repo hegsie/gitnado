@@ -210,4 +210,50 @@ describe('gn-ai-routing-ledger', () => {
     await Promise.resolve();
     expect(invokedCommands.filter((c) => c.command === 'get_ai_ledger').length).to.equal(countAfter);
   });
+
+  it('prevents an in-flight refreshAll from resurrecting pre-clear ledger entries after handleClearLedger', async () => {
+    const el = await fixture<GnAiRoutingLedger>(
+      html`<gn-ai-routing-ledger></gn-ai-routing-ledger>`,
+    );
+    await el.updateComplete;
+
+    const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
+      .__TAURI_INTERNALS__.invoke;
+    let resolveStaleLedger!: (entries: unknown[]) => void;
+    (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
+      .__TAURI_INTERNALS__.invoke = (command: string, args?: unknown) => {
+      if (command === 'get_ai_ledger') {
+        return new Promise((resolve) => {
+          resolveStaleLedger = resolve;
+        });
+      }
+      return prevInvoke(command, args);
+    };
+
+    try {
+      const staleRefresh = el.refreshAll();
+      await el.handleClearLedger();
+      expect(el.ledgerEntries).to.deep.equal([]);
+
+      // Stale in-flight refresh settles with old entries AFTER clear succeeded
+      resolveStaleLedger([
+        {
+          id: 99,
+          timestamp: 1700000000,
+          feature: 'commit_message',
+          taskTier: 'fast_text',
+          provider: 'open_ai',
+          model: 'gpt-5.4-mini',
+          isLocal: false,
+          estimatedTokens: 42,
+          promptPreview: 'stale',
+        },
+      ]);
+      await staleRefresh;
+      expect(el.ledgerEntries).to.deep.equal([]);
+    } finally {
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
+        .__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
+  });
 });

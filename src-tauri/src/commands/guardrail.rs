@@ -63,29 +63,55 @@ struct ParsedOutgoingDiff {
     had_unscanned_binary: bool,
 }
 
-fn unquote_git_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('\\') => out.push('\\'),
-                    Some('"') => out.push('"'),
-                    Some('t') => out.push('\t'),
-                    Some('n') => out.push('\n'),
-                    Some(other) => out.push(other),
-                    None => out.push('\\'),
+fn unquote_git_path(raw: &str) -> Option<String> {
+    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+        let bytes = &raw.as_bytes()[1..raw.len() - 1];
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 1;
+                if i >= bytes.len() {
+                    return None;
                 }
+                match bytes[i] {
+                    b'\\' => out.push(b'\\'),
+                    b'"' => out.push(b'"'),
+                    b'a' => out.push(0x07),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0c),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'v' => out.push(0x0b),
+                    b'0'..=b'7' => {
+                        if i + 2 >= bytes.len() {
+                            return None;
+                        }
+                        let (d0, d1, d2) = (bytes[i], bytes[i + 1], bytes[i + 2]);
+                        if !(b'0'..=b'7').contains(&d1) || !(b'0'..=b'7').contains(&d2) {
+                            return None;
+                        }
+                        let val = ((d0 - b'0') as u16) * 64
+                            + ((d1 - b'0') as u16) * 8
+                            + ((d2 - b'0') as u16);
+                        if val > 255 {
+                            return None;
+                        }
+                        out.push(val as u8);
+                        i += 2;
+                    }
+                    _ => return None,
+                }
+                i += 1;
             } else {
-                out.push(c);
+                out.push(bytes[i]);
+                i += 1;
             }
         }
-        out
+        String::from_utf8(out).ok()
     } else {
-        trimmed.to_string()
+        Some(raw.to_string())
     }
 }
 
@@ -121,16 +147,18 @@ fn parse_outgoing_diff(patch: &str) -> ParsedOutgoingDiff {
     let mut had_unscanned_binary = false;
 
     for line in patch.lines() {
-        if !in_hunk {
-            if let Some(rest) = line.strip_prefix(COMMIT_MARKER_PREFIX) {
-                let mut parts = rest.split_whitespace();
-                if let Some(oid) = parts.next() {
-                    let parents: Vec<String> = parts.map(|p| p.to_string()).collect();
-                    current_commit = Some((oid.to_string(), parents));
-                }
-                current_cc_path = None;
-                continue;
+        // Hunk lines always begin with ' ', '+', '-', or '\', never '_', so the
+        // commit marker is unambiguous even right after a commit's final hunk.
+        if let Some(rest) = line.strip_prefix(COMMIT_MARKER_PREFIX) {
+            in_hunk = false;
+            prefix_cols = 1;
+            current_cc_path = None;
+            let mut parts = rest.split_whitespace();
+            if let Some(oid) = parts.next() {
+                let parents: Vec<String> = parts.map(|p| p.to_string()).collect();
+                current_commit = Some((oid.to_string(), parents));
             }
+            continue;
         }
 
         if line.starts_with("diff --git ") {
@@ -145,7 +173,7 @@ fn parse_outgoing_diff(patch: &str) -> ParsedOutgoingDiff {
         {
             in_hunk = false;
             prefix_cols = 1;
-            current_cc_path = Some(unquote_git_path(rest));
+            current_cc_path = unquote_git_path(rest);
             continue;
         }
 
@@ -242,6 +270,7 @@ fn scan_merge_binary_fallback(
             &[
                 "-c",
                 "core.quotePath=false",
+                "--literal-pathspecs",
                 "diff",
                 "--text",
                 "--no-textconv",
@@ -253,7 +282,11 @@ fn scan_merge_binary_fallback(
                 file_path,
             ],
         )?;
-        if !diff.status.success() || diff.stdout.len() > *remaining_budget {
+        // Git only emitted `diff --cc <file_path> ... Binary files differ` because
+        // `file_path` differs from every parent; empty output means the pathspec
+        // did not match or the wrong commit was diffed, so fail closed.
+        if !diff.status.success() || diff.stdout.is_empty() || diff.stdout.len() > *remaining_budget
+        {
             return Ok(None);
         }
         *remaining_budget = remaining_budget.saturating_sub(diff.stdout.len());
@@ -683,6 +716,151 @@ mod tests {
                 .iter()
                 .any(|f| f.file_path.as_deref() == Some("blob.dat")),
             "expected merge secret in NUL-byte file to be detected, got {:?}",
+            scan.findings
+        );
+    }
+
+    #[tokio::test]
+    async fn older_merge_with_binary_secret_after_newer_merge_text_hunk_is_still_caught() {
+        let t = pushed_repo();
+        // First (older) merge introduces a -diff secret file
+        t.create_branch("side1");
+        t.checkout_branch("side1");
+        t.create_commit("side1", &[("side1.txt", "clean\n")]);
+        t.checkout_branch("main");
+        t.create_commit("main1", &[(".gitattributes", "*.dat -diff\n")]);
+
+        {
+            let repo = t.repo();
+            let main_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            let side_commit = repo
+                .revparse_single("side1")
+                .unwrap()
+                .peel_to_commit()
+                .unwrap();
+            std::fs::write(t.path.join("secret.dat"), AWS).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(std::path::Path::new("secret.dat")).unwrap();
+            index.write().unwrap();
+            let tree_id = index.write_tree().unwrap();
+            let tree = repo.find_tree(tree_id).unwrap();
+            let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+            repo.commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                "older merge with -diff secret",
+                &tree,
+                &[&main_commit, &side_commit],
+            )
+            .unwrap();
+        }
+
+        // Second (newer) merge adds a normal text hunk so git log emits its hunk BEFORE the older merge's COMMIT_MARKER
+        t.create_branch("side2");
+        t.checkout_branch("side2");
+        t.create_commit("side2", &[("side2.txt", "branch2\n")]);
+        t.checkout_branch("main");
+        t.create_commit("main2", &[("shared.txt", "main2\n")]);
+        {
+            let repo = t.repo();
+            let main_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            let side_commit = repo
+                .revparse_single("side2")
+                .unwrap()
+                .peel_to_commit()
+                .unwrap();
+            std::fs::write(t.path.join("shared.txt"), "main2\nmerged-text-hunk\n").unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(std::path::Path::new("shared.txt")).unwrap();
+            index.write().unwrap();
+            let tree_id = index.write_tree().unwrap();
+            let tree = repo.find_tree(tree_id).unwrap();
+            let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+            repo.commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                "newer merge with text hunk",
+                &tree,
+                &[&main_commit, &side_commit],
+            )
+            .unwrap();
+        }
+
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some("secret.dat")),
+            "expected older merge -diff secret after newer merge text hunk to be caught, got {:?}",
+            scan.findings
+        );
+    }
+
+    #[test]
+    fn unquote_git_path_preserves_whitespace_decodes_escapes_and_fails_closed() {
+        assert_eq!(
+            unquote_git_path("trailing space "),
+            Some("trailing space ".to_string())
+        );
+        assert_eq!(
+            unquote_git_path(r#""a\tb\nc\"d\\e\303\251""#),
+            Some("a\tb\nc\"d\\eé".to_string())
+        );
+        assert_eq!(unquote_git_path(r#""\a\b\f\r\v""#), Some("\x07\x08\x0c\r\x0b".to_string()));
+        // Invalid octal (>255), invalid escape, truncated escape, and non-UTF-8 fail closed
+        assert_eq!(unquote_git_path(r#""\400""#), None);
+        assert_eq!(unquote_git_path(r#""\x""#), None);
+        assert_eq!(unquote_git_path(r#""\377""#), None);
+    }
+
+    #[tokio::test]
+    async fn merge_binary_secret_with_pathspec_magic_filename_is_caught() {
+        let t = pushed_repo();
+        t.create_branch("side");
+        t.checkout_branch("side");
+        t.create_commit("side work", &[("side.txt", "clean\n")]);
+        t.checkout_branch("main");
+        t.create_commit("main attr", &[(".gitattributes", "* -diff\n")]);
+
+        let weird_name = ":(top)secret .dat ";
+        {
+            let repo = t.repo();
+            let main_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            let side_commit = repo
+                .revparse_single("side")
+                .unwrap()
+                .peel_to_commit()
+                .unwrap();
+            std::fs::write(t.path.join(weird_name), AWS).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(std::path::Path::new(weird_name)).unwrap();
+            index.write().unwrap();
+            let tree_id = index.write_tree().unwrap();
+            let tree = repo.find_tree(tree_id).unwrap();
+            let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+            repo.commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                "merge with pathspec-magic trailing-space filename",
+                &tree,
+                &[&main_commit, &side_commit],
+            )
+            .unwrap();
+        }
+
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some(weird_name)),
+            "expected secret in pathspec-magic/trailing-space file to be caught, got {:?}",
             scan.findings
         );
     }

@@ -5201,6 +5201,7 @@ export class AppShell extends LitElement {
   }
 
   handleToggleSearch(): void {
+    if (!this.activeRepository) return;
     this.activateRepositoryCenterPane();
     const toolbar = this.shadowRoot?.querySelector('gn-toolbar');
     if (toolbar) {
@@ -5283,15 +5284,17 @@ export class AppShell extends LitElement {
     this.openWorkingTreeDiff(entry);
   }
 
-  private handleSearchChange(e: CustomEvent<{ filter: SearchFilter }>): void {
+  private handleSearchChange(e: CustomEvent<{ filter?: SearchFilter }>): void {
+    const filter = e.detail?.filter;
+    if (!filter) return;
     // The graph canvas receives this via the reactive `.searchFilter`
     // template binding, so it stays in sync automatically — including being
     // cleared to null when the active repo changes (tab switch). Pushing it
     // imperatively here instead would leave the canvas holding the previous
     // repo's filter on switch, dimming the new repo's graph for a query the
     // user never applied to it.
-    this.searchFilter = e.detail.filter;
-    const { query, author, dateFrom, dateTo, filePath, branch } = e.detail.filter;
+    this.searchFilter = filter;
+    const { query, author, dateFrom, dateTo, filePath, branch } = filter;
     if ([query, author, dateFrom, dateTo, filePath, branch].some(Boolean)) {
       this.activateRepositoryCenterPane();
     }

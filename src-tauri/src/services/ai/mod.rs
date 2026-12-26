@@ -716,6 +716,52 @@ impl AiService {
         true
     }
 
+    /// Guard every outbound endpoint required for `provider_type` at `endpoint`.
+    pub(crate) fn guard_provider_endpoints(
+        provider_type: AiProviderType,
+        endpoint: &str,
+    ) -> crate::error::Result<()> {
+        crate::services::security::guard_endpoint(endpoint)?;
+        if provider_type == AiProviderType::GithubCopilot
+            && providers::github_copilot::uses_github_token_exchange(endpoint)
+        {
+            crate::services::security::guard_endpoint(
+                providers::github_copilot::COPILOT_TOKEN_EXCHANGE_URL,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Guard every outbound endpoint required for the provider serving `tier`
+    /// (explicit task route if set, else the active provider).
+    pub fn guard_tier_network(&self, tier: AiTaskTier) -> crate::error::Result<()> {
+        let provider_type = self
+            .config
+            .task_routes
+            .get(&tier)
+            .map(|r| r.provider)
+            .or(self.config.active_provider);
+        if let Some(pt) = provider_type {
+            let endpoint = self.endpoint_for(pt);
+            Self::guard_provider_endpoints(pt, &endpoint)?;
+        }
+        Ok(())
+    }
+
+    /// Return the specific endpoint that security settings are blocking for `provider_type`.
+    fn blocked_endpoint_for(&self, provider_type: AiProviderType) -> String {
+        let endpoint = self.endpoint_for(provider_type);
+        if !crate::services::security::endpoint_allowed(&endpoint) {
+            return endpoint;
+        }
+        if provider_type == AiProviderType::GithubCopilot
+            && providers::github_copilot::uses_github_token_exchange(&endpoint)
+        {
+            return providers::github_copilot::COPILOT_TOKEN_EXCHANGE_URL.to_string();
+        }
+        endpoint
+    }
+
     /// The endpoint of the provider chosen in Settings, or `None` when nothing
     /// is chosen and a request would fall back to whatever is reachable.
     pub fn active_provider_endpoint(&self) -> Option<String> {
@@ -1117,7 +1163,7 @@ impl AiService {
                      Turn off offline mode or allowlist its host in Settings > Security, \
                      or select a local provider.",
                     pt.display_name(),
-                    self.endpoint_for(pt)
+                    self.blocked_endpoint_for(pt)
                 ));
             }
 
@@ -1201,7 +1247,7 @@ impl AiService {
                      Turn off offline mode or allowlist its host in Settings > Security, \
                      or change the task route in Settings.",
                     pt.display_name(),
-                    self.endpoint_for(pt)
+                    self.blocked_endpoint_for(pt)
                 ));
             }
             if let Some(provider) = self.providers.get(&pt) {
@@ -2347,6 +2393,63 @@ mod tests {
         };
         assert!(blocked_err.contains("security settings"));
         assert!(!service.has_available_provider_for_tier(AiTaskTier::FastText).await);
+    }
+
+    #[tokio::test]
+    async fn test_copilot_partial_allowlist_blocks_with_network_blocked_and_cites_exchange_host() {
+        let _policy = crate::services::security::test_support::allowlist(&[
+            "api.githubcopilot.com",
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = test_service(&dir);
+        set_key(&mut service, AiProviderType::GithubCopilot, "gho_test_token");
+        service.config.active_provider = Some(AiProviderType::GithubCopilot);
+
+        // guard_tier_network must fail with NetworkBlocked citing api.github.com
+        let tier_err = service.guard_tier_network(AiTaskTier::FastText).unwrap_err();
+        assert!(
+            matches!(tier_err, crate::error::GitnadoError::NetworkBlocked(_)),
+            "expected NetworkBlocked, got {:?}",
+            tier_err
+        );
+        assert!(
+            tier_err.to_string().contains("api.github.com"),
+            "expected blocked host api.github.com in {:?}",
+            tier_err
+        );
+
+        // resolve_provider and resolve_provider_for_tier must also cite api.github.com
+        let active_err = match service.resolve_provider().await {
+            Ok(_) => panic!("expected security refusal"),
+            Err(e) => e,
+        };
+        assert!(
+            active_err.contains("api.github.com"),
+            "expected api.github.com in active refusal, got: {}",
+            active_err
+        );
+
+        service
+            .set_task_route(
+                AiTaskTier::CodeReview,
+                Some(AiTaskRoute {
+                    provider: AiProviderType::GithubCopilot,
+                    model: None,
+                }),
+            )
+            .unwrap();
+        let routed_err = match service
+            .resolve_provider_for_tier(AiTaskTier::CodeReview)
+            .await
+        {
+            Ok(_) => panic!("expected security refusal"),
+            Err(e) => e,
+        };
+        assert!(
+            routed_err.contains("api.github.com"),
+            "expected api.github.com in routed refusal, got: {}",
+            routed_err
+        );
     }
 
     #[tokio::test]

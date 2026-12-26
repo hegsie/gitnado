@@ -287,6 +287,7 @@ export class GnAiRoutingLedger extends LitElement {
     localPercentage: 100,
   };
   @state() private expandedEntryIds: Set<number> = new Set();
+  private refreshToken = 0;
 
   private readonly handleAiSettingsChanged = (): void => {
     void this.refreshAll();
@@ -304,6 +305,7 @@ export class GnAiRoutingLedger extends LitElement {
   }
 
   public async refreshAll(): Promise<void> {
+    const token = ++this.refreshToken;
     const [providersRes, activeRes, routesRes, ledgerRes, summaryRes] = await Promise.all([
       aiService.getAiProviders(),
       aiService.getActiveAiProvider(),
@@ -311,6 +313,7 @@ export class GnAiRoutingLedger extends LitElement {
       aiService.getAiLedger(),
       aiService.getAiPrivacySummary(),
     ]);
+    if (token !== this.refreshToken) return;
 
     if (providersRes.success && providersRes.data) {
       this.providers = providersRes.data;
@@ -383,6 +386,7 @@ export class GnAiRoutingLedger extends LitElement {
   public async handleClearLedger(): Promise<void> {
     const res = await aiService.clearAiLedger();
     if (res.success) {
+      this.refreshToken++;
       this.ledgerEntries = [];
       this.expandedEntryIds = new Set();
       this.privacySummary = {

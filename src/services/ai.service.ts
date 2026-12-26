@@ -236,16 +236,27 @@ function usesCopilotTokenExchange(
   );
 }
 
+/**
+ * Resolve which provider will serve a request for `tier`, checking any
+ * explicit per-task route first and falling back to the active provider.
+ */
+export async function resolveProviderForTier(tier?: AiTaskTier): Promise<AiProviderType | null> {
+  if (tier) {
+    const routes = await getAiTaskRoutes();
+    const routed = routes.success ? (routes.data?.[tier]?.provider ?? null) : null;
+    if (routed) return routed;
+  }
+  const active = await getActiveAiProvider();
+  return active.success ? (active.data ?? null) : null;
+}
+
 async function checkAiNetworkAllowed<T>(
   providerType?: AiProviderType,
+  tier?: AiTaskTier,
 ): Promise<CommandResult<T> | null> {
   if (!isNetworkPolicyActive()) return null;
 
-  let provider = providerType ?? null;
-  if (!provider) {
-    const active = await getActiveAiProvider();
-    provider = active.success ? (active.data ?? null) : null;
-  }
+  const provider = providerType ?? (await resolveProviderForTier(tier));
 
   // Nothing chosen in Settings, and nothing for this gate to refuse. The
   // request falls back to whatever is reachable, and `resolve_provider`
@@ -507,7 +518,7 @@ export async function autoDetectAiProviders(): Promise<CommandResult<AiProviderT
 export async function generateCommitMessage(
   repoPath: string
 ): Promise<CommandResult<GeneratedCommitMessage>> {
-  const blocked = await checkAiNetworkAllowed<GeneratedCommitMessage>();
+  const blocked = await checkAiNetworkAllowed<GeneratedCommitMessage>(undefined, 'fast_text');
   if (blocked) return blocked;
   return invokeCommand<GeneratedCommitMessage>('generate_commit_message', {
     repoPath,
@@ -525,7 +536,10 @@ export async function suggestConflictResolution(
   contextBefore?: string,
   contextAfter?: string,
 ): Promise<CommandResult<ConflictResolutionSuggestion>> {
-  const blocked = await checkAiNetworkAllowed<ConflictResolutionSuggestion>();
+  const blocked = await checkAiNetworkAllowed<ConflictResolutionSuggestion>(
+    undefined,
+    'reasoning_merge',
+  );
   if (blocked) return blocked;
   return invokeCommand<ConflictResolutionSuggestion>('suggest_conflict_resolution', {
     filePath,
@@ -553,7 +567,7 @@ export async function generateChangelog(
   compareRef: string,
   maxCommits?: number,
 ): Promise<CommandResult<GeneratedChangelog>> {
-  const blocked = await checkAiNetworkAllowed<GeneratedChangelog>();
+  const blocked = await checkAiNetworkAllowed<GeneratedChangelog>(undefined, 'fast_text');
   if (blocked) return blocked;
   return invokeCommand<GeneratedChangelog>('generate_changelog', {
     repoPath,
@@ -613,7 +627,7 @@ export async function suggestRecompose(
   repoPath: string,
   base: string | null,
 ): Promise<CommandResult<CommitSplitSuggestion>> {
-  const blocked = await checkAiNetworkAllowed<CommitSplitSuggestion>();
+  const blocked = await checkAiNetworkAllowed<CommitSplitSuggestion>(undefined, 'reasoning_merge');
   if (blocked) return blocked;
   return invokeCommand<CommitSplitSuggestion>('suggest_recompose', { repoPath, base });
 }
@@ -624,7 +638,7 @@ export async function suggestRecompose(
 export async function analyzeStagedChanges(
   repoPath: string,
 ): Promise<CommandResult<StagedAnalysis>> {
-  const blocked = await checkAiNetworkAllowed<StagedAnalysis>();
+  const blocked = await checkAiNetworkAllowed<StagedAnalysis>(undefined, 'code_review');
   if (blocked) return blocked;
   return invokeCommand<StagedAnalysis>('analyze_staged_changes', { repoPath });
 }
@@ -638,7 +652,7 @@ export async function generatePrDescription(
   headRef: string,
   title: string,
 ): Promise<CommandResult<GeneratedPrDescription>> {
-  const blocked = await checkAiNetworkAllowed<GeneratedPrDescription>();
+  const blocked = await checkAiNetworkAllowed<GeneratedPrDescription>(undefined, 'fast_text');
   if (blocked) return blocked;
   return invokeCommand<GeneratedPrDescription>('generate_pr_description', {
     repoPath,
@@ -654,7 +668,7 @@ export async function generatePrDescription(
 export async function suggestCommitSplits(
   repoPath: string,
 ): Promise<CommandResult<CommitSplitSuggestion>> {
-  const blocked = await checkAiNetworkAllowed<CommitSplitSuggestion>();
+  const blocked = await checkAiNetworkAllowed<CommitSplitSuggestion>(undefined, 'code_review');
   if (blocked) return blocked;
   return invokeCommand<CommitSplitSuggestion>('suggest_commit_splits', { repoPath });
 }
@@ -685,7 +699,7 @@ export async function explainConflict(
   ourRef?: string,
   theirRef?: string,
 ): Promise<CommandResult<ConflictExplanation>> {
-  const blocked = await checkAiNetworkAllowed<ConflictExplanation>();
+  const blocked = await checkAiNetworkAllowed<ConflictExplanation>(undefined, 'code_review');
   if (blocked) return blocked;
   return invokeCommand<ConflictExplanation>('explain_conflict', {
     filePath,
@@ -704,7 +718,7 @@ export async function findReflogEntry(
   repoPath: string,
   query: string,
 ): Promise<CommandResult<ReflogMatch>> {
-  const blocked = await checkAiNetworkAllowed<ReflogMatch>();
+  const blocked = await checkAiNetworkAllowed<ReflogMatch>(undefined, 'fast_text');
   if (blocked) return blocked;
   return invokeCommand<ReflogMatch>('find_reflog_entry', { repoPath, query });
 }

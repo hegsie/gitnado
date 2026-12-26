@@ -677,6 +677,7 @@ export class GnSettingsDialog extends LitElement {
   private mergeToolWriteToken = 0;
   private diffToolWriteToken = 0;
   private mcpSaveToken = 0;
+  @state() private mcpLoading = true;
   private mcpSaveQueue: Promise<void> = Promise.resolve();
 
   /** Same guard for the provider listing, which the security settings can now
@@ -717,7 +718,7 @@ export class GnSettingsDialog extends LitElement {
       this.requestUpdate();
     });
     this.loadLocalAiData();
-    this.loadMcpStatus();
+    void this.enqueueMcpMutation(() => this.loadMcpStatus());
     this.setupDownloadListeners();
   }
 
@@ -757,6 +758,7 @@ export class GnSettingsDialog extends LitElement {
     this.syncSelectValue('#ai-model-select', activeProviderInfo?.selectedModel ?? '');
     this.applySearchFilter();
     if (changedProperties.has('active') && this.active) {
+      void this.loadLocalAiData();
       void this.shadowRoot
         ?.querySelector<GnAiRoutingLedger>('gn-ai-routing-ledger')
         ?.refreshAll();
@@ -1025,9 +1027,10 @@ export class GnSettingsDialog extends LitElement {
     this.aiError = null;
     const apiKey = (this.apiKeyInputs[providerType] || '').trim();
     if (!apiKey) return;
+    this.nextProviderTestToken(providerType);
     const result = await aiService.setAiApiKey(providerType, apiKey);
     if (result.success) {
-      this.nextProviderTestToken(providerType);
+      this.aiError = null;
       this.apiKeyInputs = { ...this.apiKeyInputs, [providerType]: '' };
       this.providerTestStatus = { ...this.providerTestStatus, [providerType]: 'untested' };
       await this.loadAiProviders();
@@ -1039,9 +1042,10 @@ export class GnSettingsDialog extends LitElement {
 
   private async handleRemoveApiKey(providerType: AiProviderType): Promise<void> {
     this.aiError = null;
+    this.nextProviderTestToken(providerType);
     const result = await aiService.setAiApiKey(providerType, null);
     if (result.success) {
-      this.nextProviderTestToken(providerType);
+      this.aiError = null;
       this.apiKeyInputs = { ...this.apiKeyInputs, [providerType]: '' };
       this.providerTestStatus = { ...this.providerTestStatus, [providerType]: 'untested' };
       await this.loadAiProviders();
@@ -1780,17 +1784,32 @@ export class GnSettingsDialog extends LitElement {
     await this.loadLocalAiData();
   }
 
+  private isModelLoaded(modelId: string, loadedName: string | null = this.loadedModelName): boolean {
+    if (!loadedName) return false;
+    const downloaded = this.downloadedModels.find((m) => m.id === modelId);
+    const available = this.availableModels.find((m) => m.id === modelId);
+    return loadedName === downloaded?.displayName || loadedName === available?.displayName;
+  }
+
   private async handleDeleteModel(modelId: string): Promise<void> {
     this.localAiError = null;
     let unloaded = false;
-    // Unload first only if this specific model is currently loaded
-    const targetModel =
-      this.availableModels.find((m) => m.id === modelId) ??
-      this.downloadedModels.find((m) => m.id === modelId);
-    if (
-      this.localModelStatus === 'ready' &&
-      (!targetModel || this.loadedModelName === targetModel.displayName)
-    ) {
+    // Query live engine state so a model lazily loaded while Settings was hidden
+    // (or migrated from a legacy display name) is still unloaded before deletion.
+    const [statusRes, loadedRes] = await Promise.all([
+      localAiService.getModelStatus(),
+      localAiService.getLoadedModelName(),
+    ]);
+    const isReady = statusRes.success
+      ? statusRes.data === 'ready'
+      : this.localModelStatus === 'ready';
+    const liveLoadedName = loadedRes.success
+      ? (loadedRes.data ?? null)
+      : this.loadedModelName;
+    const knownModel =
+      this.availableModels.some((m) => m.id === modelId) ||
+      this.downloadedModels.some((m) => m.id === modelId);
+    if (isReady && (!knownModel || this.isModelLoaded(modelId, liveLoadedName))) {
       const unloadResult = await localAiService.unloadModel();
       if (!unloadResult.success) {
         this.localAiError = unloadResult.error?.message || msg('Failed to unload model');
@@ -1883,20 +1902,24 @@ export class GnSettingsDialog extends LitElement {
   // =====================================================
 
   private async loadMcpStatus(): Promise<void> {
-    const [statusResult, configResult] = await Promise.all([
-      mcpService.getMcpStatus(),
-      mcpService.getMcpConfig(),
-    ]);
+    try {
+      const [statusResult, configResult] = await Promise.all([
+        mcpService.getMcpStatus(),
+        mcpService.getMcpConfig(),
+      ]);
 
-    if (statusResult.success && statusResult.data) {
-      this.mcpStatus = statusResult.data;
-    }
-    if (configResult.success && configResult.data) {
-      this.mcpPort = configResult.data.port;
-      this.persistedMcpPort = configResult.data.port;
-      this.mcpEnabled = configResult.data.enabled;
-      this.mcpToken = configResult.data.authToken ?? '';
-      this.mcpAllowedOrigins = configResult.data.allowedOrigins ?? [];
+      if (statusResult.success && statusResult.data) {
+        this.mcpStatus = statusResult.data;
+      }
+      if (configResult.success && configResult.data) {
+        this.mcpPort = configResult.data.port;
+        this.persistedMcpPort = configResult.data.port;
+        this.mcpEnabled = configResult.data.enabled;
+        this.mcpToken = configResult.data.authToken ?? '';
+        this.mcpAllowedOrigins = configResult.data.allowedOrigins ?? [];
+      }
+    } finally {
+      this.mcpLoading = false;
     }
   }
 
@@ -3018,7 +3041,7 @@ export class GnSettingsDialog extends LitElement {
                   </div>
                   <div style="display: flex; gap: 4px;">
                     ${downloaded ? html`
-                      ${this.localModelStatus === 'ready' && this.loadedModelName === model.displayName ? html`
+                      ${this.localModelStatus === 'ready' && this.isModelLoaded(model.id) ? html`
                         <span class="status-indicator configured">${msg('Loaded')}</span>
                         <button @click=${() => this.handleUnloadModel()}>${msg('Unload')}</button>
                       ` : this.loadingModelId === model.id ? html`
@@ -3120,7 +3143,7 @@ export class GnSettingsDialog extends LitElement {
                 <button
                   class="mcp-disable"
                   @click=${this.handleMcpDisable}
-                  ?disabled=${this.mcpToggling}
+                  ?disabled=${this.mcpLoading || this.mcpToggling}
                 >
                   ${msg('Disable')}
                 </button>
@@ -3128,7 +3151,7 @@ export class GnSettingsDialog extends LitElement {
               <button
                 class="mcp-toggle"
                 @click=${this.handleMcpToggle}
-                ?disabled=${this.mcpToggling}
+                ?disabled=${this.mcpLoading || this.mcpToggling}
               >
                 ${this.mcpToggling
                   ? '...'
@@ -3166,7 +3189,7 @@ export class GnSettingsDialog extends LitElement {
               max="65535"
               .value=${String(this.mcpPort)}
               @change=${this.handleMcpPortChange}
-              ?disabled=${this.mcpStatus.running || this.mcpToggling}
+              ?disabled=${this.mcpLoading || this.mcpStatus.running || this.mcpToggling}
               style="width: 80px;"
             />
           </div>

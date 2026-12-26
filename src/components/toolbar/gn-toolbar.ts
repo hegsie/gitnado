@@ -967,6 +967,7 @@ export class GnToolbar extends LitElement {
   }
 
   private handleSearchChange(e: CustomEvent<SearchFilter>): void {
+    e.stopPropagation();
     this.dispatchEvent(new CustomEvent('search-change', {
       detail: { filter: e.detail },
       bubbles: true,

@@ -13,11 +13,12 @@
 import { invokeCommand } from './tauri-api.ts';
 import { checkOutboundHostAllowed, isNetworkPolicyActive } from './git.service.ts';
 import {
-  getActiveAiProvider,
   getAiProviders,
   getProviderDisplayName,
   isLocalAiProvider,
+  resolveProviderForTier,
   type AiProviderType,
+  type AiTaskTier,
 } from './ai.service.ts';
 import type { CommandResult } from '../types/api.types.ts';
 
@@ -131,11 +132,10 @@ function aiBlockedResult<T>(
 
 const COPILOT_TOKEN_EXCHANGE_URL = 'https://api.github.com/copilot_internal/v2/token';
 
-async function checkAiNetworkAllowed<T>(): Promise<CommandResult<T> | null> {
+async function checkAiNetworkAllowed<T>(tier: AiTaskTier): Promise<CommandResult<T> | null> {
   if (!isNetworkPolicyActive()) return null;
 
-  const active = await getActiveAiProvider();
-  const provider = active.success ? (active.data ?? null) : null;
+  const provider = await resolveProviderForTier(tier);
   if (!provider) return null;
 
   const resolved = await resolveProviderEndpoint(provider);
@@ -171,7 +171,7 @@ export async function reviewBranchDiff(
   baseRef: string,
   headRef?: string | null,
 ): Promise<CommandResult<AiBranchReviewResult>> {
-  const blocked = await checkAiNetworkAllowed<AiBranchReviewResult>();
+  const blocked = await checkAiNetworkAllowed<AiBranchReviewResult>('code_review');
   if (blocked) return blocked;
   return invokeCommand<AiBranchReviewResult>('review_branch_diff', {
     path,
@@ -189,7 +189,7 @@ export async function suggestCommentResolutionPatch(
   line: number | null | undefined,
   commentBody: string,
 ): Promise<CommandResult<CommentResolutionPatch>> {
-  const blocked = await checkAiNetworkAllowed<CommentResolutionPatch>();
+  const blocked = await checkAiNetworkAllowed<CommentResolutionPatch>('code_review');
   if (blocked) return blocked;
   return invokeCommand<CommentResolutionPatch>('suggest_comment_resolution_patch', {
     path,
@@ -221,7 +221,7 @@ export async function explainCiFailure(
   failureLogOrSummary: string,
   path?: string | null,
 ): Promise<CommandResult<CiFailureExplanation>> {
-  const blocked = await checkAiNetworkAllowed<CiFailureExplanation>();
+  const blocked = await checkAiNetworkAllowed<CiFailureExplanation>('code_review');
   if (blocked) return blocked;
   return invokeCommand<CiFailureExplanation>('explain_ci_failure', {
     path: path ?? null,

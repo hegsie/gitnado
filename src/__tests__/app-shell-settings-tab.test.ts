@@ -347,5 +347,14 @@ describe('app-shell settings tab integration', () => {
     await el.updateComplete;
     expect((el as any).settingsActive).to.be.true;
     expect(el.shadowRoot!.querySelector('gn-settings-dialog')).to.equal(settingsInstance);
+
+    // handleToggleSearch with no repository open must keep Settings active
+    el.handleToggleSearch();
+    await el.updateComplete;
+    expect((el as any).settingsActive).to.be.true;
+
+    // Malformed search-change without detail.filter is ignored cleanly
+    (el as any).handleSearchChange(new CustomEvent('search-change', { detail: {} }));
+    expect((el as any).settingsActive).to.be.true;
   });
 });

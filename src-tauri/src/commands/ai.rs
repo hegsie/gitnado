@@ -23,10 +23,7 @@ use tauri::{command, State};
 /// falls back to whatever is reachable, and `AiService::resolve_provider`
 /// already skips every provider the security settings forbid.
 fn guard_ai_request_for_tier(service: &AiService, tier: AiTaskTier) -> Result<()> {
-    match service.endpoint_for_tier(tier) {
-        Some(endpoint) => crate::services::security::guard_endpoint(&endpoint),
-        None => Ok(()),
-    }
+    service.guard_tier_network(tier)
 }
 
 /// Get list of all AI providers with their status
@@ -96,14 +93,7 @@ pub(crate) async fn test_ai_provider_in(
             .map_err(GitnadoError::OperationFailed)?;
         (endpoint, provider)
     };
-    crate::services::security::guard_endpoint(&endpoint)?;
-    if provider_type == AiProviderType::GithubCopilot
-        && crate::services::ai::providers::github_copilot::uses_github_token_exchange(&endpoint)
-    {
-        crate::services::security::guard_endpoint(
-            crate::services::ai::providers::github_copilot::COPILOT_TOKEN_EXCHANGE_URL,
-        )?;
-    }
+    AiService::guard_provider_endpoints(provider_type, &endpoint)?;
     provider
         .verify_connection()
         .await

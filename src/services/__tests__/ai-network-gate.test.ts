@@ -17,6 +17,7 @@
 type MockInvoke = (command: string, args?: unknown) => Promise<unknown>;
 const invoked: string[] = [];
 let activeProvider: string | null = null;
+let taskRoutes: Record<string, { provider: string; model?: string | null }> = {};
 /**
  * What `get_ai_providers` reports. The gate reads the ACTIVE provider's real
  * `endpoint` from here, because the AI config can point any provider at a
@@ -29,6 +30,7 @@ let providerListing: Array<{ providerType: string; endpoint: string }> = [];
   invoke: ((command: string) => {
     invoked.push(command);
     if (command === 'get_active_ai_provider') return Promise.resolve(activeProvider);
+    if (command === 'get_ai_task_routes') return Promise.resolve(taskRoutes);
     if (command === 'get_ai_providers') return Promise.resolve(providerListing);
     if (command === 'auto_detect_ai_providers') return Promise.resolve([]);
     if (command === 'is_ai_available') return Promise.resolve(true);
@@ -701,6 +703,75 @@ describe('providerNetworkBlockReason', () => {
     } finally {
       activeProvider = prevActive;
       providerListing = prevListing;
+      settingsStore.setState({ offlineMode: false, remoteAllowlist: [] });
+    }
+  });
+
+  it('respects per-task routes across ai.service, ai-explain.service, and ai-review.service', async () => {
+    const prevActive = activeProvider;
+    const prevListing = providerListing;
+    const prevRoutes = taskRoutes;
+    try {
+      providerListing = [
+        { providerType: 'open_ai', endpoint: 'https://api.openai.com/v1' },
+        { providerType: 'ollama', endpoint: 'http://localhost:11434' },
+      ];
+      settingsStore.setState({ offlineMode: true, remoteAllowlist: [] });
+
+      // Cloud active provider, but fast_text routed to local Ollama:
+      // fast_text commands pass while unrouted code_review commands stay blocked.
+      activeProvider = 'open_ai';
+      taskRoutes = { fast_text: { provider: 'ollama', model: null } };
+
+      const commitRes = await aiService.generateCommitMessage('/repo');
+      expect(commitRes.error?.code).to.not.equal('BLOCKED');
+      const branchRes = await aiExplainService.suggestBranchName('/repo');
+      expect(branchRes.error?.code).to.not.equal('BLOCKED');
+      const stagedRes = await aiService.analyzeStagedChanges('/repo');
+      expect(stagedRes.error?.code).to.equal('BLOCKED');
+      const explainRes = await aiExplainService.explainGitTarget('/repo', 'commit', 'HEAD');
+      expect(explainRes.error?.code).to.equal('BLOCKED');
+      const reviewRes = await aiReviewService.reviewBranchDiff('/repo', 'main');
+      expect(reviewRes.error?.code).to.equal('BLOCKED');
+
+      // Local active provider, but code_review routed to cloud OpenAI:
+      // code_review commands are blocked while unrouted fast_text stays allowed.
+      activeProvider = 'ollama';
+      taskRoutes = { code_review: { provider: 'open_ai', model: null } };
+
+      expect((await aiService.generateCommitMessage('/repo')).error?.code).to.not.equal('BLOCKED');
+      expect((await aiService.analyzeStagedChanges('/repo')).error?.code).to.equal('BLOCKED');
+      expect(
+        (await aiExplainService.explainGitTarget('/repo', 'commit', 'HEAD')).error?.code,
+      ).to.equal('BLOCKED');
+      expect((await aiReviewService.reviewBranchDiff('/repo', 'main')).error?.code).to.equal(
+        'BLOCKED',
+      );
+      expect(
+        (await aiReviewService.explainCiFailure('CI', 'failed')).error?.code,
+      ).to.equal('BLOCKED');
+
+      // Failed get_ai_task_routes / get_active_ai_provider degrade gracefully to null
+      const prevInternalsInvoke = (
+        globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }
+      ).__TAURI_INTERNALS__.invoke;
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string) => {
+          if (command === 'get_ai_task_routes' || command === 'get_active_ai_provider') {
+            throw new Error('ipc failed');
+          }
+          return prevInternalsInvoke(command);
+        };
+      try {
+        expect(await aiService.resolveProviderForTier('fast_text')).to.equal(null);
+      } finally {
+        (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+          prevInternalsInvoke;
+      }
+    } finally {
+      activeProvider = prevActive;
+      providerListing = prevListing;
+      taskRoutes = prevRoutes;
       settingsStore.setState({ offlineMode: false, remoteAllowlist: [] });
     }
   });

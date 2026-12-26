@@ -1118,4 +1118,37 @@ describe('gn-toolbar tabs for a repo missing its collections', () => {
     expect(fetchBtn!.disabled, 'unread is not the same as absent').to.be.false;
     expect(fetchBtn!.getAttribute('title')).to.match(/remote/i);
   });
+
+  it('re-emits gn-search-bar search-change once as a wrapped { filter } event without leaking the raw event', async () => {
+    repositoryStore.getState().addRepository(mockRepo('/repo/search', 'search'));
+    const el = await createToolbar();
+    (el as unknown as { showSearch: boolean }).showSearch = true;
+    await el.updateComplete;
+
+    const events: unknown[] = [];
+    el.addEventListener('search-change', (e) => {
+      events.push((e as CustomEvent).detail);
+    });
+
+    const searchBar = el.shadowRoot!.querySelector('gn-search-bar');
+    expect(searchBar).to.exist;
+    const rawFilter = {
+      query: 'fix',
+      author: '',
+      dateFrom: '',
+      dateTo: '',
+      filePath: '',
+      branch: '',
+      searchMode: 'keyword',
+    };
+    searchBar!.dispatchEvent(
+      new CustomEvent('search-change', {
+        detail: rawFilter,
+        bubbles: true,
+        composed: true,
+      }),
+    );
+
+    expect(events).to.deep.equal([{ filter: rawFilter }]);
+  });
 });

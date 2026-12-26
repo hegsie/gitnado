@@ -743,6 +743,7 @@ describe('modal overlays own the keyboard', () => {
   it('allows Escape from form controls inside gn-settings-dialog and does not hijack Enter/Space on buttons or tabs', () => {
     let escapeFired = 0;
     let enterFired = 0;
+    let spaceFired = 0;
     keyboardService.register('test-settings-escape', {
       key: 'Escape',
       description: 'Close settings',
@@ -757,6 +758,14 @@ describe('modal overlays own the keyboard', () => {
       category: 'Test',
       action: () => {
         enterFired++;
+      },
+    });
+    keyboardService.register('test-global-space', {
+      key: ' ',
+      description: 'Toggle preview',
+      category: 'Test',
+      action: () => {
+        spaceFired++;
       },
     });
 
@@ -781,19 +790,24 @@ describe('modal overlays own the keyboard', () => {
 
       // Enter / Space on native buttons and tabs must not be hijacked by global shortcuts
       button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, composed: true }));
       tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
       tab.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, composed: true }));
       expect(enterFired).to.equal(0);
+      expect(spaceFired).to.equal(0);
 
-      // Plain Enter on document still fires
+      // Plain Enter and Space on document still fire
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
       expect(enterFired).to.equal(1);
+      expect(spaceFired).to.equal(1);
     } finally {
       settingsHost.remove();
       button.remove();
       tab.remove();
       keyboardService.unregister('test-settings-escape');
       keyboardService.unregister('test-global-enter');
+      keyboardService.unregister('test-global-space');
     }
   });
 });
