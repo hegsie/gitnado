@@ -51,6 +51,8 @@ fn create_signed_tag_cli(
     message: &str,
     force: bool,
 ) -> Result<()> {
+    crate::utils::reject_flag_like(name, "Tag name")?;
+    crate::utils::reject_flag_like(target, "Target")?;
     // `force` (`-f`) is only for editing an existing tag in place (atomic
     // replace). Creating a tag must NOT force, so a duplicate name errors just
     // like the unsigned path and canonical `git tag`.
@@ -1217,5 +1219,12 @@ mod tests {
             details.is_signed,
             "edited tag must be signed when tag.gpgsign=true"
         );
+    }
+
+    #[test]
+    fn test_create_signed_tag_cli_rejects_flag_like_name_or_target() {
+        let repo = TestRepo::with_initial_commit();
+        assert!(create_signed_tag_cli(&repo.path_str(), "-d", "HEAD", "msg", false).is_err());
+        assert!(create_signed_tag_cli(&repo.path_str(), "v1.0", "--flag", "msg", false).is_err());
     }
 }

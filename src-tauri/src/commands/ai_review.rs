@@ -165,11 +165,11 @@ pub(crate) fn truncate_content(content: &str, max_bytes: usize) -> &str {
     }
 }
 
-/// Resolve a git ref name (branch, `refs/heads/...`, `origin/...`, tag, or SHA) to a commit tree.
-fn resolve_ref_tree<'repo>(
+/// Resolve a git ref name (branch, `refs/heads/...`, `origin/...`, tag, or SHA) to a git object.
+fn resolve_ref_object<'repo>(
     repo: &'repo git2::Repository,
     ref_name: &str,
-) -> Result<git2::Tree<'repo>, String> {
+) -> Result<git2::Object<'repo>, String> {
     let trimmed = ref_name.trim();
     if trimmed.is_empty() {
         return Err("Reference name cannot be empty".to_string());
@@ -187,8 +187,8 @@ fn resolve_ref_tree<'repo>(
 
     for candidate in &candidates {
         if let Ok(obj) = repo.revparse_single(candidate) {
-            if let Ok(tree) = obj.peel_to_tree() {
-                return Ok(tree);
+            if obj.peel_to_tree().is_ok() {
+                return Ok(obj);
             }
         }
     }
@@ -205,32 +205,31 @@ pub(crate) fn compute_branch_diff(
     let repo = git2::Repository::open(repo_path)
         .map_err(|e| format!("Failed to open repository: {}", e))?;
 
-    let base_tree = resolve_ref_tree(&repo, base_ref)?;
+    let base_obj = resolve_ref_object(&repo, base_ref)?;
+    let base_tree = base_obj
+        .peel_to_tree()
+        .map_err(|e| format!("Failed to peel base reference to tree: {}", e))?;
     let head_target = head_ref
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("HEAD");
-    let head_tree = resolve_ref_tree(&repo, head_target)?;
+    let head_obj = resolve_ref_object(&repo, head_target)?;
+    let head_tree = head_obj
+        .peel_to_tree()
+        .map_err(|e| format!("Failed to peel head reference to tree: {}", e))?;
 
     let mut diff_opts = git2::DiffOptions::new();
     diff_opts.context_lines(3);
 
-    // Compute diff from merge-base if available, otherwise directly from base_tree to head_tree
-    let effective_base_tree = if let (Ok(base_obj), Ok(head_obj)) = (
-        repo.revparse_single(base_ref.trim())
-            .or_else(|_| repo.revparse_single(base_ref.trim().trim_start_matches("refs/heads/"))),
-        repo.revparse_single(head_target)
-            .or_else(|_| repo.revparse_single(head_target.trim_start_matches("refs/heads/"))),
-    ) {
-        if let (Ok(base_commit), Ok(head_commit)) =
-            (base_obj.peel_to_commit(), head_obj.peel_to_commit())
-        {
-            if let Ok(merge_base_oid) = repo.merge_base(base_commit.id(), head_commit.id()) {
-                if let Ok(mb_commit) = repo.find_commit(merge_base_oid) {
-                    mb_commit.tree().ok()
-                } else {
-                    None
-                }
+    // Compute diff from merge-base if available (including when base or head
+    // resolved via `refs/remotes/origin/<branch>`), otherwise directly from
+    // base_tree to head_tree.
+    let effective_base_tree = if let (Ok(base_commit), Ok(head_commit)) =
+        (base_obj.peel_to_commit(), head_obj.peel_to_commit())
+    {
+        if let Ok(merge_base_oid) = repo.merge_base(base_commit.id(), head_commit.id()) {
+            if let Ok(mb_commit) = repo.find_commit(merge_base_oid) {
+                mb_commit.tree().ok()
             } else {
                 None
             }
@@ -1363,5 +1362,56 @@ index 1111111..2222222 100644
             Some("FAIL src/components/button.test.ts")
         );
         assert_eq!(explanation.relevant_files.len(), 3);
+    }
+
+    #[test]
+    fn test_compute_branch_diff_uses_merge_base_for_remote_only_head_branch() {
+        let repo = TestRepo::with_initial_commit();
+        let fork_oid = repo.head_oid();
+
+        // Advance main with an unrelated file after the fork point
+        repo.create_commit("main advances", &[("main_only.txt", "on main\n")]);
+
+        // Create a commit on a feature branch off the fork point, record it only
+        // under refs/remotes/origin/feature-remote, and delete the local branch
+        {
+            let git_repo = repo.repo();
+            let fork_commit = git_repo.find_commit(fork_oid).unwrap();
+            git_repo
+                .branch("temp-feature", &fork_commit, false)
+                .unwrap();
+        }
+        repo.checkout_branch("temp-feature");
+        let feature_oid =
+            repo.create_commit("feature work", &[("feature_only.txt", "on feature\n")]);
+        repo.checkout_branch("main");
+        {
+            let git_repo = repo.repo();
+            git_repo
+                .reference(
+                    "refs/remotes/origin/feature-remote",
+                    feature_oid,
+                    true,
+                    "remote tracking ref",
+                )
+                .unwrap();
+            let mut local = git_repo
+                .find_branch("temp-feature", git2::BranchType::Local)
+                .unwrap();
+            local.delete().unwrap();
+        }
+
+        let (diff_str, files_reviewed) =
+            compute_branch_diff(&repo.path, "main", Some("feature-remote")).unwrap();
+
+        assert_eq!(
+            files_reviewed, 1,
+            "merge-base diff must only include the feature branch's changed file"
+        );
+        assert!(diff_str.contains("feature_only.txt"));
+        assert!(
+            !diff_str.contains("main_only.txt"),
+            "commits on main after the fork must not appear in the PR branch diff"
+        );
     }
 }

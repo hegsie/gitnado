@@ -135,6 +135,7 @@ pub async fn launch_merge_tool(path: String, file_path: String) -> Result<MergeT
         cmd.arg(format!("--tool={}", name));
     }
 
+    cmd.arg("--");
     cmd.arg(&file_path);
 
     let output = cmd.output().map_err(|e| {

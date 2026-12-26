@@ -239,4 +239,264 @@ describe('gn-blame-view', () => {
       );
     });
   });
+
+  describe('blame prior commit & history stepping', () => {
+    it('steps to <oid>~1 via the ^ button and supports Back and Latest navigation', async () => {
+      const requestedCommits: Array<string | undefined> = [];
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'get_file_blame') {
+          const params = args as { commitOid?: string };
+          requestedCommits.push(params?.commitOid);
+          return blameResultAged(120);
+        }
+        return null;
+      };
+
+      const el = await renderBlame();
+      expect(requestedCommits).to.deep.equal([undefined]);
+
+      const priorBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-prior-btn');
+      expect(priorBtn).to.not.be.null;
+      priorBtn!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      // Public commitOid prop stays unmutated while internal activeCommitOid tracks navigation
+      expect(el.commitOid).to.be.null;
+      expect(requestedCommits).to.deep.equal([undefined, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef~1']);
+      expect(el.shadowRoot!.querySelector('.commit-badge code')?.textContent).to.equal('deadbee~1');
+
+      // Step back a second time via context menu
+      const lineEl = el.shadowRoot!.querySelector<HTMLElement>('.blame-line')!;
+      lineEl.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, clientX: 99999, clientY: 99999 })
+      );
+      await el.updateComplete;
+
+      // Verify coordinates were clamped to viewport bounds
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).contextMenu.x).to.be.at.most(window.innerWidth);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).contextMenu.y).to.be.at.most(window.innerHeight);
+
+      const menuPriorBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-prior-menu-item');
+      expect(menuPriorBtn).to.not.be.null;
+      menuPriorBtn!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      // Back button returns to the previous stepped revision
+      const backBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-back-btn');
+      expect(backBtn).to.not.be.null;
+      backBtn!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+      expect(requestedCommits[requestedCommits.length - 1]).to.equal(
+        'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef~1'
+      );
+      expect(el.shadowRoot!.querySelector('.commit-badge code')?.textContent).to.equal('deadbee~1');
+
+      // Latest button resets history and returns to null activeCommitOid
+      const resetBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-reset-btn');
+      expect(resetBtn).to.not.be.null;
+      resetBtn!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+      expect(requestedCommits[requestedCommits.length - 1]).to.be.undefined;
+      expect(el.shadowRoot!.querySelector('.commit-badge')).to.be.null;
+      expect(el.shadowRoot!.querySelector('.blame-back-btn')).to.be.null;
+    });
+
+    it('clears blameHistory when switching to a different filePath and formats plain commitOid badge', async () => {
+      mockInvoke = async (command: string) => {
+        if (command === 'get_file_blame') return blameResultAged(60);
+        return null;
+      };
+
+      const el = await renderBlame();
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-prior-btn')!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).blameHistory.length).to.equal(1);
+
+      // Switching filePath resets history; setting a plain 40-char commitOid formats as 7 chars
+      el.filePath = 'src/second.ts';
+      el.commitOid = '1234567890abcdef1234567890abcdef12345678';
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).blameHistory).to.deep.equal([]);
+      expect(el.shadowRoot!.querySelector('.commit-badge code')?.textContent).to.equal('1234567');
+    });
+
+    it('hides prior-commit stepping on boundary commits and handles uncommitted zero-OID rows gracefully', async () => {
+      mockInvoke = async (command: string) => {
+        if (command === 'get_file_blame') {
+          return {
+            path: 'src/main.ts',
+            lines: [
+              {
+                lineNumber: 1,
+                content: 'uncommitted line',
+                commitOid: '0000000000000000000000000000000000000000',
+                commitShortId: '0000000',
+                authorName: 'Not Committed Yet',
+                authorEmail: '',
+                timestamp: 0,
+                summary: '',
+                isBoundary: false,
+              },
+              {
+                lineNumber: 2,
+                content: 'root line',
+                commitOid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                commitShortId: 'aaaaaaa',
+                authorName: 'Bob',
+                authorEmail: 'bob@example.com',
+                timestamp: Math.floor(Date.now() / 1000) - 300,
+                summary: 'Initial commit',
+                isBoundary: true,
+              },
+            ],
+            totalLines: 2,
+          };
+        }
+        return null;
+      };
+
+      const el = await renderBlame();
+      let clickedOid: string | null = null;
+      el.addEventListener('commit-click', ((e: CustomEvent<{ oid: string }>) => {
+        clickedOid = e.detail.oid;
+      }) as EventListener);
+
+      const groupInfos = el.shadowRoot!.querySelectorAll<HTMLElement>('.group-info');
+      expect(groupInfos.length).to.equal(2);
+
+      // Uncommitted group shows Working Tree / Uncommitted and does not emit commit-click
+      expect(groupInfos[0].classList.contains('uncommitted')).to.be.true;
+      expect(groupInfos[0].querySelector('.commit-hash')?.textContent).to.equal('Working Tree');
+      expect(groupInfos[0].querySelector('.commit-date')?.textContent).to.equal('Uncommitted');
+      expect(groupInfos[0].querySelector('.blame-prior-btn')).to.be.null;
+      groupInfos[0].click();
+      expect(clickedOid).to.be.null;
+
+      // Boundary group does not render ^ button, but clicking it emits commit-click
+      expect(groupInfos[1].querySelector('.blame-prior-btn')).to.be.null;
+      groupInfos[1].click();
+      expect(clickedOid).to.equal('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+
+      // Guard methods are no-ops on uncommitted/boundary groups and empty history
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).handleBlameBack();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).handleBlamePriorCommit((el as any).groups[0]);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).handleBlamePriorCommit((el as any).groups[1]);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).contextMenu = { visible: true, x: 0, y: 0, group: (el as any).groups[0], line: null };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).handleContextShowCommit();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).handleContextBlamePrior();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (el as any).handleContextCopyHash();
+      expect(el.commitOid).to.be.null;
+    });
+
+    it('follows file renames via origPath and backend-resolved path and restores filePath on Back/Latest', async () => {
+      const requestedCalls: Array<{ filePath: string; commitOid?: string }> = [];
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'get_file_blame') {
+          const params = args as { filePath: string; commitOid?: string };
+          requestedCalls.push({ filePath: params.filePath, commitOid: params.commitOid });
+          if (!params.commitOid) {
+            return {
+              path: 'src/main.ts',
+              lines: [
+                {
+                  lineNumber: 1,
+                  content: 'const x = 1;',
+                  commitOid: '1111111111111111111111111111111111111111',
+                  commitShortId: '1111111',
+                  authorName: 'Alice',
+                  authorEmail: 'alice@example.com',
+                  timestamp: Math.floor(Date.now() / 1000) - 60,
+                  summary: 'Rename old to main',
+                  isBoundary: false,
+                  origPath: 'src/old.ts',
+                },
+              ],
+              totalLines: 1,
+            };
+          }
+          // Simulate backend resolving another rename at parent commit
+          return {
+            path: 'src/ancient.ts',
+            lines: [
+              {
+                lineNumber: 1,
+                content: 'const x = 0;',
+                commitOid: '2222222222222222222222222222222222222222',
+                commitShortId: '2222222',
+                authorName: 'Alice',
+                authorEmail: 'alice@example.com',
+                timestamp: Math.floor(Date.now() / 1000) - 120,
+                summary: 'Initial ancient',
+                isBoundary: false,
+              },
+            ],
+            totalLines: 1,
+          };
+        }
+        return null;
+      };
+
+      const el = await renderBlame();
+      expect(el.filePath).to.equal('src/main.ts');
+
+      // Click ^ on the group with origPath = 'src/old.ts'; backend further resolves to 'src/ancient.ts'
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-prior-btn')!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      expect(requestedCalls[1]).to.deep.equal({
+        filePath: 'src/old.ts',
+        commitOid: '1111111111111111111111111111111111111111~1',
+      });
+      // Public filePath prop stays bound to parent value while rendered activeFilePath reflects rename
+      expect(el.filePath).to.equal('src/main.ts');
+      expect(el.shadowRoot!.querySelector('.file-path')?.getAttribute('title')).to.equal('src/ancient.ts');
+
+      // Step once more so we can test both Back and Latest restoring activeFilePath
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-prior-btn')!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      // Back restores 'src/ancient.ts'
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-back-btn')!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.file-path')?.getAttribute('title')).to.equal('src/ancient.ts');
+
+      // Latest restores original 'src/main.ts' and clears activeCommitOid
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-reset-btn')!.click();
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+      expect(el.filePath).to.equal('src/main.ts');
+      expect(el.commitOid).to.be.null;
+    });
+  });
 });

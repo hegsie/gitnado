@@ -329,4 +329,26 @@ describe('gn-jira-dialog', () => {
       'get_jira_issues failed',
     );
   });
+
+  it('guards branch creation with tryAcquireRefOp and ignores cross-repo completions', async () => {
+    const el = await fixture<GnJiraDialog>(html`
+      <gn-jira-dialog ?open=${true} .repositoryPath=${'/repo/a'}></gn-jira-dialog>
+    `);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    let createdEvents = 0;
+    el.addEventListener('branch-created', () => {
+      createdEvents++;
+    });
+
+    // Switch repositoryPath while handleCreateBranch is invoked for /repo/a
+    const promise = (el as unknown as { handleCreateBranch: (issue: unknown) => Promise<void> }).handleCreateBranch(
+      mockIssues[0],
+    );
+    el.repositoryPath = '/repo/b';
+    await promise;
+
+    expect(createdEvents).to.equal(0);
+  });
 });

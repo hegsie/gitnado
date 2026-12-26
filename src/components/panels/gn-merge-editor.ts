@@ -56,6 +56,13 @@ interface OutputSegment {
   fromConflict: boolean;
 }
 
+interface MergeEditorHistorySnapshot {
+  segments: OutputSegment[];
+  userTouched: boolean;
+  aiExplanations: Map<number, string>;
+  activeConflictId: number | null;
+}
+
 /** Per-operation pane labels: during a rebase the sides are semantically
  * swapped (ours = the branch being rebased onto, theirs = your own commit). */
 const SIDE_LABELS: Record<MergeOperationType, { ours: string; theirs: string }> = {
@@ -506,6 +513,23 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
         margin-left: auto;
       }
 
+      .conflict-nav-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .code-conflict-block.active-conflict {
+        outline: 2px solid var(--color-warning);
+        outline-offset: -1px;
+      }
+
+      .conflict-word-diff {
+        background: rgba(var(--color-warning-rgb, 234, 179, 8), 0.35);
+        border-radius: 2px;
+        padding: 0 1px;
+      }
+
       .btn-ai {
         background: rgba(168, 85, 247, 0.15);
         border-color: #a855f7;
@@ -576,6 +600,9 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
   @state() private editingSegmentId: number | null = null;
   @state() private editDraft = '';
   @state() private aiExplanations: Map<number, string> = new Map();
+  @state() private activeConflictId: number | null = null;
+  @state() private undoStack: MergeEditorHistorySnapshot[] = [];
+  @state() private redoStack: MergeEditorHistorySnapshot[] = [];
 
   private nextSegmentId = 1;
   /** Invalidates in-flight loads when a newer one starts (rapid file switches). */
@@ -609,12 +636,63 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener('ai-settings-changed', this.boundHandleAiSettingsChanged);
+    this.addEventListener('keydown', this.handleKeydown);
+    if (!this.hasAttribute('tabindex')) {
+      this.setAttribute('tabindex', '0');
+    }
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('ai-settings-changed', this.boundHandleAiSettingsChanged);
+    this.removeEventListener('keydown', this.handleKeydown);
   }
+
+  private handleKeydown = (e: KeyboardEvent): void => {
+    if (this.editingSegmentId !== null) return;
+    for (const node of e.composedPath()) {
+      if (!(node instanceof HTMLElement)) continue;
+      const tag = node.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || node.isContentEditable) {
+        return;
+      }
+    }
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        this.redo();
+      } else {
+        this.undo();
+      }
+      return;
+    }
+
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.redo();
+      return;
+    }
+
+    if (e.key === ']' || (e.altKey && e.key === 'ArrowDown')) {
+      if (this.conflictCount > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.navigateConflict('next');
+      }
+      return;
+    }
+
+    if (e.key === '[' || (e.altKey && e.key === 'ArrowUp')) {
+      if (this.conflictCount > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.navigateConflict('prev');
+      }
+    }
+  };
 
   async updated(changedProperties: Map<string, unknown>): Promise<void> {
     if (changedProperties.has('conflictFile') && this.conflictFile) {
@@ -791,6 +869,9 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
     this.resolvedInPlace = false;
     // Per-file UI state must not leak between files.
     this.editingSegmentId = null;
+    this.activeConflictId = null;
+    this.undoStack = [];
+    this.redoStack = [];
     this.aiExplanations = new Map();
     this.suggestingSegment = null;
     // A resolve or resolve-all bound to the previous file must not keep the
@@ -908,6 +989,7 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
       // type, not truthiness.
       if (!sideReadFailed && workdirResult.success && typeof workdirResult.data === 'string') {
         this.segments = this.parseSegments(workdirResult.data);
+        this.activeConflictId = this.segments.find((s) => s.type === 'conflict')?.id ?? null;
       } else if (
         !workdirResult.success &&
         // The deletion claim requires the file to actually be GONE — a
@@ -1533,12 +1615,104 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
     return this.segments.filter((s) => s.type === 'conflict').length;
   }
 
+  private get conflictSegments(): OutputSegment[] {
+    return this.segments.filter((s) => s.type === 'conflict');
+  }
+
+  private findNextConflictIdAfter(resolvedId: number): number | null {
+    const conflicts = this.conflictSegments;
+    const idx = conflicts.findIndex((s) => s.id === resolvedId);
+    if (conflicts.length <= 1) {
+      return conflicts.find((s) => s.id !== resolvedId)?.id ?? null;
+    }
+    const nextIdx = idx >= 0 ? (idx + 1) % conflicts.length : 0;
+    return conflicts[nextIdx]?.id ?? null;
+  }
+
+  public navigateConflict(direction: 'prev' | 'next'): void {
+    const conflicts = this.conflictSegments;
+    if (conflicts.length === 0) return;
+    const currentIdx = conflicts.findIndex((s) => s.id === this.activeConflictId);
+    let nextIdx: number;
+    if (currentIdx === -1) {
+      nextIdx = 0;
+    } else if (direction === 'next') {
+      nextIdx = (currentIdx + 1) % conflicts.length;
+    } else {
+      nextIdx = (currentIdx - 1 + conflicts.length) % conflicts.length;
+    }
+    const targetId = conflicts[nextIdx].id;
+    this.activeConflictId = targetId;
+    this.scrollToConflict(targetId);
+  }
+
+  private scrollToConflict(id: number | null): void {
+    if (id === null) return;
+    const block = this.shadowRoot?.querySelector<HTMLElement>(
+      `.code-conflict-block[data-segment-id="${id}"]`
+    );
+    block?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }
+
   /** Serialize the output. Only valid once every conflict block is resolved. */
   private buildResolvedContent(): string {
     return this.segments.flatMap((s) => s.lines).join('\n');
   }
 
   // ── Segment operations ────────────────────────────────────────────────
+
+  private cloneSnapshot(): MergeEditorHistorySnapshot {
+    return {
+      segments: this.segments.map((s) => ({
+        ...s,
+        lines: [...s.lines],
+        oursLines: [...s.oursLines],
+        theirsLines: [...s.theirsLines],
+      })),
+      userTouched: this.userTouched,
+      aiExplanations: new Map(this.aiExplanations),
+      activeConflictId: this.activeConflictId,
+    };
+  }
+
+  private pushUndoSnapshot(): void {
+    this.undoStack = [...this.undoStack, this.cloneSnapshot()];
+    this.redoStack = [];
+  }
+
+  private applySnapshot(snapshot: MergeEditorHistorySnapshot): void {
+    this.segments = snapshot.segments.map((s) => ({
+      ...s,
+      lines: [...s.lines],
+      oursLines: [...s.oursLines],
+      theirsLines: [...s.theirsLines],
+    }));
+    this.userTouched = snapshot.userTouched;
+    this.aiExplanations = new Map(snapshot.aiExplanations);
+    this.activeConflictId = snapshot.activeConflictId;
+  }
+
+  public undo(): void {
+    if (this.actionsBlocked || this.editingSegmentId !== null || this.undoStack.length === 0) {
+      return;
+    }
+    const nextUndo = [...this.undoStack];
+    const snapshot = nextUndo.pop()!;
+    this.redoStack = [...this.redoStack, this.cloneSnapshot()];
+    this.undoStack = nextUndo;
+    this.applySnapshot(snapshot);
+  }
+
+  public redo(): void {
+    if (this.actionsBlocked || this.editingSegmentId !== null || this.redoStack.length === 0) {
+      return;
+    }
+    const nextRedo = [...this.redoStack];
+    const snapshot = nextRedo.pop()!;
+    this.undoStack = [...this.undoStack, this.cloneSnapshot()];
+    this.redoStack = nextRedo;
+    this.applySnapshot(snapshot);
+  }
 
   private updateSegment(id: number, update: Partial<OutputSegment>): void {
     this.segments = this.segments.map((s) => (s.id === id ? { ...s, ...update } : s));
@@ -1556,7 +1730,10 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
     this.aiExplanations = next;
   }
 
-  private resolveConflictSegment(id: number, choice: 'ours' | 'theirs' | 'both'): void {
+  private resolveConflictSegment(
+    id: number,
+    choice: 'ours' | 'theirs' | 'both' | 'both-theirs-first',
+  ): void {
     // In-memory picks are blocked while a resolve write or external tool
     // session runs: the post-write/post-tool reload would silently destroy
     // them (the pre-launch confirm only covers picks made BEFORE launch).
@@ -1564,15 +1741,24 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
     const segment = this.segments.find((s) => s.id === id);
     if (!segment || segment.type !== 'conflict') return;
 
+    this.pushUndoSnapshot();
+    const nextConflictId = this.findNextConflictIdAfter(id);
     const lines =
       choice === 'ours'
         ? [...segment.oursLines]
         : choice === 'theirs'
           ? [...segment.theirsLines]
-          : [...segment.oursLines, ...segment.theirsLines];
+          : choice === 'both-theirs-first'
+            ? [...segment.theirsLines, ...segment.oursLines]
+            : [...segment.oursLines, ...segment.theirsLines];
+    const origin: SegmentOrigin = choice === 'both-theirs-first' ? 'both' : choice;
     this.clearAiExplanation(id);
     this.userTouched = true;
-    this.updateSegment(id, { type: 'resolved', lines, origin: choice, fromConflict: true });
+    this.updateSegment(id, { type: 'resolved', lines, origin, fromConflict: true });
+    this.activeConflictId = nextConflictId;
+    if (nextConflictId !== null) {
+      void this.updateComplete.then(() => this.scrollToConflict(nextConflictId));
+    }
   }
 
   /** Revert a resolved-from-conflict segment back to an open conflict block. */
@@ -1580,9 +1766,11 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
     if (this.actionsBlocked) return;
     const segment = this.segments.find((s) => s.id === id);
     if (!segment || !segment.fromConflict) return;
+    this.pushUndoSnapshot();
     if (this.editingSegmentId === id) this.editingSegmentId = null;
     this.clearAiExplanation(id);
     this.updateSegment(id, { type: 'conflict', lines: [], origin: null, fromConflict: false });
+    this.activeConflictId = id;
   }
 
   /**
@@ -1679,6 +1867,7 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
       if (this.actionsBlocked) return;
     }
 
+    this.pushUndoSnapshot();
     this.clearAiExplanation(id);
     this.userTouched = true;
     this.updateSegment(id, {
@@ -1819,6 +2008,7 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
 
     const content =
       origin === 'ours' ? this.oursContent : origin === 'theirs' ? this.theirsContent : this.baseContent;
+    this.pushUndoSnapshot();
     this.userTouched = true;
     this.segments = [this.makeResolvedSegment(content.split('\n'), origin, false)];
   }
@@ -1904,6 +2094,7 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
           showToast('AI suggestion contained conflict markers — block left unresolved', 'error');
           return false;
         }
+        this.pushUndoSnapshot();
         this.userTouched = true;
         this.updateSegment(id, {
           type: 'resolved',
@@ -2436,22 +2627,75 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
 
     // A side with a single empty string is one blank line, NOT empty —
     // choosing it inserts a blank line, so it must render as one.
-    const renderSide = (lines: string[]) =>
+    const renderConflictLineContent = (line: string, counterpartLine: string | undefined) => {
+      if (counterpartLine !== undefined && line !== counterpartLine && line.length > 0 && counterpartLine.length > 0) {
+        let prefixLen = 0;
+        const minLen = Math.min(line.length, counterpartLine.length);
+        while (prefixLen < minLen && line[prefixLen] === counterpartLine[prefixLen]) {
+          prefixLen++;
+        }
+        let suffixLen = 0;
+        while (
+          suffixLen < minLen - prefixLen &&
+          line[line.length - 1 - suffixLen] === counterpartLine[counterpartLine.length - 1 - suffixLen]
+        ) {
+          suffixLen++;
+        }
+        // Snap prefix/suffix back to word boundaries so shared characters inside a changed word
+        // (e.g. 'ours' vs 'theirs' sharing trailing 'rs') highlight the full changed word.
+        while (prefixLen > 0 && /\w/.test(line[prefixLen - 1]) && /\w/.test(line[prefixLen] ?? '')) {
+          prefixLen--;
+        }
+        while (
+          suffixLen > 0 &&
+          /\w/.test(line[line.length - suffixLen]) &&
+          /\w/.test(line[line.length - suffixLen - 1] ?? '')
+        ) {
+          suffixLen--;
+        }
+        if (prefixLen > 0 || suffixLen > 0) {
+          const prefix = line.slice(0, prefixLen);
+          const middle = line.slice(prefixLen, line.length - suffixLen);
+          const suffix = line.slice(line.length - suffixLen);
+          if (middle.length > 0) {
+            return html`${prefix}<span class="conflict-word-diff">${middle}</span>${suffix}`;
+          }
+        }
+      }
+      return this.renderHighlightedContent(line) || html`${' '}`;
+    };
+
+    const renderSide = (lines: string[], counterpartLines: string[]) =>
       lines.length === 0
         ? html`<div class="conflict-side-empty">(no lines on this side)</div>`
         : lines.map(
-            (line) => html`
+            (line, i) => html`
               <div class="code-line">
                 <span class="line-number"></span>
-                <span class="line-content">${this.renderHighlightedContent(line) || html`${' '}`}</span>
+                <span class="line-content">${renderConflictLineContent(line, counterpartLines[i])}</span>
               </div>
             `
           );
 
+    const conflicts = this.conflictSegments;
+    const conflictIdx = conflicts.findIndex((s) => s.id === segment.id);
+    const totalConflicts = conflicts.length;
+    const isActiveConflict =
+      this.activeConflictId === segment.id ||
+      (!conflicts.some((c) => c.id === this.activeConflictId) && conflictIdx === 0);
+
     return html`
-      <div class="code-conflict-block">
+      <div
+        class="code-conflict-block ${isActiveConflict ? 'active-conflict' : ''}"
+        data-segment-id=${segment.id}
+        @click=${() => {
+          if (this.segments.find((s) => s.id === segment.id)?.type === 'conflict') {
+            this.activeConflictId = segment.id;
+          }
+        }}
+      >
         <div class="code-conflict-header">
-          <span>Conflict</span>
+          <span>Conflict${totalConflicts > 1 ? ` (${conflictIdx + 1}/${totalConflicts})` : ''}</span>
           <div class="code-conflict-header-actions">
             <button
               class="btn btn-ours conflict-pick-btn"
@@ -2471,8 +2715,17 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
               class="btn btn-both conflict-pick-btn"
               @click=${() => this.resolveConflictSegment(segment.id, 'both')}
               ?disabled=${this.actionsBlocked}
+              title="Keep Ours followed by Theirs"
             >
               Use Both
+            </button>
+            <button
+              class="btn btn-both conflict-pick-btn"
+              @click=${() => this.resolveConflictSegment(segment.id, 'both-theirs-first')}
+              ?disabled=${this.actionsBlocked}
+              title="Keep Theirs followed by Ours"
+            >
+              Use Both (Theirs First)
             </button>
             <button
               class="btn conflict-pick-btn"
@@ -2502,12 +2755,12 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
         <div class="conflict-sides">
           <div class="code-conflict-side-ours">
             <div class="code-conflict-side-label">${oursSideLabel}</div>
-            ${renderSide(segment.oursLines)}
+            ${renderSide(segment.oursLines, segment.theirsLines)}
           </div>
           <div class="code-conflict-divider"></div>
           <div class="code-conflict-side-theirs">
             <div class="code-conflict-side-label">${theirsSideLabel}</div>
-            ${renderSide(segment.theirsLines)}
+            ${renderSide(segment.theirsLines, segment.oursLines)}
           </div>
         </div>
       </div>
@@ -2797,6 +3050,22 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
             </button>
           ` : nothing}
           <button
+            class="btn undo-btn"
+            @click=${() => this.undo()}
+            ?disabled=${this.undoStack.length === 0 || this.actionsBlocked || this.editingSegmentId !== null}
+            title="Undo last resolution change (Cmd/Ctrl+Z)"
+          >
+            Undo
+          </button>
+          <button
+            class="btn redo-btn"
+            @click=${() => this.redo()}
+            ?disabled=${this.redoStack.length === 0 || this.actionsBlocked || this.editingSegmentId !== null}
+            title="Redo resolution change (Cmd/Ctrl+Shift+Z)"
+          >
+            Redo
+          </button>
+          <button
             class="btn"
             @click=${this.handleReload}
             ?disabled=${this.actionsBlocked}
@@ -2930,7 +3199,27 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
             ${this.loadFailed
               ? html`<span class="conflict-count">load failed</span>`
               : conflictCount > 0
-                ? html`<span class="conflict-count">${conflictCount} conflict${conflictCount === 1 ? '' : 's'} remaining</span>`
+                ? html`
+                    <span class="conflict-count">${conflictCount} conflict${conflictCount === 1 ? '' : 's'} remaining</span>
+                    <span class="conflict-nav-controls">
+                      <button
+                        class="panel-header-btn conflict-nav-prev"
+                        @click=${() => this.navigateConflict('prev')}
+                        ?disabled=${conflictCount <= 1}
+                        title="Previous conflict ([ or Alt+Up)"
+                      >
+                        ↑ Prev
+                      </button>
+                      <button
+                        class="panel-header-btn conflict-nav-next"
+                        @click=${() => this.navigateConflict('next')}
+                        ?disabled=${conflictCount <= 1}
+                        title="Next conflict (] or Alt+Down)"
+                      >
+                        ↓ Next
+                      </button>
+                    </span>
+                  `
                 : html`<span class="conflict-count">No conflicts</span>`}
           </div>
           <div class="panel-content" id="panel-output" @scroll=${this.handleOutputScroll}>

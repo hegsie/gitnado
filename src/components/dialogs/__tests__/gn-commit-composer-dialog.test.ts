@@ -197,4 +197,79 @@ describe('gn-commit-composer-dialog', () => {
     expect(q(el, '.composer').textContent).to.contain('Nothing to recompose');
     expect(q<HTMLButtonElement>(el, '[data-action="apply"]').disabled).to.be.true;
   });
+
+  it('discards stale load(), suggest(), and isAiAvailable() responses when superseded or closed', async () => {
+    let resolveFirstLoad!: (v: unknown) => void;
+    let resolveAiAvailable!: (v: unknown) => void;
+    let loadCallCount = 0;
+    responses.get_recompose_source = () => {
+      loadCallCount++;
+      if (loadCallCount === 1) {
+        return new Promise((r) => {
+          resolveFirstLoad = r;
+        });
+      }
+      return { ...SOURCE, mode: 'worktree', commits: [] };
+    };
+    responses.is_ai_available = () =>
+      new Promise((r) => {
+        resolveAiAvailable = r;
+      });
+
+    const el = await fixture<GnCommitComposerDialog>(
+      html`<gn-commit-composer-dialog .repositoryPath=${REPO}></gn-commit-composer-dialog>`,
+    );
+    el.open = true;
+    await el.updateComplete;
+
+    // Trigger a second load() before the first resolves
+    void (el as unknown as { load: () => Promise<void> }).load();
+    await waitUntil(() => !(el as unknown as { loading: boolean }).loading, 'second load finished');
+
+    // Resolving the stale first load must be ignored, while isAiAvailable for the
+    // still-open dialog session must NOT be discarded by an in-dialog reload.
+    resolveFirstLoad({ ...SOURCE, commits: [{ oid: '9'.repeat(40), summary: 'stale', files: ['a.ts'] }] });
+    resolveAiAvailable(true);
+    await new Promise((r) => setTimeout(r, 10));
+    await el.updateComplete;
+    expect((el as unknown as { source: { mode: string } }).source.mode).to.equal('worktree');
+    expect((el as unknown as { aiAvailable: boolean }).aiAvailable).to.be.true;
+
+    // Now start suggest() and close() before suggest() resolves
+    let resolveSuggest!: (v: unknown) => void;
+    responses.suggest_recompose = () =>
+      new Promise((r) => {
+        resolveSuggest = r;
+      });
+    const suggestPromise = (el as unknown as { suggest: () => Promise<void> }).suggest();
+    await waitUntil(() => typeof resolveSuggest === 'function', 'suggest started');
+    el.close();
+    expect((el as unknown as { suggesting: boolean }).suggesting).to.be.false;
+    expect((el as unknown as { loading: boolean }).loading).to.be.false;
+    resolveSuggest({
+      shouldSplit: true,
+      explanation: '',
+      groups: [{ label: 'stale', suggestedMessage: 'stale suggestion', files: ['a.ts', 'b.ts', 'c.ts'] }],
+    });
+    await suggestPromise;
+    expect((el as unknown as { suggesting: boolean }).suggesting).to.be.false;
+    expect(qa(el, '.group:not(.unassigned) .message').some((i) => (i as HTMLInputElement).value === 'stale suggestion')).to.be.false;
+  });
+
+  it('ignores a stale isAiAvailable response that resolves after close()', async () => {
+    let resolveAi!: (v: boolean) => void;
+    responses.is_ai_available = () =>
+      new Promise((r) => {
+        resolveAi = r;
+      });
+    const el = await fixture<GnCommitComposerDialog>(
+      html`<gn-commit-composer-dialog .repositoryPath=${REPO}></gn-commit-composer-dialog>`,
+    );
+    el.open = true;
+    await el.updateComplete;
+    el.close();
+    resolveAi(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect((el as unknown as { aiAvailable: boolean }).aiAvailable).to.be.false;
+  });
 });

@@ -82,6 +82,12 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
         align-items: center;
         gap: var(--spacing-sm);
       }
+      .file-actions {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: var(--spacing-xs);
+      }
       .file-tag {
         font-size: var(--font-size-xs);
         font-weight: normal;
@@ -172,6 +178,7 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private unsubscribeTerminals: (() => void) | null = null;
   private polling = false;
+  private pollGen = 0;
   private tick = 0;
   private readFailed = false;
 
@@ -241,13 +248,14 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
 
   /** Re-read status; reload hunks only when the set of changed files moved. */
   private async poll(force: boolean): Promise<void> {
-    if (this.polling || !this.selected || this.busyKey) return;
+    if ((!force && this.polling) || !this.selected || this.busyKey) return;
+    const gen = ++this.pollGen;
     this.polling = true;
     const path = this.selected;
     try {
       if (force) this.loading = true;
       const status = await gitService.getStatus(path);
-      if (path !== this.selected || !this.open) return;
+      if (gen !== this.pollGen || path !== this.selected || !this.open || this.busyKey) return;
       if (!status.success || !status.data) {
         this.error = `Could not read ${path}: ${status.error?.message ?? 'Unknown error'}`;
         this.readFailed = true;
@@ -266,13 +274,15 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
       this.tick += 1;
       const stale = signature !== '' && this.tick % FEED_FULL_RELOAD_TICKS === 0;
       if (!force && signature === this.signature && !stale) return;
-      this.signature = signature;
       const files = await loadFeed(path, status.data);
-      if (path !== this.selected || !this.open) return;
+      if (gen !== this.pollGen || path !== this.selected || !this.open || this.busyKey) return;
+      this.signature = signature;
       this.files = files;
     } finally {
-      this.loading = false;
-      this.polling = false;
+      if (gen === this.pollGen) {
+        this.loading = false;
+        this.polling = false;
+      }
     }
   }
 
@@ -312,26 +322,141 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
     await this.poll(true);
   }
 
+  private buildIndexedHunkPatch(filePath: string, hunk: IndexedDiffHunk): string {
+    let patch = `--- a/${filePath}\n+++ b/${filePath}\n@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@\n`;
+    for (const line of hunk.lines) {
+      const prefix =
+        line.lineType === 'addition' ? '+' : line.lineType === 'deletion' ? '-' : ' ';
+      patch += `${prefix}${line.content}`;
+      if (!line.content.endsWith('\n')) {
+        patch += '\n\\ No newline at end of file\n';
+      }
+    }
+    return patch;
+  }
+
+  private async verifyAndApplyHunk(
+    path: string,
+    filePath: string,
+    hunk: IndexedDiffHunk,
+    apply: (patch: string) => Promise<{ success: boolean; error?: { message?: string } }>,
+  ): Promise<{ success: boolean; error?: { message?: string } }> {
+    const current = await gitService.getFileHunks(path, filePath, false);
+    const liveHunks: IndexedDiffHunk[] | undefined = Array.isArray(current.data)
+      ? (current.data as IndexedDiffHunk[])
+      : current.data?.hunks;
+    if (!current.success || !Array.isArray(liveHunks)) {
+      return {
+        success: false,
+        error: {
+          message:
+            current.error?.message ||
+            `Could not verify ${filePath} on disk — feed refreshed without applying`,
+        },
+      };
+    }
+    const candidate = liveHunks.find((h) => h.index === hunk.index);
+    const sameLines =
+      Boolean(candidate) &&
+      candidate!.oldStart === hunk.oldStart &&
+      candidate!.oldLines === hunk.oldLines &&
+      candidate!.newStart === hunk.newStart &&
+      candidate!.newLines === hunk.newLines &&
+      candidate!.lines.length === hunk.lines.length &&
+      candidate!.lines.every(
+        (l, idx) =>
+          l.lineType === hunk.lines[idx].lineType &&
+          l.content === hunk.lines[idx].content,
+      );
+    if (!sameLines || !candidate) {
+      return {
+        success: false,
+        error: {
+          message: `Hunk in ${filePath} changed on disk while open — feed refreshed without applying`,
+        },
+      };
+    }
+    return apply(this.buildIndexedHunkPatch(filePath, candidate));
+  }
+
   private accept(file: FeedFile, hunk: IndexedDiffHunk | null): Promise<void> {
     const path = this.selected;
     return this.run(
       this.key(file, hunk),
-      () => (hunk ? gitService.stageHunkByIndex(path, file.path, hunk.index) : gitService.stageFiles(path, { paths: [file.path] })),
+      () =>
+        hunk
+          ? this.verifyAndApplyHunk(path, file.path, hunk, (patch) =>
+              gitService.stageHunk(path, patch),
+            )
+          : gitService.stageFiles(path, { paths: [file.path] }),
       hunk ? `Accepted ${file.path} (${hunkRange(hunk)})` : `Accepted ${file.path}`,
       'Could not accept the change',
     );
   }
 
   private async revert(file: FeedFile, hunk: IndexedDiffHunk | null): Promise<void> {
-    const what = hunk ? `this change to ${file.path} (${hunkRange(hunk)})` : file.isNew ? `the new file ${file.path}` : `every change to ${file.path}`;
-    const confirmed = await showConfirm('Revert change', `Revert ${what}? This cannot be undone.`, 'warning');
-    if (!confirmed) return;
+    if (this.busyKey) return;
     const path = this.selected;
+    const key = this.key(file, hunk);
+    this.busyKey = key;
+    let confirmed = false;
+    try {
+      const what = hunk ? `this change to ${file.path} (${hunkRange(hunk)})` : file.isNew ? `the new file ${file.path}` : `every change to ${file.path}`;
+      confirmed = await showConfirm('Revert change', `Revert ${what}? This cannot be undone.`, 'warning');
+    } finally {
+      if (!confirmed || this.selected !== path) {
+        this.busyKey = null;
+      }
+    }
+    if (!confirmed || this.selected !== path) return;
     await this.run(
-      this.key(file, hunk),
-      () => (hunk ? gitService.discardHunkByIndex(path, file.path, hunk.index) : gitService.discardChanges(path, [file.path])),
+      key,
+      () =>
+        hunk
+          ? this.verifyAndApplyHunk(path, file.path, hunk, (patch) =>
+              gitService.discardHunk(path, patch),
+            )
+          : gitService.discardChanges(path, [file.path]),
       hunk ? `Reverted ${file.path} (${hunkRange(hunk)})` : `Reverted ${file.path}`,
       'Could not revert the change',
+    );
+  }
+
+  private acceptAll(): Promise<void> {
+    if (this.files.length === 0) return Promise.resolve();
+    const path = this.selected;
+    const paths = this.files.map((f) => f.path);
+    return this.run(
+      '__all__',
+      () => gitService.stageFiles(path, { paths }),
+      `Accepted all changes (${paths.length} file${paths.length === 1 ? '' : 's'})`,
+      'Could not accept all changes',
+    );
+  }
+
+  private async revertAll(): Promise<void> {
+    if (this.busyKey || this.files.length === 0) return;
+    const path = this.selected;
+    const paths = this.files.map((f) => f.path);
+    this.busyKey = '__all__';
+    let confirmed = false;
+    try {
+      confirmed = await showConfirm(
+        'Revert all changes',
+        `Revert all unaccepted changes across ${paths.length} file${paths.length === 1 ? '' : 's'}? This cannot be undone.`,
+        'warning',
+      );
+    } finally {
+      if (!confirmed || this.selected !== path) {
+        this.busyKey = null;
+      }
+    }
+    if (!confirmed || this.selected !== path) return;
+    await this.run(
+      '__all__',
+      () => gitService.discardChanges(path, paths),
+      `Reverted all changes (${paths.length} file${paths.length === 1 ? '' : 's'})`,
+      'Could not revert all changes',
     );
   }
 
@@ -386,11 +511,30 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
   private renderFile(file: FeedFile) {
     const tag = file.isNew ? 'new file' : file.isDeleted ? 'deleted' : `${file.hunks.length} change${file.hunks.length === 1 ? '' : 's'}`;
     const wholeFile = file.isNew || file.isDeleted || file.hunks.length === 0;
+    const busy = this.busyKey !== null;
     return html`
       <section class="file" data-file=${file.path}>
         <div class="file-name">
           <span>${file.path}</span>
           <span class="file-tag">${tag}</span>
+          ${!wholeFile && file.hunks.length > 1
+            ? html`
+                <div class="file-actions">
+                  <button
+                    class="btn btn-sm btn-secondary"
+                    data-action="accept-file"
+                    ?disabled=${busy}
+                    @click=${() => void this.accept(file, null)}
+                  >Accept File</button>
+                  <button
+                    class="btn btn-sm btn-secondary"
+                    data-action="revert-file"
+                    ?disabled=${busy}
+                    @click=${() => void this.revert(file, null)}
+                  >Revert File</button>
+                </div>
+              `
+            : nothing}
         </div>
         ${file.hunksError ? html`<div class="muted">${file.hunksError}</div>` : nothing}
         ${wholeFile ? html`
@@ -411,6 +555,7 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
 
   render() {
     const label = (w: Worktree) => `${w.isMain ? 'Repository' : w.branch ?? 'detached'} — ${w.path}`;
+    const busy = this.busyKey !== null;
     return html`
       <gn-modal .open=${this.open} modalTitle="Agent Changes" @close=${() => this.close()}>
         <div class="feed">
@@ -418,11 +563,28 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
             <select
               class="worktree-select"
               .value=${this.selected}
+              ?disabled=${busy}
               @change=${(e: Event) => void this.selectWorktree((e.target as HTMLSelectElement).value)}
             >
               ${this.worktrees.length === 0 ? html`<option value=${this.pinnedRepoPath}>${this.pinnedRepoPath}</option>` : nothing}
               ${this.worktrees.map((w) => html`<option value=${w.path} ?selected=${w.path === this.selected}>${label(w)}</option>`)}
             </select>
+            ${this.files.length > 0
+              ? html`
+                  <button
+                    class="btn btn-sm btn-primary"
+                    data-action="accept-all"
+                    ?disabled=${busy}
+                    @click=${() => void this.acceptAll()}
+                  >Accept All</button>
+                  <button
+                    class="btn btn-sm btn-secondary"
+                    data-action="revert-all"
+                    ?disabled=${busy}
+                    @click=${() => void this.revertAll()}
+                  >Revert All</button>
+                `
+              : nothing}
             <span class="agent ${this.agentLabel ? 'live' : ''}">
               ${this.agentLabel ? `● ${this.agentLabel}` : 'No agent terminal here'}
             </span>

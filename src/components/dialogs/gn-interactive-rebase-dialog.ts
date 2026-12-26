@@ -148,6 +148,36 @@ export class GnInteractiveRebaseDialog extends LitElement {
         background: var(--color-bg-hover);
       }
 
+      .commit-row.selected {
+        outline: 1px solid var(--color-primary);
+      }
+
+      .move-buttons {
+        display: flex;
+        gap: 2px;
+        flex-shrink: 0;
+      }
+
+      .move-btn {
+        padding: 2px 6px;
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        background: var(--color-bg-primary);
+        color: var(--color-text-secondary);
+        font-size: var(--font-size-xs);
+        cursor: pointer;
+      }
+
+      .move-btn:hover:not(:disabled) {
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
+      }
+
+      .move-btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
       .commit-row.dragging {
         opacity: 0.5;
       }
@@ -506,6 +536,7 @@ export class GnInteractiveRebaseDialog extends LitElement {
   @state() private mergeCountInRange = 0;
   @state() private draggedIndex: number | null = null;
   @state() private dropTargetIndex: number | null = null;
+  @state() private selectedIndex = 0;
   @state() private showPreview = true;
   /** Repo captured at open. This dialog is long-lived (open → reorder →
    * a separate Execute click); the reactive `repositoryPath` prop rebinds
@@ -636,6 +667,7 @@ export class GnInteractiveRebaseDialog extends LitElement {
     this.mergeCountInRange = 0;
     this.draggedIndex = null;
     this.dropTargetIndex = null;
+    this.selectedIndex = 0;
     this.showPreview = true;
   }
 
@@ -849,9 +881,7 @@ export class GnInteractiveRebaseDialog extends LitElement {
     return { kept, squashed, dropped, reworded };
   }
 
-  private handleActionChange(index: number, e: Event): void {
-    const select = e.target as HTMLSelectElement;
-    const newAction = select.value as RebaseAction;
+  private setCommitAction(index: number, newAction: RebaseAction): void {
     this.commits = this.commits.map((c, i) => {
       if (i !== index) return c;
       return {
@@ -867,6 +897,58 @@ export class GnInteractiveRebaseDialog extends LitElement {
       };
     });
   }
+
+  private handleActionChange(index: number, e: Event): void {
+    const select = e.target as HTMLSelectElement;
+    this.setCommitAction(index, select.value as RebaseAction);
+  }
+
+  private moveCommit(index: number, delta: -1 | 1): void {
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= this.commits.length) return;
+    const next = [...this.commits];
+    [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
+    this.commits = next;
+    this.selectedIndex = targetIndex;
+  }
+
+  private handlePlanKeyDown = (e: KeyboardEvent): void => {
+    if (this.executing || this.commits.length === 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT') return;
+
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      this.moveCommit(this.selectedIndex, e.key === 'ArrowUp' ? -1 : 1);
+      return;
+    }
+
+    if (e.key === 'ArrowDown' || e.key === 'j') {
+      e.preventDefault();
+      this.selectedIndex = Math.min(this.commits.length - 1, this.selectedIndex + 1);
+      return;
+    }
+
+    if (e.key === 'ArrowUp' || e.key === 'k') {
+      e.preventDefault();
+      this.selectedIndex = Math.max(0, this.selectedIndex - 1);
+      return;
+    }
+
+    const keyActionMap: Record<string, RebaseAction> = {
+      p: 'pick',
+      r: 'reword',
+      e: 'edit',
+      s: 'squash',
+      f: 'fixup',
+      d: 'drop',
+    };
+    const mappedAction = keyActionMap[e.key.toLowerCase()];
+    if (mappedAction && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      this.setCommitAction(this.selectedIndex, mappedAction);
+    }
+  };
 
   private handleRewordChange(index: number, e: Event): void {
     const input = e.target as HTMLTextAreaElement;
@@ -1048,12 +1130,14 @@ export class GnInteractiveRebaseDialog extends LitElement {
   private renderCommitRow(commit: EditableRebaseCommit, index: number) {
     const isDragging = this.draggedIndex === index;
     const isDropTarget = this.dropTargetIndex === index;
+    const isSelected = this.selectedIndex === index;
     const actionClass = `action-${commit.action}`;
 
     return html`
       <div
-        class="commit-row ${isDragging ? 'dragging' : ''} ${isDropTarget ? 'drop-target' : ''} ${actionClass}"
+        class="commit-row ${isDragging ? 'dragging' : ''} ${isDropTarget ? 'drop-target' : ''} ${isSelected ? 'selected' : ''} ${actionClass}"
         draggable="true"
+        @click=${() => { this.selectedIndex = index; }}
         @dragstart=${(e: DragEvent) => this.handleDragStart(index, e)}
         @dragover=${(e: DragEvent) => this.handleDragOver(index, e)}
         @dragleave=${this.handleDragLeave}
@@ -1098,6 +1182,29 @@ export class GnInteractiveRebaseDialog extends LitElement {
               ?disabled=${this.executing}
             ></textarea>
           ` : nothing}
+        </div>
+
+        <div class="move-buttons">
+          <button
+            class="move-btn"
+            data-action="move-up"
+            title="Move commit up (Alt+↑)"
+            ?disabled=${this.executing || index === 0}
+            @click=${(e: Event) => {
+              e.stopPropagation();
+              this.moveCommit(index, -1);
+            }}
+          >↑</button>
+          <button
+            class="move-btn"
+            data-action="move-down"
+            title="Move commit down (Alt+↓)"
+            ?disabled=${this.executing || index === this.commits.length - 1}
+            @click=${(e: Event) => {
+              e.stopPropagation();
+              this.moveCommit(index, 1);
+            }}
+          >↓</button>
         </div>
       </div>
     `;
@@ -1194,7 +1301,7 @@ export class GnInteractiveRebaseDialog extends LitElement {
             <div class="main-content ${!this.showPreview ? 'preview-hidden' : ''}">
               <div class="editor-section">
                 <div class="section-title">Rebase Plan</div>
-                <div class="commits-list">
+                <div class="commits-list" tabindex="0" @keydown=${this.handlePlanKeyDown}>
                   ${this.commits.map((commit, index) => this.renderCommitRow(commit, index))}
                 </div>
               </div>
@@ -1247,7 +1354,8 @@ export class GnInteractiveRebaseDialog extends LitElement {
               </ul>
             </div>
             <div class="keyboard-hints">
-              <div>Drag rows to reorder commits</div>
+              <div>Drag rows or use <kbd>Alt+↑/↓</kbd> to reorder commits</div>
+              <div>Keys: <kbd>↑/↓</kbd> select · <kbd>p</kbd> <kbd>r</kbd> <kbd>e</kbd> <kbd>s</kbd> <kbd>f</kbd> <kbd>d</kbd> action</div>
             </div>
           </div>
 

@@ -166,9 +166,12 @@ fn generate_branch_name(issue_key: &str, summary: &str, branch_type: Option<&str
 pub async fn get_jira_config(path: String) -> Result<Option<JiraConfig>> {
     debug!("Getting JIRA config for: {}", path);
 
-    crate::utils::blocking_git(move || match load_jira_config(&path) {
-        Ok(config) => Ok(Some(config)),
-        Err(_) => Ok(None),
+    crate::utils::blocking_git(move || {
+        let config_path = gitnado_config_dir(&path)?.join("jira.json");
+        if !config_path.exists() {
+            return Ok(None);
+        }
+        load_jira_config(&path).map(Some)
     })
     .await
 }
@@ -304,7 +307,7 @@ pub async fn get_jira_issues(
         }
     });
 
-    let url = build_jira_api_url(&config.base_url, "search");
+    let url = build_jira_api_url(&config.base_url, "search/jql");
 
     #[derive(Serialize)]
     struct SearchRequest {
@@ -327,12 +330,10 @@ pub async fn get_jira_issues(
     };
 
     let client = api_client(&config.base_url)?;
-    let response = client
+    let auth_header = get_jira_auth_header(&config.email, &config.api_token);
+    let mut response = client
         .post(&url)
-        .header(
-            "Authorization",
-            get_jira_auth_header(&config.email, &config.api_token),
-        )
+        .header("Authorization", &auth_header)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .json(&body)
@@ -342,6 +343,24 @@ pub async fn get_jira_issues(
             error!("JIRA API request failed: {}", e);
             GitnadoError::OperationFailed(format!("Failed to fetch JIRA issues: {}", e))
         })?;
+
+    // Fallback to legacy `/rest/api/3/search` for older self-hosted instances
+    // that return 404 on `/rest/api/3/search/jql`.
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        let legacy_url = build_jira_api_url(&config.base_url, "search");
+        response = client
+            .post(&legacy_url)
+            .header("Authorization", &auth_header)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                error!("JIRA legacy search request failed: {}", e);
+                GitnadoError::OperationFailed(format!("Failed to fetch JIRA issues: {}", e))
+            })?;
+    }
 
     if !response.status().is_success() {
         let status = response.status();
@@ -987,5 +1006,93 @@ mod tests {
         delete_jira_config(repo_path.clone()).await.unwrap();
         let after_delete = get_jira_config(repo_path).await.unwrap();
         assert!(after_delete.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_get_jira_config_propagates_corrupted_json_error() {
+        let repo = TestRepo::with_initial_commit();
+        let gitnado_dir = repo.path.join(".git").join("gitnado");
+        std::fs::create_dir_all(&gitnado_dir).unwrap();
+        std::fs::write(gitnado_dir.join("jira.json"), "{ invalid json").unwrap();
+
+        let err = get_jira_config(repo.path_str())
+            .await
+            .expect_err("corrupted jira.json must return an error instead of None");
+        assert!(err.to_string().contains("Failed to parse JIRA config"));
+    }
+
+    #[tokio::test]
+    async fn test_get_jira_issues_uses_search_jql_and_falls_back_on_404() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let _policy = crate::services::security::test_support::no_policy();
+        let port = crate::test_utils::reserve_test_port();
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let n = stream.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        }
+
+        let server = tokio::spawn(async move {
+            // Request 1: /rest/api/3/search/jql -> 404 Not Found
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let req1 = read_http_request(&mut s1).await;
+            assert!(
+                req1.contains("POST /rest/api/3/search/jql "),
+                "unexpected req1: {req1}"
+            );
+            s1.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found")
+                .await
+                .unwrap();
+            let _ = s1.shutdown().await;
+
+            // Request 2: fallback /rest/api/3/search -> 200 OK
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let req2 = read_http_request(&mut s2).await;
+            assert!(
+                req2.contains("POST /rest/api/3/search "),
+                "unexpected req2: {req2}"
+            );
+            let body = r#"{"issues":[{"key":"PROJ-42","fields":{"summary":"Fix JQL endpoint","status":{"name":"In Progress"},"issuetype":{"name":"Bug"},"assignee":{"displayName":"Alice"},"priority":{"name":"High"}}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            s2.write_all(resp.as_bytes()).await.unwrap();
+            let _ = s2.shutdown().await;
+        });
+
+        let repo = TestRepo::with_initial_commit();
+        let config = JiraConfig {
+            base_url: format!("http://{}", addr),
+            email: "alice@example.com".to_string(),
+            api_token: "token".to_string(),
+            project_key: Some("PROJ".to_string()),
+        };
+        save_jira_config(repo.path_str(), config).await.unwrap();
+
+        let issues = get_jira_issues(repo.path_str(), None, Some(10))
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "PROJ-42");
+        assert_eq!(issues[0].summary, "Fix JQL endpoint");
     }
 }

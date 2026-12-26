@@ -684,4 +684,56 @@ describe('gn-command-palette reveal-in-graph commands', () => {
     expect(text).to.contain('Switch to main');
     expect(text).to.not.contain('Reveal main in graph');
   });
+
+  it('supports prefix filters (>, @, file:, #), PageDown/PageUp navigation, and Clear recent', async () => {
+    localStorage.setItem('gitnado-recent-commands', JSON.stringify(['act-1']));
+    const el = await fixture<GnCommandPalette>(html`
+      <gn-command-palette
+        .repositoryPath=${'/repo/prefix'}
+        .commands=${[makeCommand({ id: 'act-1', label: 'Run Action' })]}
+        .branches=${[makeBranch('main'), makeBranch('feature/x')]}
+        .files=${['src/index.ts']}
+        .commits=${[makeCommit('1234567890abcdef', 'Initial commit')]}
+        open
+      ></gn-command-palette>
+    `);
+    await el.updateComplete;
+
+    // Clear recent button clears recent commands
+    const clearBtn = el.shadowRoot!.querySelector('.category-clear') as HTMLButtonElement;
+    expect(clearBtn).to.not.be.null;
+    clearBtn.click();
+    await el.updateComplete;
+    expect(localStorage.getItem('gitnado-recent-commands')).to.be.null;
+
+    // Prefix '>' filters to action commands
+    await search(el, '>');
+    expect(labels(el).some((l) => l.includes('Run Action'))).to.be.true;
+    expect(labels(el).some((l) => l.includes('Switch to'))).to.be.false;
+
+    // Prefix '@' filters to branch and navigation commands
+    await search(el, '@feature');
+    expect(labels(el).some((l) => l.includes('feature/x'))).to.be.true;
+
+    // Prefix 'file:' filters to file commands even with short query
+    await search(el, 'file:s');
+    expect(labels(el).some((l) => l.includes('src/index.ts'))).to.be.true;
+
+    // Prefix '#' filters to commit commands
+    await search(el, '#init');
+    expect(labels(el).some((l) => l.includes('Initial commit'))).to.be.true;
+
+    // PageDown and PageUp move selection within bounds
+    await search(el, '');
+    const input = el.shadowRoot!.querySelector('.search-input') as HTMLInputElement;
+    expect(input.placeholder).to.include('>');
+    expect(input.placeholder).to.include('file:');
+    expect(el.shadowRoot!.querySelector('.footer')?.textContent).to.include('file:');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+    await el.updateComplete;
+    expect((el as unknown as { selectedIndex: number }).selectedIndex).to.be.greaterThan(0);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+    await el.updateComplete;
+    expect((el as unknown as { selectedIndex: number }).selectedIndex).to.equal(0);
+  });
 });

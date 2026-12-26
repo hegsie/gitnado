@@ -777,6 +777,62 @@ describe('gn-reflog-dialog', () => {
         expect(detail).to.not.be.null;
         expect(detail!.repositoryPath).to.equal('/repo/a');
       });
+
+      it('filters reflog entries via inline filter bar and offers soft/hard reset in context menu', async () => {
+        const calls: Array<{ limit?: number }> = [];
+        mockReflogOfSize(5, calls);
+        const el = await openDialog('/repo/a');
+
+        const filterInput = el.shadowRoot!.querySelector('.filter-input') as HTMLInputElement;
+        expect(filterInput).to.not.be.null;
+        filterInput.value = 'HEAD@{2}';
+        filterInput.dispatchEvent(new Event('input'));
+        await el.updateComplete;
+
+        expect(el.shadowRoot!.querySelectorAll('.entry').length).to.equal(1);
+
+        const clearBtn = el.shadowRoot!.querySelector('.filter-clear-btn') as HTMLButtonElement;
+        expect(clearBtn).to.not.be.null;
+        clearBtn.click();
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelectorAll('.entry').length).to.equal(5);
+
+        // Right-click a non-current entry to verify clamped coordinates and Soft/Hard reset options
+        const secondEntry = el.shadowRoot!.querySelectorAll('.entry')[1] as HTMLElement;
+        secondEntry.dispatchEvent(
+          new MouseEvent('contextmenu', { clientX: 99999, clientY: 99999, bubbles: true }),
+        );
+        await el.updateComplete;
+
+        const menu = el.shadowRoot!.querySelector('.context-menu') as HTMLElement;
+        expect(menu).to.not.be.null;
+        expect(parseInt(menu.style.left, 10)).to.be.at.most(window.innerWidth);
+        expect(menu.querySelector('[data-action="soft-reset"]')).to.not.be.null;
+        expect(menu.querySelector('[data-action="hard-reset"]')).to.not.be.null;
+
+        // Keyboard navigation (ArrowDown / j / ArrowUp / k) and Enter to inspect commit
+        let shownCommit: { oid: string; repositoryPath: string } | null = null;
+        el.addEventListener('show-commit', ((e: CustomEvent) => {
+          shownCommit = e.detail;
+        }) as EventListener);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelectorAll('.entry')[0].classList.contains('selected')).to.be.true;
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelectorAll('.entry')[1].classList.contains('selected')).to.be.true;
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }));
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelectorAll('.entry')[0].classList.contains('selected')).to.be.true;
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await el.updateComplete;
+        expect(shownCommit).to.not.be.null;
+        expect(shownCommit!.repositoryPath).to.equal('/repo/a');
+      });
     });
   });
 });

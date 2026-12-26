@@ -222,7 +222,10 @@ test.describe('Merge Editor - Conflict Resolution Dialog', () => {
     await expect(block).toBeVisible();
     await expect(block.locator('button', { hasText: 'Use Ours' })).toBeVisible();
     await expect(block.locator('button', { hasText: 'Use Theirs' })).toBeVisible();
-    await expect(block.locator('button', { hasText: 'Use Both' })).toBeVisible();
+    await expect(block.getByRole('button', { name: 'Use Both', exact: true })).toBeVisible();
+    await expect(
+      block.getByRole('button', { name: 'Use Both (Theirs First)', exact: true })
+    ).toBeVisible();
     await expect(block.locator('button', { hasText: 'Edit' })).toBeVisible();
 
     // Both sides are shown side by side inside the block

@@ -900,7 +900,7 @@ export class GnBranchCleanupDialog extends LitElement {
         target.provider === 'gitlab'
           ? 'Checking open merge requests...'
           : 'Checking open pull requests...';
-      const prRes = await pullRequestService.listOpenPullRequests(target, token, 100);
+      const prRes = await pullRequestService.listOpenPullRequests(target, token, 100, true);
       if (gen !== this.loadGeneration || !this.isOpen || this.pinnedRepoPath !== repoPath) {
         return;
       }

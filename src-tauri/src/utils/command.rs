@@ -18,7 +18,6 @@
 //!
 //! - `search.rs`, `advanced_search.rs`, `workspace.rs` — the `git grep`,
 //!   `git log` and `git diff` behind the search panes.
-//! - `describe.rs` — `git describe`.
 //! - `repository.rs` — `git ls-files`.
 //! - `ai.rs` — the AI helpers' `git reflog`, `git log` and `git diff --stat`.
 //! - `credentials.rs` — `detect_credential_manager`'s probes,
@@ -28,7 +27,7 @@
 //!
 //! Every one of those but `merge.rs` is a pure READ that parses its own stdout
 //! rather than showing it and changes nothing. Most could not reach the panel
-//! in any case: `grep`, `log`, `diff`, `describe`, `ls-files`, `config` and
+//! in any case: `grep`, `log`, `diff`, `ls-files`, `config` and
 //! `credential-manager` are absent from [`LOGGED_SUBCOMMANDS`]. `ai.rs`'s
 //! `git reflog` is the exception that proves the rule — `reflog` IS logged, and
 //! what keeps that listing off the panel is [`is_read_only_form`], not the

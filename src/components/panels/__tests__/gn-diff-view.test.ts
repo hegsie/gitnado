@@ -3282,4 +3282,247 @@ describe('gn-diff-view', () => {
       expect(findCommands('stage_hunk').length).to.equal(0);
     });
   });
+
+  // ── Keyboard hunk staging, index clamping, and split/virtual scroll ─────
+  describe('keyboard hunk workflows & cross-mode hunk navigation', () => {
+    function twoHunkDiff(): DiffFile {
+      return makeDiffFile({
+        hunks: [
+          makeDiffHunk({
+            header: '@@ -1,2 +1,2 @@',
+            oldStart: 1,
+            oldLines: 2,
+            newStart: 1,
+            newLines: 2,
+            lines: [
+              makeDiffLine({ content: 'old 1\n', origin: 'deletion', oldLineNo: 1, newLineNo: null }),
+              makeDiffLine({ content: 'new 1\n', origin: 'addition', oldLineNo: null, newLineNo: 1 }),
+            ],
+          }),
+          makeDiffHunk({
+            header: '@@ -10,2 +10,2 @@',
+            oldStart: 10,
+            oldLines: 2,
+            newStart: 10,
+            newLines: 2,
+            lines: [
+              makeDiffLine({ content: 'old 2\n', origin: 'deletion', oldLineNo: 10, newLineNo: null }),
+              makeDiffLine({ content: 'new 2\n', origin: 'addition', oldLineNo: null, newLineNo: 10 }),
+            ],
+          }),
+        ],
+      });
+    }
+
+    it('stages the active hunk with "s" on an unstaged file and clamps currentHunkIndex on reload', async () => {
+      let stagedOnce = false;
+      const initialDiff = twoHunkDiff();
+      const singleHunkDiff = makeDiffFile({ hunks: [initialDiff.hunks[0]] });
+
+      mockInvoke = async (command: string) => {
+        if (command === 'get_file_diff') return stagedOnce ? singleHunkDiff : initialDiff;
+        if (command === 'stage_hunk') {
+          stagedOnce = true;
+          return null;
+        }
+        return null;
+      };
+
+      const el = await renderDiffView({ file: makeStatusEntry({ isStaged: false }) });
+
+      // Navigate to hunk index 1 with ']'
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+      await el.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).currentHunkIndex).to.equal(1);
+
+      // Press 's' to stage the second hunk
+      clearHistory();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      const calls = findCommands('stage_hunk');
+      expect(calls.length).to.equal(1);
+      expect((calls[0].args as { patch: string }).patch).to.include('+new 2');
+      // After reload shrinks diff to 1 hunk, currentHunkIndex is clamped to 0
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).currentHunkIndex).to.equal(0);
+    });
+
+    it('unstages the active hunk with "u" on a staged file and ignores shortcuts in editMode or inputs', async () => {
+      setupDefaultMocks({ diff: twoHunkDiff() });
+      const el = await renderDiffView({ file: makeStatusEntry({ isStaged: true }) });
+
+      // In editMode, pressing ']' or 'u' is ignored
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).editMode = true;
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).currentHunkIndex).to.equal(0);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).editMode = false;
+
+      // Typing inside the context-lines input is ignored via composedPath()
+      const ctxInput = el.shadowRoot!.querySelector<HTMLInputElement>('#diff-context-lines');
+      if (ctxInput) {
+        ctxInput.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true, composed: true }));
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        expect((el as any).currentHunkIndex).to.equal(0);
+      }
+
+      // Pressing 'u' unstages the active hunk
+      clearHistory();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      expect(findCommands('unstage_hunk').length).to.equal(1);
+    });
+
+    it('highlights and scrolls active hunks in split view and virtualized view', async () => {
+      setupDefaultMocks({ diff: twoHunkDiff() });
+      const el = await renderDiffView({ file: makeStatusEntry({ isStaged: false }) });
+
+      // Switch to split view
+      const splitBtn = Array.from(el.shadowRoot!.querySelectorAll('.view-btn')).find(
+        (b) => b.getAttribute('title') === 'Split view'
+      ) as HTMLElement;
+      splitBtn.click();
+      await el.updateComplete;
+
+      // Navigate to second hunk via Alt+ArrowDown and back via Alt+ArrowUp / '['
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }));
+      await el.updateComplete;
+      const activeSplitSeps = el.shadowRoot!.querySelectorAll('.hunk-separator-split.active');
+      expect(activeSplitSeps.length).to.be.greaterThan(0);
+      expect(activeSplitSeps[0].getAttribute('data-hunk-index')).to.equal('1');
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
+      await el.updateComplete;
+
+      // Switch back to unified and load a virtualized diff (>5000 lines)
+      const unifiedBtn = Array.from(el.shadowRoot!.querySelectorAll('.view-btn')).find(
+        (b) => b.getAttribute('title') === 'Unified view'
+      ) as HTMLElement;
+      unifiedBtn.click();
+      await el.updateComplete;
+
+      const padLines: DiffLine[] = [];
+      for (let i = 0; i < 5050; i++) {
+        padLines.push(makeDiffLine({ content: `pad ${i}`, origin: 'context', oldLineNo: i + 1, newLineNo: i + 1 }));
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).diff = makeDiffFile({
+        hunks: [
+          twoHunkDiff().hunks[0],
+          makeDiffHunk({
+            header: '@@ -50,5050 +50,5050 @@',
+            oldStart: 50,
+            oldLines: 5050,
+            newStart: 50,
+            newLines: 5050,
+            lines: padLines,
+          }),
+        ],
+      });
+      await el.updateComplete;
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+      await el.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).diffScrollTop).to.be.greaterThan(0);
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }));
+      await el.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).diffScrollTop).to.equal(0);
+    });
+
+    it('discards the active hunk via "d" shortcut and Discard button with confirmation', async () => {
+      setupDefaultMocks({ diff: twoHunkDiff() });
+      confirmAnswer = 'Ok';
+
+      const el = await renderDiffView({ file: makeStatusEntry({ isStaged: false }) });
+
+      // Navigate to second hunk
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+      await el.updateComplete;
+
+      // Press 'd' to discard active hunk (index 1)
+      clearHistory();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      const discardCalls = findCommands('discard_hunk');
+      expect(discardCalls.length).to.equal(1);
+      const discardArgs = discardCalls[0].args as { repoPath?: string; patch?: string };
+      expect(discardArgs.repoPath).to.equal('/test/repo');
+      expect(String(discardArgs.patch)).to.include('@@ -10,2 +10,2 @@');
+
+      // Declining confirmation cancels discard
+      confirmAnswer = 'Cancel';
+      clearHistory();
+      const discardBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.stage-btn.discard')!;
+      expect(discardBtn).to.not.be.null;
+      discardBtn.click();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(findCommands('discard_hunk').length).to.equal(0);
+
+      // Untracked files hide the Discard hunk button and ignore 'd'
+      const untrackedEl = await renderDiffView({
+        file: makeStatusEntry({ isStaged: false, status: 'untracked' }),
+      });
+      expect(untrackedEl.shadowRoot!.querySelector('.stage-btn.discard')).to.be.null;
+      clearHistory();
+      confirmAnswer = 'Ok';
+      untrackedEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(findCommands('discard_hunk').length).to.equal(0);
+    });
+
+    it('supports keyboard line-cursor navigation (j/k) and single-line staging (l/Enter/Space)', async () => {
+      setupDefaultMocks({ diff: twoHunkDiff() });
+      const el = await renderDiffView({ file: makeStatusEntry({ isStaged: false }) });
+
+      // Move cursor with 'j' -> selects first changeable line (index 0)
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+      await el.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).activeLineIndex).to.equal(0);
+      expect(el.shadowRoot!.querySelectorAll('.line.active-line').length).to.equal(1);
+
+      // Move cursor with 'j' again -> advances to second changeable line (index 1)
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+      await el.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).activeLineIndex).to.equal(1);
+
+      // Move cursor with 'k' -> back to index 0
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }));
+      await el.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).activeLineIndex).to.equal(0);
+
+      // In lineSelectionMode, Space toggles selection of the active cursor line
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (el as any).lineSelectionMode = true;
+      await el.updateComplete;
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+      await el.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((el as any).selectedLines.has('0-0')).to.be.true;
+
+      // Pressing 'l' stages the active cursor line directly
+      clearHistory();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      await el.updateComplete;
+
+      const stageCalls = findCommands('stage_hunk');
+      expect(stageCalls.length).to.equal(1);
+      expect((stageCalls[0].args as { patch: string }).patch).to.include('-old 1');
+    });
+  });
 });

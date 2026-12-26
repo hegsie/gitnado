@@ -969,6 +969,7 @@ pub async fn create_orphan_branch(path: String, name: String, checkout: bool) ->
             ));
         }
 
+        crate::utils::reject_flag_like(&name, "Branch name")?;
         let mut args = vec!["checkout", "--orphan"];
         let name_ref = name.as_str();
         args.push(name_ref);
@@ -3664,5 +3665,14 @@ mod tests {
 
         let logged = std::fs::read_to_string(&marker).expect("post-checkout hook must run");
         assert_eq!(logged.trim(), "1", "branch-switch flag must be 1");
+    }
+
+    #[tokio::test]
+    async fn test_create_orphan_branch_rejects_flag_like_name() {
+        let repo = TestRepo::with_initial_commit();
+        let err = create_orphan_branch(repo.path_str(), "--track".to_string(), true)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("must not start with '-'"));
     }
 }
