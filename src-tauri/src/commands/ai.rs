@@ -81,10 +81,11 @@ pub async fn set_ai_model(
         .map_err(GitnadoError::OperationFailed)
 }
 
-/// Test if a provider is available
-#[command]
-pub async fn test_ai_provider(
-    state: State<'_, AiState>,
+/// Core implementation for [`test_ai_provider`]: clones the provider handle
+/// under a short read lock, drops the lock before network policy checks and
+/// outbound verification so concurrent `AiState` writers are never blocked.
+pub(crate) async fn test_ai_provider_in(
+    state: &AiState,
     provider_type: AiProviderType,
 ) -> Result<bool> {
     let (endpoint, provider) = {
@@ -96,10 +97,26 @@ pub async fn test_ai_provider(
         (endpoint, provider)
     };
     crate::services::security::guard_endpoint(&endpoint)?;
+    if provider_type == AiProviderType::GithubCopilot
+        && crate::services::ai::providers::github_copilot::uses_github_token_exchange(&endpoint)
+    {
+        crate::services::security::guard_endpoint(
+            crate::services::ai::providers::github_copilot::COPILOT_TOKEN_EXCHANGE_URL,
+        )?;
+    }
     provider
         .verify_connection()
         .await
         .map_err(GitnadoError::OperationFailed)
+}
+
+/// Test if a provider is available
+#[command]
+pub async fn test_ai_provider(
+    state: State<'_, AiState>,
+    provider_type: AiProviderType,
+) -> Result<bool> {
+    test_ai_provider_in(&state, provider_type).await
 }
 
 /// Auto-detect available local AI providers (Ollama, LM Studio)

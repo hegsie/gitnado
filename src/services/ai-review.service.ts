@@ -129,6 +129,8 @@ function aiBlockedResult<T>(
   return { success: false, error: { code: 'BLOCKED', message } };
 }
 
+const COPILOT_TOKEN_EXCHANGE_URL = 'https://api.github.com/copilot_internal/v2/token';
+
 async function checkAiNetworkAllowed<T>(): Promise<CommandResult<T> | null> {
   if (!isNetworkPolicyActive()) return null;
 
@@ -141,13 +143,24 @@ async function checkAiNetworkAllowed<T>(): Promise<CommandResult<T> | null> {
   if (endpoint !== null && isLoopbackEndpoint(endpoint)) return null;
 
   const reason = await checkOutboundHostAllowed(endpoint);
-  if (!reason) return null;
-
-  return aiBlockedResult<T>(
-    reason === 'allowlist' ? 'allowlist' : 'offline',
-    provider,
-    endpoint,
-  );
+  if (reason) {
+    return aiBlockedResult<T>(
+      reason === 'allowlist' ? 'allowlist' : 'offline',
+      provider,
+      endpoint,
+    );
+  }
+  if (
+    provider === 'github_copilot' &&
+    endpoint !== null &&
+    endpointHost(endpoint) === 'api.githubcopilot.com'
+  ) {
+    const exchangeReason = await checkOutboundHostAllowed(COPILOT_TOKEN_EXCHANGE_URL);
+    if (exchangeReason) {
+      return aiBlockedResult<T>('allowlist', provider, COPILOT_TOKEN_EXCHANGE_URL);
+    }
+  }
+  return null;
 }
 
 /**

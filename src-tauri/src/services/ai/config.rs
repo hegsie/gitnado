@@ -162,9 +162,16 @@ fn migrate_retired_model(provider: AiProviderType, model: &str) -> Option<&'stat
                 | "gemini-1.5-pro"
                 | "gemini-1.5-flash"
         ),
-        AiProviderType::GithubCopilot => {
-            matches!(model, "o1-preview" | "o1-mini" | "gpt-4o" | "gpt-4o-mini")
-        }
+        AiProviderType::GithubCopilot => matches!(
+            model,
+            "o1-preview"
+                | "o1-mini"
+                | "gpt-4o"
+                | "gpt-4o-mini"
+                | "gpt-5.4"
+                | "gpt-5.4-mini"
+                | "gpt-5.4-nano"
+        ),
         _ => false,
     };
     retired.then(|| provider.default_model())
@@ -177,9 +184,15 @@ fn is_retired_endpoint(provider: AiProviderType, endpoint: &str) -> bool {
     if provider != AiProviderType::GithubCopilot {
         return false;
     }
-    let trimmed = endpoint.trim().trim_end_matches('/');
-    trimmed.eq_ignore_ascii_case("https://models.inference.ai.azure.com")
-        || trimmed.eq_ignore_ascii_case("https://models.github.ai")
+    reqwest::Url::parse(endpoint.trim())
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|host| {
+                host.eq_ignore_ascii_case("models.inference.ai.azure.com")
+                    || host.eq_ignore_ascii_case("models.github.ai")
+            })
+        })
+        .unwrap_or(false)
 }
 
 impl AiConfig {
@@ -640,5 +653,47 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join(CONFIG_FILE), "{not json").unwrap();
         let err = AiConfig::load_with(dir.path(), &MemorySecretStore::default()).unwrap_err();
         assert!(matches!(err, ConfigLoadError::Parse(_)));
+    }
+
+    #[test]
+    fn test_retired_copilot_endpoints_and_models_migrate() {
+        for retired_ep in [
+            "https://models.inference.ai.azure.com",
+            "https://models.inference.ai.azure.com/",
+            "https://models.github.ai",
+            "https://models.github.ai/inference",
+            "https://models.github.ai/orgs/acme/inference?api-version=2026",
+        ] {
+            assert!(
+                is_retired_endpoint(AiProviderType::GithubCopilot, retired_ep),
+                "expected retired endpoint to match: {retired_ep}"
+            );
+        }
+        assert!(!is_retired_endpoint(
+            AiProviderType::GithubCopilot,
+            "https://api.githubcopilot.com"
+        ));
+        assert!(!is_retired_endpoint(
+            AiProviderType::OpenAi,
+            "https://models.github.ai/inference"
+        ));
+
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            r#"{"activeProvider":"github_copilot","providers":{"github_copilot":{"enabled":true,"endpoint":"https://models.github.ai/inference","model":"gpt-5.4-mini"}}}"#,
+        )
+        .unwrap();
+        let config = AiConfig::load_with(dir.path(), &MemorySecretStore::default()).unwrap();
+        let gh = &config.providers[&AiProviderType::GithubCopilot];
+        assert!(gh.endpoint.is_none());
+        assert_eq!(gh.model.as_deref(), Some("gpt-6-luna"));
+
+        for old_model in ["gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-4o", "o1-mini"] {
+            assert_eq!(
+                migrate_retired_model(AiProviderType::GithubCopilot, old_model),
+                Some("gpt-6-luna")
+            );
+        }
     }
 }

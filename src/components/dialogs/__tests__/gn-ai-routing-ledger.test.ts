@@ -192,4 +192,22 @@ describe('gn-ai-routing-ledger', () => {
     )!;
     expect(mergeInput.hasAttribute('list')).to.be.false;
   });
+
+  it('refreshes on ai-settings-changed while connected and unsubscribes on disconnect', async () => {
+    const el = await fixture<GnAiRoutingLedger>(
+      html`<gn-ai-routing-ledger></gn-ai-routing-ledger>`,
+    );
+    await el.updateComplete;
+    const countBefore = invokedCommands.filter((c) => c.command === 'get_ai_ledger').length;
+
+    window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+    await Promise.resolve();
+    const countAfter = invokedCommands.filter((c) => c.command === 'get_ai_ledger').length;
+    expect(countAfter).to.equal(countBefore + 1);
+
+    el.remove();
+    window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+    await Promise.resolve();
+    expect(invokedCommands.filter((c) => c.command === 'get_ai_ledger').length).to.equal(countAfter);
+  });
 });

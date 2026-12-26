@@ -226,6 +226,57 @@ describe('app-shell settings tab integration', () => {
       (el as any).handleShowFileHistory(new CustomEvent('show-file-history', { detail: { filePath: 'a.txt' } }));
     }, 'handleShowFileHistory');
 
+    assertDeactivates(() => {
+      el.handleToggleSearch();
+    }, 'handleToggleSearch');
+
+    assertDeactivates(() => {
+      (el as any).handleSearchChange(
+        new CustomEvent('search-change', {
+          detail: {
+            filter: {
+              query: 'fix',
+              author: '',
+              dateFrom: '',
+              dateTo: '',
+              filePath: '',
+              branch: '',
+              searchMode: 'all',
+            },
+          },
+        }),
+      );
+    }, 'handleSearchChange active filter');
+
+    // Empty search filter does not force-close Settings
+    (el as any).openSettings();
+    (el as any).handleSearchChange(
+      new CustomEvent('search-change', {
+        detail: {
+          filter: {
+            query: '',
+            author: '',
+            dateFrom: '',
+            dateTo: '',
+            filePath: '',
+            branch: '',
+            searchMode: 'all',
+          },
+        },
+      }),
+    );
+    expect((el as any).settingsActive).to.be.true;
+
+    // Opening a same-repo file from workspace search deactivates Settings and shows blame
+    await (el as any).handleWorkspaceOpenRepoFile(
+      new CustomEvent('open-repo-file', {
+        detail: { repoPath: '/repo/alpha', filePath: 'README.md', lineNumber: 1 },
+      }),
+    );
+    expect((el as any).settingsActive).to.be.false;
+    expect((el as any).blameFile).to.equal('README.md');
+    dialogs.close('blame');
+
     // revealCommitInGraph & jumpToHeadInGraph wait for center pane to unhide when invoked from Settings
     const graphEvents: Array<{ fn: string; panelHidden: boolean }> = [];
     const centerPanel = () => el.shadowRoot!.querySelector<HTMLElement>('main.center-panel:not(.settings-pane)')!;

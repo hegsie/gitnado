@@ -84,7 +84,7 @@ impl AiProviderType {
             AiProviderType::LmStudio => "local-model",
             AiProviderType::OpenAi => "gpt-5.4-mini",
             AiProviderType::Anthropic => "claude-haiku-5-5",
-            AiProviderType::GithubCopilot => "gpt-5.4-mini",
+            AiProviderType::GithubCopilot => "gpt-6-luna",
             AiProviderType::GoogleGemini => "gemini-3.5-flash-lite",
             AiProviderType::LocalInference => "local",
         }
@@ -702,7 +702,18 @@ impl AiService {
     /// at all (the embedded model) never leaves the machine and stays usable
     /// with offline mode on — that is the whole point of running one.
     pub fn provider_network_allowed(&self, provider_type: AiProviderType) -> bool {
-        crate::services::security::endpoint_allowed(&self.endpoint_for(provider_type))
+        let endpoint = self.endpoint_for(provider_type);
+        if !crate::services::security::endpoint_allowed(&endpoint) {
+            return false;
+        }
+        if provider_type == AiProviderType::GithubCopilot
+            && providers::github_copilot::uses_github_token_exchange(&endpoint)
+        {
+            return crate::services::security::endpoint_allowed(
+                providers::github_copilot::COPILOT_TOKEN_EXCHANGE_URL,
+            );
+        }
+        true
     }
 
     /// The endpoint of the provider chosen in Settings, or `None` when nothing
@@ -1636,14 +1647,13 @@ mod tests {
         );
         let state: AiState = Arc::new(RwLock::new(svc));
 
-        // Replicate test_ai_provider: clone handle under read lock, then drop lock before awaiting verify_connection
+        // Invoke the production test_ai_provider_in path directly so any regression
+        // that holds the AiState read lock across verify_connection().await fails this test.
         let state_for_verify = state.clone();
         let verify_task = tokio::spawn(async move {
-            let provider = {
-                let guard = state_for_verify.read().await;
-                guard.provider_handle(AiProviderType::OpenAi).unwrap()
-            };
-            provider.verify_connection().await.unwrap()
+            crate::commands::ai::test_ai_provider_in(&state_for_verify, AiProviderType::OpenAi)
+                .await
+                .unwrap()
         });
 
         entered.notified().await;

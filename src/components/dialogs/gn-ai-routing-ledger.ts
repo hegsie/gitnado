@@ -288,9 +288,19 @@ export class GnAiRoutingLedger extends LitElement {
   };
   @state() private expandedEntryIds: Set<number> = new Set();
 
+  private readonly handleAiSettingsChanged = (): void => {
+    void this.refreshAll();
+  };
+
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener('ai-settings-changed', this.handleAiSettingsChanged);
     void this.refreshAll();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener('ai-settings-changed', this.handleAiSettingsChanged);
   }
 
   public async refreshAll(): Promise<void> {

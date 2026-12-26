@@ -5201,6 +5201,7 @@ export class AppShell extends LitElement {
   }
 
   handleToggleSearch(): void {
+    this.activateRepositoryCenterPane();
     const toolbar = this.shadowRoot?.querySelector('gn-toolbar');
     if (toolbar) {
       (toolbar as HTMLElement).dispatchEvent(new CustomEvent('focus-search'));
@@ -5217,6 +5218,7 @@ export class AppShell extends LitElement {
       <main id=${this.settingsActive ? 'main-content' : nothing}
         class="center-panel settings-pane" ?hidden=${!this.settingsActive} tabindex="-1">
         <gn-settings-dialog
+          .active=${this.settingsActive}
           @close=${this.handleCloseSettings}
           @open-profile-manager=${() => { dialogs.open('profileManager'); }}
         ></gn-settings-dialog>
@@ -5235,7 +5237,7 @@ export class AppShell extends LitElement {
     this.blameCommitOid = null;
   }
 
-  private handleShowBlame(e: CustomEvent<{ filePath: string; commitOid?: string }>): void {
+  private openBlameForFile(filePath: string, commitOid?: string): void {
     this.activateRepositoryCenterPane();
     // A fourth app-shell-owned gesture that unmounts the diff pane, and so the
     // inline editor with it — same teardown as the × and a tab switch.
@@ -5245,9 +5247,13 @@ export class AppShell extends LitElement {
     this.diffFile = null;
     this.diffCommitFile = null;
     // Open blame
-    this.blameFile = e.detail.filePath;
-    this.blameCommitOid = e.detail.commitOid ?? null;
+    this.blameFile = filePath;
+    this.blameCommitOid = commitOid ?? null;
     dialogs.open('blame');
+  }
+
+  private handleShowBlame(e: CustomEvent<{ filePath: string; commitOid?: string }>): void {
+    this.openBlameForFile(e.detail.filePath, e.detail.commitOid);
   }
 
   openSearchDialog(mode: SearchDialogMode): void {
@@ -5285,6 +5291,10 @@ export class AppShell extends LitElement {
     // repo's filter on switch, dimming the new repo's graph for a query the
     // user never applied to it.
     this.searchFilter = e.detail.filter;
+    const { query, author, dateFrom, dateTo, filePath, branch } = e.detail.filter;
+    if ([query, author, dateFrom, dateTo, filePath, branch].some(Boolean)) {
+      this.activateRepositoryCenterPane();
+    }
   }
 
   /**
@@ -6157,10 +6167,8 @@ export class AppShell extends LitElement {
         }
       }
 
-      // Show blame view for the file
-      this.blameFile = filePath;
-      this.blameCommitOid = null;
-      dialogs.open('blame');
+      // Show blame view for the file (ensures Settings tab yields to the repo pane)
+      this.openBlameForFile(filePath);
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Failed to open repository', 'error');
     }

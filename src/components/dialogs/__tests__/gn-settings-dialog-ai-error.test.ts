@@ -5,7 +5,7 @@
  * stale aiError banner at the start, matching every sibling AI handler.
  */
 
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 
 type MockInvoke = (command: string, args?: unknown) => Promise<unknown>;
 
@@ -191,6 +191,7 @@ describe('gn-settings-dialog AI error reset', () => {
       'delete_model',
       'load_model',
       'unload_model',
+      'import_custom_model',
     ]);
     (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
       async (command: string, args?: unknown) => {
@@ -208,6 +209,7 @@ describe('gn-settings-dialog AI error reset', () => {
         handleDeleteModel: (id: string) => Promise<void>;
         handleLoadModel: (id: string) => Promise<void>;
         handleUnloadModel: () => Promise<void>;
+        handleImportCustomModel: (path?: string) => Promise<void>;
       };
 
       await internal.handleDownloadModel('m1');
@@ -220,6 +222,150 @@ describe('gn-settings-dialog AI error reset', () => {
       expect(internal.localAiError).to.equal('Failed to load model');
       await internal.handleUnloadModel();
       expect(internal.localAiError).to.equal('Failed to unload model');
+      await internal.handleImportCustomModel('/tmp/model.gguf');
+      expect(internal.localAiError).to.equal('Failed to import model');
+    } finally {
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
+  });
+
+  it('refreshes local AI status when unload succeeds before a failed deleteModel', async () => {
+    const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+      .__TAURI_INTERNALS__.invoke;
+    let modelStatus: string = 'ready';
+    let getStatusCalls = 0;
+    (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+      async (command: string, args?: unknown) => {
+        if (command === 'get_model_status') {
+          getStatusCalls++;
+          return modelStatus;
+        }
+        if (command === 'get_loaded_model_name') {
+          return modelStatus === 'ready' ? 'Model One' : null;
+        }
+        if (command === 'get_downloaded_models') {
+          return [{ id: 'm1', displayName: 'Model One', sizeBytes: 10, path: '/m1', status: 'ready' }];
+        }
+        if (command === 'unload_model') {
+          modelStatus = 'unloaded';
+          return null;
+        }
+        if (command === 'delete_model') {
+          throw { code: 'IO_ERROR', message: 'file locked' };
+        }
+        return prevInvoke(command, args);
+      };
+    try {
+      const el = await createComponent();
+      const internal = el as unknown as {
+        localAiError: string | null;
+        localModelStatus: string;
+        handleDeleteModel: (id: string) => Promise<void>;
+      };
+      await waitUntil(() => internal.localModelStatus === 'ready');
+      const callsBefore = getStatusCalls;
+      await internal.handleDeleteModel('m1');
+      expect(internal.localAiError).to.equal('file locked');
+      expect(getStatusCalls).to.be.greaterThan(callsBefore);
+      expect(internal.localModelStatus).to.equal('unloaded');
+    } finally {
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
+  });
+
+  it('discards stale in-flight handleTestProvider results after key save/remove and isolates concurrent tests', async () => {
+    const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+      .__TAURI_INTERNALS__.invoke;
+    const pendingTests: Array<{ provider: string; resolve: (val: boolean) => void }> = [];
+    let failSaveKey: boolean | 'empty' = false;
+    let failSetModel: boolean | 'empty' = false;
+    (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+      async (command: string, args?: unknown) => {
+        if (command === 'test_ai_provider') {
+          const { providerType } = args as { providerType: string };
+          return new Promise<boolean>((resolve) => {
+            pendingTests.push({ provider: providerType, resolve });
+          });
+        }
+        if (command === 'set_ai_api_key') {
+          if (failSaveKey) {
+            throw { code: 'KEY_ERR', message: failSaveKey === 'empty' ? '' : 'key save failed' };
+          }
+          return null;
+        }
+        if (command === 'set_ai_model') {
+          if (failSetModel) {
+            throw { code: 'MODEL_ERR', message: failSetModel === 'empty' ? '' : 'model save failed' };
+          }
+          return null;
+        }
+        return prevInvoke(command, args);
+      };
+    try {
+      const el = await createComponent();
+      const internal = el as unknown as {
+        aiError: string | null;
+        testingProvider: string | null;
+        apiKeyInputs: Record<string, string>;
+        providerTestStatus: Record<string, string>;
+        handleTestProvider: (p: string) => Promise<void>;
+        handleSaveApiKey: (p: string) => Promise<void>;
+        handleRemoveApiKey: (p: string) => Promise<void>;
+        handleModelChange: (p: string, m: string) => Promise<void>;
+      };
+
+      // Start OpenAI test, then save a new OpenAI key while test is in flight
+      const openAiTestPromise = internal.handleTestProvider('open_ai');
+      await waitUntil(() => pendingTests.length === 1);
+      internal.apiKeyInputs = { ...internal.apiKeyInputs, open_ai: 'sk-new' };
+      await internal.handleSaveApiKey('open_ai');
+      expect(internal.providerTestStatus.open_ai).to.equal('untested');
+
+      // Resolving the stale test as failed must NOT overwrite 'untested' or set aiError
+      pendingTests.shift()!.resolve(false);
+      await openAiTestPromise;
+      expect(internal.providerTestStatus.open_ai).to.equal('untested');
+      expect(internal.aiError).to.be.null;
+
+      // Concurrent tests: OpenAI starts, then Anthropic starts; OpenAI finishes first
+      // without clearing testingProvider === 'anthropic'
+      const p1 = internal.handleTestProvider('open_ai');
+      await waitUntil(() => pendingTests.length === 1);
+      const p2 = internal.handleTestProvider('anthropic');
+      await waitUntil(() => pendingTests.length === 2);
+      expect(internal.testingProvider).to.equal('anthropic');
+      pendingTests.shift()!.resolve(true);
+      await p1;
+      expect(internal.testingProvider).to.equal('anthropic');
+      expect(internal.providerTestStatus.open_ai).to.equal('success');
+
+      // Remove Anthropic key while its test is in flight
+      await internal.handleRemoveApiKey('anthropic');
+      pendingTests.shift()!.resolve(false);
+      await p2;
+      expect(internal.providerTestStatus.anthropic).to.equal('untested');
+      expect(internal.testingProvider).to.be.null;
+
+      // Verify empty error fallbacks for handleSaveApiKey & handleModelChange
+      failSaveKey = 'empty';
+      internal.apiKeyInputs = { ...internal.apiKeyInputs, open_ai: 'sk-fail' };
+      await internal.handleSaveApiKey('open_ai');
+      expect(internal.aiError).to.equal('Failed to save API key');
+
+      failSetModel = 'empty';
+      await internal.handleModelChange('open_ai', 'gpt-5.4-mini');
+      expect(internal.aiError).to.equal('Failed to set model');
+
+      // Verify empty BLOCKED refusal message fallback in handleTestProvider
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string, args?: unknown) => {
+          if (command === 'test_ai_provider') {
+            throw { code: 'BLOCKED', message: '' };
+          }
+          return prevInvoke(command, args);
+        };
+      await internal.handleTestProvider('open_ai');
+      expect(internal.aiError).to.equal('Blocked by security settings');
     } finally {
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
     }

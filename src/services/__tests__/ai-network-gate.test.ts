@@ -40,6 +40,8 @@ let providerListing: Array<{ providerType: string; endpoint: string }> = [];
 import { expect } from '@open-wc/testing';
 import * as aiService from '../ai.service.ts';
 import type { AiProviderType } from '../ai.service.ts';
+import * as aiExplainService from '../ai-explain.service.ts';
+import * as aiReviewService from '../ai-review.service.ts';
 import { settingsStore } from '../../stores/settings.store.ts';
 
 /**
@@ -628,6 +630,77 @@ describe('providerNetworkBlockReason', () => {
       settingsStore.setState({ offlineMode: false, remoteAllowlist: [] });
       expect(aiService.providerNetworkBlockReason(CLOUD)).to.equal(null);
     } finally {
+      settingsStore.setState({ offlineMode: false, remoteAllowlist: [] });
+    }
+  });
+
+  it('requires both api.githubcopilot.com and api.github.com for GitHub Copilot token exchange across all AI gates', async () => {
+    const prevActive = activeProvider;
+    const prevListing = providerListing;
+    activeProvider = 'github_copilot';
+    providerListing = [
+      { providerType: 'github_copilot', endpoint: 'https://api.githubcopilot.com' },
+    ];
+    try {
+      // Allowlisting only api.githubcopilot.com blocks token exchange to api.github.com
+      settingsStore.setState({
+        offlineMode: false,
+        remoteAllowlist: ['api.githubcopilot.com'],
+      });
+
+      expect(
+        aiService.providerNetworkBlockReason(
+          'https://api.githubcopilot.com',
+          { offlineMode: false, remoteAllowlist: ['api.githubcopilot.com'] },
+          'github_copilot',
+        ),
+      ).to.equal('allowlist');
+
+      const testBlocked = await aiService.testAiProvider('github_copilot');
+      expect(testBlocked.success).to.be.false;
+      expect(testBlocked.error?.code).to.equal('BLOCKED');
+      expect(testBlocked.error?.message).to.include('api.github.com');
+
+      const explainBlocked = await aiExplainService.guardAiRequest();
+      expect(explainBlocked?.success).to.be.false;
+      expect(explainBlocked?.error?.code).to.equal('BLOCKED');
+      expect(explainBlocked?.error?.message).to.include('api.github.com');
+
+      const reviewBlocked = await aiReviewService.reviewBranchDiff('/repo', 'main');
+      expect(reviewBlocked.success).to.be.false;
+      expect(reviewBlocked.error?.code).to.equal('BLOCKED');
+      expect(reviewBlocked.error?.message).to.include('api.github.com');
+
+      // Allowlisting both hosts permits all three gates and providerNetworkBlockReason
+      settingsStore.setState({
+        offlineMode: false,
+        remoteAllowlist: ['api.githubcopilot.com', 'api.github.com'],
+      });
+      expect(
+        aiService.providerNetworkBlockReason(
+          'https://api.githubcopilot.com',
+          { offlineMode: false, remoteAllowlist: ['api.githubcopilot.com', 'api.github.com'] },
+          'github_copilot',
+        ),
+      ).to.equal(null);
+      expect(await aiExplainService.guardAiRequest()).to.equal(null);
+      const testAllowed = await aiService.testAiProvider('github_copilot');
+      expect(testAllowed.error?.code).to.not.equal('BLOCKED');
+      const reviewAllowed = await aiReviewService.reviewBranchDiff('/repo', 'main');
+      expect(reviewAllowed.error?.code).to.not.equal('BLOCKED');
+
+      // Offline mode blocks explain and review gates before any token exchange check
+      settingsStore.setState({ offlineMode: true, remoteAllowlist: [] });
+      expect((await aiExplainService.guardAiRequest())?.error?.code).to.equal('BLOCKED');
+      expect((await aiReviewService.reviewBranchDiff('/repo', 'main')).error?.code).to.equal('BLOCKED');
+
+      // Allowlist excluding the primary endpoint blocks explain and review gates on primary endpoint
+      settingsStore.setState({ offlineMode: false, remoteAllowlist: ['example.com'] });
+      expect((await aiExplainService.guardAiRequest())?.error?.message).to.include('api.githubcopilot.com');
+      expect((await aiReviewService.reviewBranchDiff('/repo', 'main')).error?.message).to.include('api.githubcopilot.com');
+    } finally {
+      activeProvider = prevActive;
+      providerListing = prevListing;
       settingsStore.setState({ offlineMode: false, remoteAllowlist: [] });
     }
   });

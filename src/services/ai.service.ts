@@ -223,6 +223,19 @@ function aiBlockedResult<T>(
  *   Omitted means "whichever provider is active".
  * @returns null when the call may proceed, or the refusal to return as-is.
  */
+const COPILOT_TOKEN_EXCHANGE_URL = 'https://api.github.com/copilot_internal/v2/token';
+
+function usesCopilotTokenExchange(
+  provider: AiProviderType,
+  endpoint: string | null | undefined,
+): boolean {
+  return (
+    provider === 'github_copilot' &&
+    Boolean(endpoint) &&
+    endpointHost(endpoint!) === 'api.githubcopilot.com'
+  );
+}
+
 async function checkAiNetworkAllowed<T>(
   providerType?: AiProviderType,
 ): Promise<CommandResult<T> | null> {
@@ -271,8 +284,16 @@ async function checkAiNetworkAllowed<T>(
   // with offline mode on, which is the whole point of running one.
   if (endpoint !== null && isLoopbackEndpoint(endpoint)) return null;
   const reason = await checkOutboundHostAllowed(endpoint);
-  if (!reason) return null;
-  return aiBlockedResult<T>(reason === 'allowlist' ? 'allowlist' : 'offline', provider, endpoint);
+  if (reason) {
+    return aiBlockedResult<T>(reason === 'allowlist' ? 'allowlist' : 'offline', provider, endpoint);
+  }
+  if (usesCopilotTokenExchange(provider, endpoint)) {
+    const exchangeReason = await checkOutboundHostAllowed(COPILOT_TOKEN_EXCHANGE_URL);
+    if (exchangeReason) {
+      return aiBlockedResult<T>('allowlist', provider, COPILOT_TOKEN_EXCHANGE_URL);
+    }
+  }
+  return null;
 }
 
 /**
@@ -384,6 +405,7 @@ export type AiNetworkPolicy = Pick<SettingsState, 'offlineMode' | 'remoteAllowli
 export function providerNetworkBlockReason(
   endpoint: string | null | undefined,
   policy: AiNetworkPolicy = settingsStore.getState(),
+  providerType?: AiProviderType,
 ): AiProviderBlockReason | null {
   const target = (endpoint ?? '').trim();
   if (isLoopbackEndpoint(target)) return null;
@@ -393,7 +415,17 @@ export function providerNetworkBlockReason(
   // it lives beside the avatar policy because that was the first surface to
   // need it outside the gate, and a second copy of the matching is precisely
   // how these two came to disagree before.
-  return allowlistPermits(endpointHost(target), policy.remoteAllowlist) ? null : 'allowlist';
+  if (!allowlistPermits(endpointHost(target), policy.remoteAllowlist)) {
+    return 'allowlist';
+  }
+  if (
+    providerType &&
+    usesCopilotTokenExchange(providerType, target) &&
+    !allowlistPermits(endpointHost(COPILOT_TOKEN_EXCHANGE_URL), policy.remoteAllowlist)
+  ) {
+    return 'allowlist';
+  }
+  return null;
 }
 
 /**

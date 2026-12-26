@@ -1,13 +1,53 @@
 //! GitHub Copilot AI provider
 //!
-//! Uses the GitHub Copilot OpenAI-compatible API (`api.githubcopilot.com`, or a
-//! custom OpenAI-compatible gateway URL) authenticated with a GitHub token.
+//! Uses the GitHub Copilot API (`api.githubcopilot.com`, or a custom
+//! OpenAI-compatible gateway URL). Against `api.githubcopilot.com`, exchanges
+//! the configured GitHub token for a short-lived Copilot session token at
+//! `https://api.github.com/copilot_internal/v2/token` and caches it until
+//! expiry.
 
 use crate::services::ai::{
     AiProvider, AiProviderType, GeneratedCommitMessage, COMMIT_MESSAGE_PROMPT,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex;
+
+/// GitHub internal endpoint that exchanges a GitHub token for a short-lived
+/// Copilot session token accepted by `api.githubcopilot.com`.
+pub const COPILOT_TOKEN_EXCHANGE_URL: &str = "https://api.github.com/copilot_internal/v2/token";
+
+const EDITOR_VERSION: &str = concat!("gitnado/", env!("CARGO_PKG_VERSION"));
+const EDITOR_PLUGIN_VERSION: &str = concat!("gitnado-copilot/", env!("CARGO_PKG_VERSION"));
+const COPILOT_USER_AGENT: &str = concat!("Gitnado/", env!("CARGO_PKG_VERSION"));
+const TOKEN_EXPIRY_MARGIN_SECS: u64 = 60;
+
+/// Returns true when `endpoint` targets GitHub's official Copilot gateway and
+/// therefore requires exchanging a GitHub token at [`COPILOT_TOKEN_EXCHANGE_URL`].
+pub fn uses_github_token_exchange(endpoint: &str) -> bool {
+    reqwest::Url::parse(endpoint.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.githubcopilot.com")))
+        .unwrap_or(false)
+}
+
+#[derive(Deserialize)]
+struct CopilotTokenResponse {
+    token: String,
+    expires_at: u64,
+}
+
+#[derive(Clone)]
+struct CachedCopilotToken {
+    token: String,
+    expires_at: u64,
+}
+
+enum SessionTokenOutcome {
+    Token(String),
+    Unauthorized,
+}
 
 /// OpenAI-style chat completion request
 #[derive(Serialize)]
@@ -43,28 +83,55 @@ struct ResponseMessage {
     content: String,
 }
 
-/// GitHub Copilot available models (curated current selection)
+/// GitHub Copilot available Chat models (GA selection)
 const COPILOT_MODELS: &[&str] = &[
-    "gpt-5.4-mini",
-    "gpt-5.4-nano",
-    "gpt-5.4",
-    "claude-sonnet-5-6",
-    "gemini-4-neon",
+    "gpt-6-luna",
+    "gpt-6.1-terra",
+    "gpt-6.2-sol",
+    "gpt-6.3-astra",
+    "claude-haiku-5.5",
+    "claude-sonnet-5.5",
+    "claude-opus-5.5",
+    "gpt-5.3-codex",
 ];
 
 /// GitHub Copilot provider implementation
 pub struct GithubCopilotProvider {
     endpoint: String,
     api_key: Option<String>,
+    token_exchange_url: Option<String>,
+    cached_session: Mutex<Option<CachedCopilotToken>>,
     client: reqwest::Client,
 }
 
 impl GithubCopilotProvider {
     /// Create a new GitHub Copilot provider
     pub fn new(endpoint: String, api_key: Option<String>) -> Self {
+        let token_exchange_url = if uses_github_token_exchange(&endpoint) {
+            Some(COPILOT_TOKEN_EXCHANGE_URL.to_string())
+        } else {
+            None
+        };
         Self {
             endpoint,
             api_key,
+            token_exchange_url,
+            cached_session: Mutex::new(None),
+            client: super::build_ai_http_client(),
+        }
+    }
+
+    #[cfg(test)]
+    fn new_with_token_exchange(
+        endpoint: String,
+        token_exchange_url: String,
+        api_key: Option<String>,
+    ) -> Self {
+        Self {
+            endpoint,
+            api_key,
+            token_exchange_url: Some(token_exchange_url),
+            cached_session: Mutex::new(None),
             client: super::build_ai_http_client(),
         }
     }
@@ -77,6 +144,137 @@ impl GithubCopilotProvider {
     /// Build the models catalog endpoint URL used for lightweight token verification
     fn models_url(&self) -> String {
         format!("{}/models", self.endpoint.trim_end_matches('/'))
+    }
+
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    /// Resolve a bearer token for the Copilot gateway. When talking to
+    /// `api.githubcopilot.com`, exchanges the stored GitHub token at
+    /// `api.github.com/copilot_internal/v2/token` and caches the short-lived
+    /// session token until expiry.
+    async fn resolve_bearer_token(
+        &self,
+        github_token: &str,
+        force_refresh: bool,
+    ) -> Result<SessionTokenOutcome, String> {
+        let Some(exchange_url) = self.token_exchange_url.as_deref() else {
+            return Ok(SessionTokenOutcome::Token(github_token.to_string()));
+        };
+
+        let mut cache = self.cached_session.lock().await;
+        if !force_refresh {
+            if let Some(cached) = cache.as_ref() {
+                if cached.expires_at > Self::now_secs().saturating_add(TOKEN_EXPIRY_MARGIN_SECS) {
+                    return Ok(SessionTokenOutcome::Token(cached.token.clone()));
+                }
+            }
+        } else {
+            *cache = None;
+        }
+
+        crate::services::security::guard_endpoint(exchange_url).map_err(|e| e.to_string())?;
+        let auth_header = super::sensitive_header(&format!("token {}", github_token))?;
+        let response = self
+            .client
+            .get(exchange_url)
+            .header("Authorization", auth_header)
+            .header("Accept", "application/json")
+            .header("Editor-Version", EDITOR_VERSION)
+            .header("Editor-Plugin-Version", EDITOR_PLUGIN_VERSION)
+            .header("User-Agent", COPILOT_USER_AGENT)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to exchange GitHub Copilot token: {}", e))?;
+
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            || response.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            *cache = None;
+            return Ok(SessionTokenOutcome::Unauthorized);
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "GitHub Copilot token exchange returned {}",
+                response.status()
+            ));
+        }
+
+        let payload: CopilotTokenResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse GitHub Copilot token response: {}", e))?;
+        if payload.token.trim().is_empty() {
+            return Err("GitHub Copilot token exchange returned an empty session token".to_string());
+        }
+
+        *cache = Some(CachedCopilotToken {
+            token: payload.token.clone(),
+            expires_at: payload.expires_at,
+        });
+        Ok(SessionTokenOutcome::Token(payload.token))
+    }
+
+    async fn send_chat_completion(
+        &self,
+        request_body: &ChatCompletionRequest,
+        timeout_secs: u64,
+    ) -> Result<ChatCompletionResponse, String> {
+        let github_token = self.api_key.as_deref().ok_or(
+            "GitHub Copilot token not configured. Sign in with a GitHub account that has an active Copilot subscription.",
+        )?;
+
+        for attempt in 0..2 {
+            let bearer = match self.resolve_bearer_token(github_token, attempt > 0).await? {
+                SessionTokenOutcome::Token(t) => t,
+                SessionTokenOutcome::Unauthorized => {
+                    return Err(
+                        "GitHub Copilot token exchange was rejected (401/403). Verify your GitHub token and Copilot subscription."
+                            .to_string(),
+                    );
+                }
+            };
+            let auth_header = super::sensitive_header(&format!("Bearer {}", bearer))?;
+
+            let response = self
+                .client
+                .post(self.chat_url())
+                .header("Authorization", auth_header)
+                .header("Copilot-Integration-Id", "gitnado")
+                .header("Editor-Version", EDITOR_VERSION)
+                .header("Editor-Plugin-Version", EDITOR_PLUGIN_VERSION)
+                .header("Content-Type", "application/json")
+                .json(request_body)
+                .timeout(std::time::Duration::from_secs(timeout_secs))
+                .send()
+                .await
+                .map_err(|e| format!("Failed to connect to GitHub Copilot: {}", e))?;
+
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED
+                && self.token_exchange_url.is_some()
+                && attempt == 0
+            {
+                continue;
+            }
+
+            if !response.status().is_success() {
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                return Err(format!("GitHub Copilot API error ({}): {}", status, body));
+            }
+
+            return response
+                .json()
+                .await
+                .map_err(|e| format!("Failed to parse GitHub Copilot response: {}", e));
+        }
+
+        Err("GitHub Copilot API returned 401 Unauthorized after refreshing session token".to_string())
     }
 }
 
@@ -96,31 +294,46 @@ impl AiProvider for GithubCopilotProvider {
     }
 
     async fn verify_connection(&self) -> Result<bool, String> {
-        let Some(api_key) = self.api_key.as_deref() else {
+        let Some(github_token) = self.api_key.as_deref() else {
             return Ok(false);
         };
-        let auth_header = super::sensitive_header(&format!("Bearer {}", api_key))?;
 
-        let response = self
-            .client
-            .get(self.models_url())
-            .header("Authorization", auth_header)
-            .header("Copilot-Integration-Id", "gitnado")
-            .header("Editor-Version", concat!("gitnado/", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to connect to GitHub Copilot: {}", e))?;
+        for attempt in 0..2 {
+            let bearer = match self.resolve_bearer_token(github_token, attempt > 0).await? {
+                SessionTokenOutcome::Token(t) => t,
+                SessionTokenOutcome::Unauthorized => return Ok(false),
+            };
+            let auth_header = super::sensitive_header(&format!("Bearer {}", bearer))?;
 
-        if response.status().is_success() {
-            Ok(true)
-        } else if response.status() == reqwest::StatusCode::UNAUTHORIZED
-            || response.status() == reqwest::StatusCode::FORBIDDEN
-        {
-            Ok(false)
-        } else {
-            Err(format!("GitHub Copilot API returned {}", response.status()))
+            let response = self
+                .client
+                .get(self.models_url())
+                .header("Authorization", auth_header)
+                .header("Copilot-Integration-Id", "gitnado")
+                .header("Editor-Version", EDITOR_VERSION)
+                .header("Editor-Plugin-Version", EDITOR_PLUGIN_VERSION)
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+                .map_err(|e| format!("Failed to connect to GitHub Copilot: {}", e))?;
+
+            if response.status().is_success() {
+                return Ok(true);
+            } else if response.status() == reqwest::StatusCode::UNAUTHORIZED
+                && self.token_exchange_url.is_some()
+                && attempt == 0
+            {
+                continue;
+            } else if response.status() == reqwest::StatusCode::UNAUTHORIZED
+                || response.status() == reqwest::StatusCode::FORBIDDEN
+            {
+                return Ok(false);
+            } else {
+                return Err(format!("GitHub Copilot API returned {}", response.status()));
+            }
         }
+
+        Ok(false)
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
@@ -133,12 +346,6 @@ impl AiProvider for GithubCopilotProvider {
         diff: &str,
         model: Option<&str>,
     ) -> Result<GeneratedCommitMessage, String> {
-        let api_key = self
-            .api_key
-            .as_ref()
-            .ok_or("GitHub token not configured. Create a token at github.com/settings/tokens")?;
-        let auth_header = super::sensitive_header(&format!("Bearer {}", api_key))?;
-
         let model_name = model.unwrap_or(AiProviderType::GithubCopilot.default_model());
 
         let messages = vec![
@@ -159,29 +366,7 @@ impl AiProvider for GithubCopilotProvider {
             temperature: 0.3,
         };
 
-        let response = self
-            .client
-            .post(self.chat_url())
-            .header("Authorization", auth_header)
-            .header("Copilot-Integration-Id", "gitnado")
-            .header("Editor-Version", concat!("gitnado/", env!("CARGO_PKG_VERSION")))
-            .header("Content-Type", "application/json")
-            .json(&request_body)
-            .timeout(std::time::Duration::from_secs(60))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to connect to GitHub Copilot: {}", e))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("GitHub Copilot API error ({}): {}", status, body));
-        }
-
-        let result: ChatCompletionResponse = response
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse GitHub Copilot response: {}", e))?;
+        let result = self.send_chat_completion(&request_body, 60).await?;
 
         let content = result
             .choices
@@ -200,12 +385,6 @@ impl AiProvider for GithubCopilotProvider {
         model: Option<&str>,
         max_tokens: Option<u32>,
     ) -> Result<String, String> {
-        let api_key = self
-            .api_key
-            .as_ref()
-            .ok_or("GitHub token not configured. Create a token at github.com/settings/tokens")?;
-        let auth_header = super::sensitive_header(&format!("Bearer {}", api_key))?;
-
         let model_name = model.unwrap_or(AiProviderType::GithubCopilot.default_model());
 
         let messages = vec![
@@ -226,29 +405,7 @@ impl AiProvider for GithubCopilotProvider {
             temperature: 0.2,
         };
 
-        let response = self
-            .client
-            .post(self.chat_url())
-            .header("Authorization", auth_header)
-            .header("Copilot-Integration-Id", "gitnado")
-            .header("Editor-Version", concat!("gitnado/", env!("CARGO_PKG_VERSION")))
-            .header("Content-Type", "application/json")
-            .json(&request_body)
-            .timeout(std::time::Duration::from_secs(120))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to connect to GitHub Copilot: {}", e))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("GitHub Copilot API error ({}): {}", status, body));
-        }
-
-        let result: ChatCompletionResponse = response
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse GitHub Copilot response: {}", e))?;
+        let result = self.send_chat_completion(&request_body, 120).await?;
 
         result
             .choices
@@ -342,16 +499,22 @@ mod tests {
 
     #[test]
     fn test_copilot_models() {
-        assert!(COPILOT_MODELS.contains(&"gpt-5.4-mini"));
-        assert!(COPILOT_MODELS.contains(&"gpt-5.4-nano"));
-        assert!(COPILOT_MODELS.contains(&"claude-sonnet-5-6"));
-        assert!(COPILOT_MODELS.contains(&"gemini-4-neon"));
+        assert!(COPILOT_MODELS.contains(&"gpt-6-luna"));
+        assert!(COPILOT_MODELS.contains(&"gpt-6.1-terra"));
+        assert!(COPILOT_MODELS.contains(&"gpt-6.3-astra"));
+        assert!(COPILOT_MODELS.contains(&"claude-sonnet-5.5"));
+        assert!(!COPILOT_MODELS.contains(&"gpt-5.4-mini"));
+        assert!(!COPILOT_MODELS.contains(&"gpt-5.4-nano"));
         assert!(!COPILOT_MODELS.contains(&"o1-preview"));
         assert!(!COPILOT_MODELS.contains(&"o1-mini"));
+        assert!(uses_github_token_exchange("https://api.githubcopilot.com"));
+        assert!(uses_github_token_exchange("https://API.GITHUBCOPILOT.COM/v1"));
+        assert!(!uses_github_token_exchange("https://proxy.corp.internal/v1"));
     }
 
     #[tokio::test]
     async fn test_verify_connection_checks_token_against_models_endpoint() {
+        let _guard = crate::services::security::test_support::no_policy();
         let missing = GithubCopilotProvider::new("http://127.0.0.1:1".to_string(), None);
         assert!(!missing.verify_connection().await.unwrap());
 
@@ -359,10 +522,11 @@ mod tests {
         let ok_provider = GithubCopilotProvider::new(ok_url, Some("ghp_valid".to_string()));
         assert!(ok_provider.verify_connection().await.unwrap());
         let raw_req = ok_req.await.unwrap();
+        let lower = raw_req.to_ascii_lowercase();
         assert!(raw_req.starts_with("GET /models "));
-        assert!(raw_req
-            .to_ascii_lowercase()
-            .contains("authorization: bearer ghp_valid"));
+        assert!(lower.contains("authorization: bearer ghp_valid"));
+        assert!(lower.contains("editor-plugin-version:"));
+        assert!(lower.contains("editor-version:"));
 
         for status in ["401 Unauthorized", "403 Forbidden"] {
             let (url, _) = spawn_status_server(status, "").await;
@@ -396,6 +560,96 @@ mod tests {
         let unreachable =
             GithubCopilotProvider::new("http://127.0.0.1:1".to_string(), Some("t".to_string()));
         assert!(unreachable.verify_connection().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_session_token_exchange_caches_token_and_never_sends_raw_github_token_to_gateway()
+    {
+        let _guard = crate::services::security::test_support::no_policy();
+        let exchange_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let exchange_addr = exchange_listener.local_addr().unwrap();
+        let exchange_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let exchange_count_bg = exchange_count.clone();
+        let (ex_tx, ex_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut tx = Some(ex_tx);
+            while let Ok((mut socket, _)) = exchange_listener.accept().await {
+                let raw_req = super::super::read_http_request_head(&mut socket).await;
+                exchange_count_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(sender) = tx.take() {
+                    let _ = sender.send(raw_req);
+                }
+                let exp = GithubCopilotProvider::now_secs() + 1800;
+                let body = format!(r#"{{"token":"tid=copilot_session_1","expires_at":{exp}}}"#);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_addr = gateway_listener.local_addr().unwrap();
+        let captured_gateway_reqs = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured_bg = captured_gateway_reqs.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = gateway_listener.accept().await {
+                let raw_req = super::super::read_http_request_head(&mut socket).await;
+                captured_bg.lock().await.push(raw_req.clone());
+                let body = if raw_req.starts_with("POST /chat/completions ") {
+                    r#"{"choices":[{"message":{"content":"hello world"}}]}"#
+                } else {
+                    "[]"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let provider = GithubCopilotProvider::new_with_token_exchange(
+            format!("http://{}", gateway_addr),
+            format!("http://{}/copilot_internal/v2/token", exchange_addr),
+            Some("ghu_raw_github_oauth_token".to_string()),
+        );
+
+        assert!(provider.verify_connection().await.unwrap());
+        let text = provider
+            .generate_text("sys", "user", None, Some(64))
+            .await
+            .unwrap();
+        assert_eq!(text, "hello world");
+
+        // Token exchange ran exactly once (cached for generate_text)
+        assert_eq!(exchange_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let exchange_req = ex_rx.await.unwrap().to_ascii_lowercase();
+        assert!(exchange_req.starts_with("get /copilot_internal/v2/token "));
+        assert!(exchange_req.contains("authorization: token ghu_raw_github_oauth_token"));
+        assert!(exchange_req.contains("editor-plugin-version:"));
+
+        let gw_reqs = captured_gateway_reqs.lock().await;
+        assert_eq!(gw_reqs.len(), 2);
+        for req in gw_reqs.iter() {
+            let lower = req.to_ascii_lowercase();
+            assert!(lower.contains("authorization: bearer tid=copilot_session_1"));
+            assert!(!lower.contains("ghu_raw_github_oauth_token"));
+            assert!(lower.contains("editor-plugin-version:"));
+            assert!(lower.contains("copilot-integration-id: gitnado"));
+        }
+
+        // 401 from token exchange returns Ok(false) in verify_connection
+        let (unauth_exchange_url, _) = spawn_status_server("401 Unauthorized", "").await;
+        let bad_provider = GithubCopilotProvider::new_with_token_exchange(
+            format!("http://{}", gateway_addr),
+            unauth_exchange_url,
+            Some("ghu_invalid".to_string()),
+        );
+        assert!(!bad_provider.verify_connection().await.unwrap());
     }
 
     #[test]

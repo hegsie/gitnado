@@ -2,7 +2,7 @@
 
 mod anthropic;
 mod gemini;
-mod github_copilot;
+pub(crate) mod github_copilot;
 mod local_inference;
 mod ollama;
 mod openai_compatible;

@@ -430,10 +430,17 @@ describe('settings center-pane behavior and audit fixes', () => {
     expect(closeCount).to.equal(1);
     expect(parentEscaped).to.equal(0);
 
-    // Clear button also resets search
+    // Escape while IME composition is active must be ignored
     search.value = 'Theme';
     search.dispatchEvent(new Event('input'));
     await el.updateComplete;
+    const composingEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true });
+    Object.defineProperty(composingEsc, 'isComposing', { value: true });
+    search.dispatchEvent(composingEsc);
+    await el.updateComplete;
+    expect(search.value).to.equal('Theme');
+
+    // Clear button also resets search and recomputes scroll-spy activeSection
     el.shadowRoot!.querySelector<HTMLButtonElement>('.search-clear-btn')!.click();
     await el.updateComplete;
     expect(search.value).to.equal('');
@@ -798,6 +805,117 @@ describe('settings center-pane behavior and audit fixes', () => {
       new Event('change'),
     );
     expect(setModelCalls).to.have.lengthOf(2);
+  });
+
+  it('keeps custom external tool command inputs and repo scope banner visible while filtering, and refreshes routing ledger on activation', async () => {
+    repositoryStore.getState().addRepository(repo('/repo-search'));
+    const el = await fixture<GnSettingsDialog>(html`<gn-settings-dialog></gn-settings-dialog>`);
+    await waitUntil(() => el.shadowRoot?.querySelector('#merge-tool-select') !== null);
+
+    const search = el.shadowRoot!.querySelector<HTMLInputElement>('#settings-search-input')!;
+    search.value = 'Meld';
+    search.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+
+    // Repo scope banner stays visible when External Tools has matching rows
+    const repoBanner = el.shadowRoot!.querySelector<HTMLElement>('#external-tools .repo-scope-path')!;
+    expect(repoBanner.hidden).to.be.false;
+
+    // Switching Merge Tool to Custom... under an active search keeps the newly rendered command row visible
+    const mergeSelect = el.shadowRoot!.querySelector<HTMLSelectElement>('#merge-tool-select')!;
+    mergeSelect.value = '__custom__';
+    mergeSelect.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    const cmdRow = el.shadowRoot!
+      .querySelector<HTMLInputElement>('input[aria-label="Merge Tool Command"]')!
+      .closest<HTMLElement>('.setting-row')!;
+    expect(cmdRow.hidden).to.be.false;
+
+    // Switching active to true triggers routing ledger refresh
+    const ledger = el.shadowRoot!.querySelector('gn-ai-routing-ledger') as HTMLElement & {
+      refreshAll: () => Promise<void>;
+    };
+    let refreshCount = 0;
+    ledger.refreshAll = async () => {
+      refreshCount++;
+    };
+    el.active = true;
+    await el.updateComplete;
+    expect(refreshCount).to.equal(1);
+  });
+
+  it('serializes MCP toggle/disable with port edits, disables port while toggling, and rolls back failed port before Start', async () => {
+    const el = await fixture<GnSettingsDialog>(html`<gn-settings-dialog></gn-settings-dialog>`);
+    await waitUntil(() => el.shadowRoot?.querySelector('#mcp-server input[type="number"]') !== null);
+    const portInput = el.shadowRoot!.querySelector<HTMLInputElement>('#mcp-server input[type="number"]')!;
+
+    // Queue a failing port save (7777), then immediately click Start while it is in flight.
+    // The serialized queue must let 7777 fail and roll back to persistedMcpPort (3001) BEFORE Start runs.
+    holdFirstMcpSave = true;
+    releaseFirstMcpSave = null;
+    mcpSaveFail = true;
+    mcpStartedPorts = [];
+    portInput.value = '7777';
+    portInput.dispatchEvent(new Event('change'));
+    await waitUntil(() => releaseFirstMcpSave !== null);
+
+    const togglePromise = (el as unknown as { handleMcpToggle: () => Promise<void> }).handleMcpToggle();
+    await el.updateComplete;
+    expect(portInput.disabled).to.be.true;
+
+    mcpSaveFail = false;
+    releaseFirstMcpSave!();
+    await togglePromise;
+    await el.updateComplete;
+    // Start saved with the rolled-back persisted port 3001, NOT 7777
+    expect(mcpStartedPorts).to.deep.equal([7777, 3001]);
+    expect((el as unknown as { mcpPort: number }).mcpPort).to.equal(3001);
+    expect(portInput.disabled).to.be.false;
+
+    // Failed handleMcpToggle setMcpConfig rolls back port and uses fallback error on empty message
+    (el as unknown as { mcpPort: number }).mcpPort = 8888;
+    mcpSaveFail = 'empty';
+    await (el as unknown as { handleMcpToggle: () => Promise<void> }).handleMcpToggle();
+    expect((el as unknown as { mcpPort: number }).mcpPort).to.equal(3001);
+    expect((el as unknown as { mcpError: string | null }).mcpError).to.equal('Failed to save MCP settings');
+
+    // Failed handleMcpDisable surfaces fallback error on empty message
+    await (el as unknown as { handleMcpDisable: () => Promise<void> }).handleMcpDisable();
+    expect((el as unknown as { mcpError: string | null }).mcpError).to.equal('Failed to disable the MCP server');
+
+    // Failed start_mcp_server and stop_mcp_server surface fallback messages when error message is empty
+    mcpSaveFail = false;
+    const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
+      .__TAURI_INTERNALS__.invoke;
+    (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
+      .__TAURI_INTERNALS__.invoke = async (command: string, args?: unknown) => {
+      if (command === 'start_mcp_server' || command === 'stop_mcp_server') {
+        throw { code: 'MCP_ERR', message: '' };
+      }
+      return prevInvoke(command, args);
+    };
+    try {
+      (el as unknown as { mcpStatus: { running: boolean; port: number; url: string | null; lastError: string | null } }).mcpStatus = {
+        running: false,
+        port: 3001,
+        url: null,
+        lastError: null,
+      };
+      await (el as unknown as { handleMcpToggle: () => Promise<void> }).handleMcpToggle();
+      expect((el as unknown as { mcpError: string | null }).mcpError).to.equal('Failed to start MCP server');
+
+      (el as unknown as { mcpStatus: { running: boolean; port: number; url: string | null; lastError: string | null } }).mcpStatus = {
+        running: true,
+        port: 3001,
+        url: 'http://127.0.0.1:3001',
+        lastError: null,
+      };
+      await (el as unknown as { handleMcpToggle: () => Promise<void> }).handleMcpToggle();
+      expect((el as unknown as { mcpError: string | null }).mcpError).to.equal('Failed to stop MCP server');
+    } finally {
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
+        .__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
   });
 });
 

@@ -55,6 +55,52 @@ fn parse_hunk_prefix_cols(line: &str) -> Option<usize> {
     }
 }
 
+const COMMIT_MARKER_PREFIX: &str = "__GITNADO_COMMIT__ ";
+
+struct ParsedOutgoingDiff {
+    added: String,
+    unscanned_merge_files: Vec<(String, Vec<String>, String)>,
+    had_unscanned_binary: bool,
+}
+
+fn unquote_git_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('\\') => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some('t') => out.push('\t'),
+                    Some('n') => out.push('\n'),
+                    Some(other) => out.push(other),
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn push_attributed_line(out: &mut String, content: &str) {
+    // Separate any content starting with `++` from the leading `+` so
+    // committed lines like `++ b/fake` can never spoof a `\n+++ b/`
+    // file header while remaining fully visible to secret regexes.
+    if content.starts_with("++") {
+        out.push_str("\n+ ");
+    } else {
+        out.push_str("\n+");
+    }
+    out.push_str(content);
+}
+
 /// Only file headers and added lines, in a shape `detect_secrets` can attribute
 /// to a file (it looks back for the nearest `\n+++ b/` header).
 ///
@@ -62,19 +108,44 @@ fn parse_hunk_prefix_cols(line: &str) -> Option<usize> {
 /// from added content lines that begin with `++` (which unified diffs emit as
 /// `+++...`) and combined `--cc` merge hunks (`@@@ ... @@@`) where only lines
 /// whose entire parent-column prefix consists of `+` are newly added by the
-/// merge commit itself.
-fn added_lines_only(patch: &str) -> String {
+/// merge commit itself. Also records any `diff --cc` sections where git ignored
+/// `--text` and emitted `Binary files differ` so the caller can fall back to
+/// per-parent two-way `--text` diffs.
+fn parse_outgoing_diff(patch: &str) -> ParsedOutgoingDiff {
     let mut out = String::with_capacity(patch.len() / 2);
     let mut in_hunk = false;
     let mut prefix_cols = 1usize;
+    let mut current_commit: Option<(String, Vec<String>)> = None;
+    let mut current_cc_path: Option<String> = None;
+    let mut unscanned_merge_files = Vec::new();
+    let mut had_unscanned_binary = false;
 
     for line in patch.lines() {
-        if line.starts_with("diff --git ")
-            || line.starts_with("diff --cc ")
-            || line.starts_with("diff --combined ")
+        if !in_hunk {
+            if let Some(rest) = line.strip_prefix(COMMIT_MARKER_PREFIX) {
+                let mut parts = rest.split_whitespace();
+                if let Some(oid) = parts.next() {
+                    let parents: Vec<String> = parts.map(|p| p.to_string()).collect();
+                    current_commit = Some((oid.to_string(), parents));
+                }
+                current_cc_path = None;
+                continue;
+            }
+        }
+
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            prefix_cols = 1;
+            current_cc_path = None;
+            continue;
+        }
+        if let Some(rest) = line
+            .strip_prefix("diff --cc ")
+            .or_else(|| line.strip_prefix("diff --combined "))
         {
             in_hunk = false;
             prefix_cols = 1;
+            current_cc_path = Some(unquote_git_path(rest));
             continue;
         }
 
@@ -88,26 +159,140 @@ fn added_lines_only(patch: &str) -> String {
             if line.starts_with("+++ ") {
                 out.push('\n');
                 out.push_str(line);
+            } else if line == "Binary files differ"
+                || (line.starts_with("Binary files ") && line.ends_with(" differ"))
+            {
+                if let (Some((oid, parents)), Some(path)) =
+                    (current_commit.as_ref(), current_cc_path.as_ref())
+                {
+                    if parents.len() >= 2 {
+                        unscanned_merge_files.push((oid.clone(), parents.clone(), path.clone()));
+                        continue;
+                    }
+                }
+                had_unscanned_binary = true;
             }
             continue;
         }
 
         let bytes = line.as_bytes();
         if bytes.len() >= prefix_cols && bytes[..prefix_cols].iter().all(|&b| b == b'+') {
-            let content = &line[prefix_cols..];
-            // Separate any content starting with `++` from the leading `+` so
-            // committed lines like `++ b/fake` can never spoof a `\n+++ b/`
-            // file header while remaining fully visible to secret regexes.
-            if content.starts_with("++") {
-                out.push_str("\n+ ");
-            } else {
-                out.push_str("\n+");
-            }
-            out.push_str(content);
+            push_attributed_line(&mut out, &line[prefix_cols..]);
         }
     }
     out.push('\n');
-    out
+    ParsedOutgoingDiff {
+        added: out,
+        unscanned_merge_files,
+        had_unscanned_binary,
+    }
+}
+
+/// Extract the raw added content lines from a two-way unified diff, returning
+/// `None` if git still reported `Binary files differ` outside any hunk.
+fn extract_two_way_added_lines(patch: &str) -> Option<Vec<String>> {
+    let mut lines = Vec::new();
+    let mut in_hunk = false;
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            continue;
+        }
+        if parse_hunk_prefix_cols(line).is_some() {
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            if line == "Binary files differ"
+                || (line.starts_with("Binary files ") && line.ends_with(" differ"))
+            {
+                return None;
+            }
+            continue;
+        }
+        if let Some(content) = line.strip_prefix('+') {
+            lines.push(content.to_string());
+        }
+    }
+    Some(lines)
+}
+
+/// For a path inside a merge commit whose `--cc` section emitted `Binary files
+/// differ` (because git ignores `--text` on combined diffs when `-diff` is set
+/// or the file contains a NUL byte), run two-way `git diff --text` against each
+/// parent and return only the lines added relative to EVERY parent.
+///
+/// Returns `Ok(Some(added_lines))` when every parent diff succeeded within the
+/// remaining byte budget, or `Ok(None)` when the path could not be scanned
+/// completely (caller must set `truncated = true`).
+fn scan_merge_binary_fallback(
+    repo: &str,
+    merge_oid: &str,
+    parents: &[String],
+    file_path: &str,
+    remaining_budget: &mut usize,
+) -> Result<Option<Vec<String>>> {
+    let mut per_parent: Vec<Vec<String>> = Vec::with_capacity(parents.len());
+    for parent in parents {
+        if *remaining_budget == 0 {
+            return Ok(None);
+        }
+        let diff = git(
+            repo,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--text",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-color",
+                parent,
+                merge_oid,
+                "--",
+                file_path,
+            ],
+        )?;
+        if !diff.status.success() || diff.stdout.len() > *remaining_budget {
+            return Ok(None);
+        }
+        *remaining_budget = remaining_budget.saturating_sub(diff.stdout.len());
+        let text = String::from_utf8_lossy(&diff.stdout);
+        let Some(added) = extract_two_way_added_lines(&text) else {
+            return Ok(None);
+        };
+        per_parent.push(added);
+    }
+
+    let Some((first, rest)) = per_parent.split_first() else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut other_counts: Vec<std::collections::HashMap<&str, usize>> = rest
+        .iter()
+        .map(|lines| {
+            let mut map = std::collections::HashMap::new();
+            for l in lines {
+                *map.entry(l.as_str()).or_insert(0) += 1;
+            }
+            map
+        })
+        .collect();
+
+    let mut common = Vec::new();
+    for line in first {
+        if other_counts
+            .iter()
+            .all(|counts| counts.get(line.as_str()).copied().unwrap_or(0) > 0)
+        {
+            for counts in &mut other_counts {
+                if let Some(c) = counts.get_mut(line.as_str()) {
+                    *c -= 1;
+                }
+            }
+            common.push(line.clone());
+        }
+    }
+    Ok(Some(common))
 }
 
 fn risk_of(findings: &[AnalysisFinding]) -> RiskLevel {
@@ -164,6 +349,8 @@ pub fn scan_outgoing_in(repo: &str, branch: &str) -> Result<OutgoingScan> {
     let log = git(
         repo,
         &[
+            "-c",
+            "core.quotePath=false",
             "log",
             "-p",
             "--text",
@@ -171,7 +358,7 @@ pub fn scan_outgoing_in(repo: &str, branch: &str) -> Result<OutgoingScan> {
             "--cc",
             "--no-color",
             "--no-ext-diff",
-            "--format=",
+            "--format=__GITNADO_COMMIT__ %H %P",
             &refname,
             "--not",
             "--remotes",
@@ -183,9 +370,37 @@ pub fn scan_outgoing_in(repo: &str, branch: &str) -> Result<OutgoingScan> {
             String::from_utf8_lossy(&log.stderr).trim()
         )));
     }
-    let truncated = log.stdout.len() > MAX_SCAN_BYTES;
+    let mut truncated = log.stdout.len() > MAX_SCAN_BYTES;
     let bytes = &log.stdout[..log.stdout.len().min(MAX_SCAN_BYTES)];
-    let added = added_lines_only(&String::from_utf8_lossy(bytes));
+    let mut remaining_budget = MAX_SCAN_BYTES.saturating_sub(bytes.len());
+    let parsed = parse_outgoing_diff(&String::from_utf8_lossy(bytes));
+    let mut added = parsed.added;
+    if parsed.had_unscanned_binary {
+        truncated = true;
+    }
+
+    for (merge_oid, parents, file_path) in parsed.unscanned_merge_files {
+        match scan_merge_binary_fallback(
+            repo,
+            &merge_oid,
+            &parents,
+            &file_path,
+            &mut remaining_budget,
+        )? {
+            Some(lines) if !lines.is_empty() => {
+                added.push_str("\n+++ b/");
+                added.push_str(&file_path);
+                for line in lines {
+                    push_attributed_line(&mut added, &line);
+                }
+                added.push('\n');
+            }
+            Some(_) => {}
+            None => {
+                truncated = true;
+            }
+        }
+    }
 
     let mut findings = detect_secrets(&added);
     // One finding per (file, message): the same key repeated across several
@@ -378,6 +593,150 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn merge_commit_secret_under_gitattributes_minus_diff_is_found() {
+        let t = pushed_repo();
+        t.create_branch("side");
+        t.checkout_branch("side");
+        t.create_commit("side change", &[("side.txt", "ok\n")]);
+        t.checkout_branch("main");
+        t.create_commit(
+            "add minus-diff gitattributes",
+            &[(".gitattributes", "* -diff\n"), ("main.txt", "ok\n")],
+        );
+
+        let repo = t.repo();
+        let main_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let side_commit = repo
+            .revparse_single("side")
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        std::fs::write(t.path.join("secret.env"), AWS).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("secret.env")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "merge side with -diff secret",
+            &tree,
+            &[&main_commit, &side_commit],
+        )
+        .unwrap();
+
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some("secret.env")),
+            "expected merge secret under * -diff to be detected, got {:?}",
+            scan.findings
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_commit_secret_in_nul_byte_file_is_found() {
+        let t = pushed_repo();
+        t.create_branch("side");
+        t.checkout_branch("side");
+        t.create_commit("side change", &[("side.txt", "ok\n")]);
+        t.checkout_branch("main");
+        t.create_commit("main change", &[("main.txt", "ok\n")]);
+
+        let repo = t.repo();
+        let main_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let side_commit = repo
+            .revparse_single("side")
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        let mut payload = b"header\0binary\n".to_vec();
+        payload.extend_from_slice(AWS.as_bytes());
+        std::fs::write(t.path.join("blob.dat"), &payload).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("blob.dat")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "merge side with NUL-byte secret file",
+            &tree,
+            &[&main_commit, &side_commit],
+        )
+        .unwrap();
+
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| f.file_path.as_deref() == Some("blob.dat")),
+            "expected merge secret in NUL-byte file to be detected, got {:?}",
+            scan.findings
+        );
+    }
+
+    #[tokio::test]
+    async fn clean_merge_with_minus_diff_remote_secret_does_not_rescan_remote_history() {
+        let t = pushed_repo();
+        t.create_branch("remote_work");
+        t.checkout_branch("remote_work");
+        let remote_oid = t.create_commit(
+            "remote commit with -diff secret",
+            &[(".gitattributes", "* -diff\n"), ("remote.env", AWS)],
+        );
+        t.repo()
+            .reference("refs/remotes/origin/main", remote_oid, true, "update remote")
+            .unwrap();
+
+        t.checkout_branch("main");
+        t.create_commit("local work", &[("local.txt", "clean\n")]);
+        let repo = t.repo();
+        let main_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let remote_commit = repo.find_commit(remote_oid).unwrap();
+        std::fs::write(t.path.join(".gitattributes"), "* -diff\n").unwrap();
+        std::fs::write(t.path.join("remote.env"), AWS).unwrap();
+        let mut index = repo.index().unwrap();
+        index
+            .add_path(std::path::Path::new(".gitattributes"))
+            .unwrap();
+        index.add_path(std::path::Path::new("remote.env")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "Merge remote-tracking branch 'origin/main'",
+            &tree,
+            &[&main_commit, &remote_commit],
+        )
+        .unwrap();
+
+        let scan = scan_outgoing_changes(t.path_str(), "main".into())
+            .await
+            .unwrap();
+        assert!(
+            scan.findings.is_empty(),
+            "clean merge of already-pushed -diff remote secret must not rescan remote.env, got {:?}",
+            scan.findings
+        );
+    }
+
+    #[tokio::test]
     async fn nothing_outgoing_is_clean() {
         let t = pushed_repo();
         let scan = scan_outgoing_changes(t.path_str(), "main".into())
@@ -469,6 +828,9 @@ mod tests {
     fn only_added_lines_and_headers_are_kept() {
         let patch =
             "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old secret\n+new line\n context\n";
-        assert_eq!(added_lines_only(patch), "\n+++ b/x\n+new line\n");
+        let parsed = parse_outgoing_diff(patch);
+        assert_eq!(parsed.added, "\n+++ b/x\n+new line\n");
+        assert!(parsed.unscanned_merge_files.is_empty());
+        assert!(!parsed.had_unscanned_binary);
     }
 }
