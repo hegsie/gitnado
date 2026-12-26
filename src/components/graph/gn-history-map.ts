@@ -209,6 +209,7 @@ export class GnHistoryMap extends LitElement {
   private hits: Hit[] = [];
   private refs = new Map<string, string>();
   private route?: Route;
+  private refreshAnchor?: { oid: string; point: Station };
   @state() private routePage = 0;
   private isPatchRequest = false;
   private highlights = new Set<string>();
@@ -247,6 +248,8 @@ export class GnHistoryMap extends LitElement {
       const prior = cache.get(this.history);
       if (prior?.nodes === this.nodes) this.data = prior;
       else {
+        const point = this.scene?.byOid.get(this.primary ?? '');
+        if (point && !changed.has('visit')) this.refreshAnchor = { oid: this.primary!, point };
         this.scene = undefined;
         this.hits = [];
         cancelAnimationFrame(this.frame);
@@ -329,6 +332,7 @@ export class GnHistoryMap extends LitElement {
       commits: this.nodes.map((n) => n.commit),
       target: this.target,
       anchors,
+      lineAnchors: this.navigation.lineAnchors,
       scale: this.view.scale,
       expanded: this.view.expanded,
       regions: this.mode === 'atlas' ? this.data.regions : new Map(),
@@ -338,14 +342,26 @@ export class GnHistoryMap extends LitElement {
       const previous = this.scene?.byOid.get(this.primary ?? '');
       this.scene = scene;
       this.data.scenes.set(this.mode, { key, scene });
+      if (this.view.group !== undefined && !scene.groups.has(this.view.group)) {
+        this.view.group = undefined;
+      }
       if (this.mode === 'atlas') {
         this.navigation.regionOrder.length = 0;
         for (const { name } of scene.districts) if (name) this.navigation.regionOrder.push(name);
+      } else {
+        this.navigation.lineAnchors.clear();
+        for (const id of scene.groups.keys()) this.navigation.lineAnchors.add(id);
       }
       this.busy = false;
+      const anchor = this.refreshAnchor;
+      this.refreshAnchor = undefined;
       if (this.canvas) {
-        this.position();
         const current = scene.byOid.get(this.primary ?? '');
+        if (current && anchor && anchor.oid === this.primary && this.view.camera) {
+          this.camera.x += (anchor.point.x - current.x) * this.camera.zoom;
+          this.camera.y += (anchor.point.y - current.y) * this.camera.zoom;
+        }
+        this.position();
         if (reveal) this.reveal(reveal);
         else if (current && previous && (current.x !== previous.x || current.y !== previous.y)) {
           this.reveal(this.primary!);
@@ -945,7 +961,7 @@ export class GnHistoryMap extends LitElement {
           ${[...this.scene.groups].map(
             ([id, ids]) =>
               html`<option value=${':' + id} .selected=${group === id}>
-                ${atlas ? id || msg('Unclassified') : this.history.refsByCommit[id]?.[0]?.shorthand || `${msg('Path')} ${id.slice(0, 7)}`}
+                ${atlas ? id || msg('Unclassified') : this.history.refsByCommit[ids[0]]?.[0]?.shorthand || `${msg('Path')} ${id.slice(0, 7)}`}
                 · ${ids.length}
               </option>`,
           )}

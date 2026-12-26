@@ -3,6 +3,7 @@ import { commit, nestedHistory, oid } from '../../../graph/__tests__/history-fix
 import type { Commit } from '../../../types/git.types.ts';
 import type { HistoryScene } from '../../../graph/history-scene.ts';
 import type { HistoryNavigation } from '../../../graph/history-navigation.ts';
+import { settingsStore } from '../../../stores/settings.store.ts';
 import {
   clearGraphCacheForTests,
   evictGraphCache,
@@ -53,6 +54,8 @@ let insights: (ids: string[], patch: boolean) => Promise<unknown>;
   },
 };
 interface Internals {
+  scrollState: { getScroll(): { scrollTop: number }; setScroll(y: number, x: number): void };
+  ROW_HEIGHT: number;
   navigation: HistoryNavigation;
   selectedNodes: Set<string>;
   selectedNode: { oid: string } | null;
@@ -156,6 +159,75 @@ describe('Shared history host', () => {
       }
     }
     expect(calls.filter((c) => c === 'get_commit_history')).to.have.length(1);
+  });
+
+  it('records one Classic visit per selection and ignores layout-driven scrolling', async () => {
+    commits = Array.from({ length: 150 }, (_, i) => commit(150 - i, 149 - i));
+    const el = await graph();
+    el.selectCommit(oid(1));
+    expect(state(el).navigation.past).to.have.length(1);
+    expect(state(el).scrollState.getScroll().scrollTop).to.be.greaterThan(0);
+    await command(el, 'back');
+    expect(state(el).scrollState.getScroll().scrollTop).to.equal(0);
+    state(el).scrollState.setScroll(1, 0);
+    expect(state(el).navigation.future).to.have.length(1);
+    await command(el, 'forward');
+    expect(state(el).selectedNode?.oid).to.equal(oid(1));
+  });
+
+  it('catches up to a deep Classic viewport after refresh and density changes in River', async () => {
+    pageSize = 100;
+    commits = Array.from({ length: 400 }, (_, i) => commit(400 - i, 399 - i));
+    const el = await graph();
+    state(el).scrollState.setScroll(8000, 0);
+    await waitUntil(() => el.hasLoadedCommit(oid(1)));
+    await command(el, 'river');
+    const density = settingsStore.getState().density;
+    try {
+      settingsStore.getState().setDensity('compact');
+      const changed = oneEvent(el, 'graph-commits-changed');
+      el.refresh();
+      await changed;
+      expect(el.getLoadedCommits().length).to.equal(100);
+      await command(el, 'classic');
+      await waitUntil(() => el.hasLoadedCommit(oid(1)));
+      expect(state(el).ROW_HEIGHT).to.equal(Math.round(28 * el.getZoom()));
+      expect(state(el).scrollState.getScroll().scrollTop).to.equal(8000);
+    } finally {
+      settingsStore.getState().setDensity(density);
+    }
+  });
+
+  it('forgets an unavailable selection after going back to an empty visit', async () => {
+    const el = await graph();
+    el.selectCommit(oid(20));
+    for (const page of [[commit(22)], nestedHistory()]) {
+      commits = page;
+      const changed = oneEvent(el, 'graph-commits-changed');
+      el.refresh();
+      await changed;
+      if (page.length === 1) await command(el, 'back');
+      expect(state(el).selectedNode).to.be.null;
+      expect(state(el).navigation.current.selection.oids).to.be.empty;
+    }
+  });
+
+  it('keeps the selected line and station anchored when new commits extend a tip', async () => {
+    commits = [commit(22, 21), commit(21)];
+    const el = await graph();
+    el.selectCommit(oid(21));
+    await command(el, 'metro');
+    const view = map(el).visit.maps.metro;
+    view.group = scene(el).byOid.get(oid(21))!.line;
+    const x = () => view.camera!.x + scene(el).byOid.get(oid(21))!.x * view.camera!.zoom;
+    const before = x();
+    commits.unshift(...Array.from({ length: 20 }, (_, i) => commit(42 - i, 41 - i)));
+    const changed = oneEvent(el, 'graph-commits-changed');
+    el.refresh();
+    await changed;
+    await nextFrame();
+    expect(scene(el).groups.get(view.group!)).to.include(oid(21));
+    expect(x()).to.be.closeTo(before, 0.01);
   });
 
   it('reuses path evidence when paging, shares highlights with Classic and explains off-page selections', async () => {

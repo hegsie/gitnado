@@ -1262,6 +1262,13 @@ export class GnGraphCanvas extends LitElement {
   private mountClassic(): void {
     if (!this.canvasEl || this.classicMounted) return;
     this.classicMounted = true;
+    const density = settingsStore.getState().density;
+    if (density !== this.density) {
+      const height = this.ROW_HEIGHT;
+      const width = this.LANE_WIDTH;
+      this.density = density;
+      this.applyRowMetrics(height, width);
+    }
     this.renderer = new CanvasRenderer(
       this.canvasEl,
       {
@@ -2463,6 +2470,7 @@ export class GnGraphCanvas extends LitElement {
 
   private scrollMinimapTo(e: MouseEvent): void {
     if (!this.minimapEl || !this.scrollState) return;
+    this.recordGesture();
     const rect = this.minimapEl.getBoundingClientRect();
     const scrollTop = this.minimapYToScrollTop(e.clientY - rect.top);
     const scroll = this.scrollState.getScroll();
@@ -2567,10 +2575,6 @@ export class GnGraphCanvas extends LitElement {
   }
 
   private onScroll(_scrollTop: number, _scrollLeft: number): void {
-    if (!this.restoring && this.classicMounted) {
-      this.recordGesture();
-      this.saveClassic();
-    }
     // The spatial index lives in graph coordinates and needs no rebuild here
     // Mark renderer dirty so it actually redraws
     this.renderer?.markDirty();
@@ -2582,6 +2586,7 @@ export class GnGraphCanvas extends LitElement {
 
   private handleWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    this.recordGesture();
 
     // Ctrl/Cmd + wheel zooms the graph density instead of scrolling.
     // Wheel ticks arrive far faster than zoom application is cheap (each
@@ -2637,8 +2642,9 @@ export class GnGraphCanvas extends LitElement {
     // Update internal scroll state from native scrollbar (vertical only —
     // the graph column has its own horizontal scrollbar)
     const scrollTop = this.scrollEl.scrollTop;
-    const { scrollLeft } = this.scrollState.getScroll();
+    const { scrollTop: previous, scrollLeft } = this.scrollState.getScroll();
 
+    if (Math.abs(scrollTop - previous) > 0.5) this.recordGesture();
     this.scrollState.setScroll(scrollTop, scrollLeft);
     this.checkLoadMore();
   }
@@ -2648,7 +2654,8 @@ export class GnGraphCanvas extends LitElement {
     if (!this.hscrollEl || !this.scrollState || this.isSyncingScroll) {
       return;
     }
-    const { scrollTop } = this.scrollState.getScroll();
+    const { scrollTop, scrollLeft } = this.scrollState.getScroll();
+    if (Math.abs(this.hscrollEl.scrollLeft - scrollLeft) > 0.5) this.recordGesture();
     this.scrollState.setScroll(scrollTop, this.hscrollEl.scrollLeft);
   };
 
@@ -2683,6 +2690,7 @@ export class GnGraphCanvas extends LitElement {
     const { scrollTop, scrollLeft } = this.scrollState.getScroll();
     const next = clampScrollLeft(column, scrollLeft + lanes * this.LANE_WIDTH);
     if (next === scrollLeft) return;
+    this.recordGesture();
     this.scrollState.setScroll(scrollTop, next);
     this.syncScrollbarPosition();
   }
@@ -3196,6 +3204,7 @@ export class GnGraphCanvas extends LitElement {
       return false;
     }
 
+    this.saveClassic();
     // Update selection state first
     this.selectedNode = node;
     this.selectedNodes.clear();
@@ -3210,7 +3219,7 @@ export class GnGraphCanvas extends LitElement {
     this.focusHistory();
 
     // Dispatch selection event after scroll is set
-    this.dispatchSelectionEvent();
+    this.dispatchSelectionEvent(true);
 
     this.renderer?.markDirty();
     this.scheduleRender();
@@ -3453,8 +3462,9 @@ export class GnGraphCanvas extends LitElement {
     };
   }
 
-  private dispatchSelectionEvent(): void {
+  private dispatchSelectionEvent(savedViewport = false): void {
     if (!this.restoring) {
+      if (!savedViewport) this.saveClassic();
       this.navigation.remember();
       this.lastGesture = 0;
       this.unavailable = undefined;
@@ -3504,7 +3514,10 @@ export class GnGraphCanvas extends LitElement {
 
   private recordGesture(): void {
     const now = performance.now();
-    if (!this.lastGesture || now - this.lastGesture > 350) this.navigation.remember();
+    if (!this.lastGesture || now - this.lastGesture > 350) {
+      this.saveClassic();
+      this.navigation.remember();
+    }
     this.lastGesture = now;
   }
 
@@ -3512,7 +3525,7 @@ export class GnGraphCanvas extends LitElement {
     if (!this.scrollState || !this.classicMounted) return;
     const { scrollTop, scrollLeft } = this.scrollState.getScroll();
     this.navigation.current.classic = {
-      x: scrollLeft, y: scrollTop, zoom: this.zoomLevel, focus: this.selectedNode?.oid,
+      x: scrollLeft, y: scrollTop, zoom: this.zoomLevel, focus: this.navigation.current.selection.primary,
     };
   }
 
@@ -3527,6 +3540,7 @@ export class GnGraphCanvas extends LitElement {
     }
     if (this.selectedNode && saved?.focus !== this.selectedNode.oid) this.scrollToNode(this.selectedNode);
     this.restoring = false;
+    this.recoverViewportAfterReload();
   }
 
   private applySelection(selection: Selection): void {
@@ -3545,7 +3559,7 @@ export class GnGraphCanvas extends LitElement {
 
   private restoreVisit(): void {
     const selection = this.navigation.current.selection;
-    if (this.layout && (selection.oids.length || this.selectedNodes.size)) this.applySelection(selection);
+    if (this.layout && (selection.oids.length || this.selectedNodes.size || this.unavailable)) this.applySelection(selection);
     this.restoreClassic();
     this.renderer?.setHighlightedCommits(this.navigation.highlights(this.matchedCommitOids));
   }
@@ -4252,6 +4266,7 @@ export class GnGraphCanvas extends LitElement {
           <span class="sr-only" aria-live="polite">${msg('History view')}: ${this.historyMode}</span>
           ${this.historyMode === 'classic' && this.navigation.current.highlight ? html`
             <button class="toolbar-btn" title=${this.navigation.current.highlight} @click=${() => {
+              this.saveClassic();
               this.navigation.remember();
               this.navigation.current.highlight = '';
               this.renderer?.setHighlightedCommits(this.matchedCommitOids);

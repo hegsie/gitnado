@@ -70,6 +70,7 @@ export class HistoryNavigation {
   // into visits or persisted with the mode preference.
   readonly evidence = new Map<string, HistoryInsight>();
   readonly regionOrder: string[] = [];
+  readonly lineAnchors = new Set<string>();
   readonly past: Visit[] = [];
   readonly future: Visit[] = [];
   current: Visit;

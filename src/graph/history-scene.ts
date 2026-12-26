@@ -6,6 +6,7 @@ export interface SceneInput {
   commits: GraphCommit[];
   target?: string;
   anchors: Set<string>;
+  lineAnchors?: Set<string>;
   scale: RiverScale;
   expanded: string[];
   regions: Map<string, string>;
@@ -98,6 +99,10 @@ function atlas(scene: HistoryScene, input: SceneInput): void {
 function paths(scene: HistoryScene, input: SceneInput): void {
   const { nodes } = assignLanes(input.commits, { headOid: input.target });
   const lines = new Map<number, string>();
+  for (const id of input.lineAnchors ?? []) {
+    const node = nodes.get(id);
+    if (node) lines.set(node.colorIndex, id);
+  }
   const expanded = new Set(input.expanded);
   const folded = new Set<string>();
   const limit =
