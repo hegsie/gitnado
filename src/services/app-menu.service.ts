@@ -16,6 +16,7 @@
  */
 
 import type { PaletteCommand } from '../components/dialogs/gn-command-palette.ts';
+import type { HistoryMode } from '../graph/history-navigation.ts';
 import { keyboardService, type ShortcutBinding } from './keyboard.service.ts';
 import { invokeCommand } from './tauri-api.ts';
 import type { CommandResult } from '../types/api.types.ts';
@@ -104,6 +105,17 @@ export const APP_MENU_ACTIONS: readonly AppMenuAction[] = [
   // no repository open the item would be a silent no-op that also armed the
   // panel flag for whichever repository the user opened next.
   { id: 'toggle-output-panel', paletteId: 'toggle-output-panel', repositoryScoped: true },
+  // History bindings must stay in the webview, even after rebinding: native
+  // accelerators fire before the focused editor, menu or modal can decline them.
+  { id: 'history-classic', paletteId: 'history-classic', repositoryScoped: true },
+  { id: 'history-river', paletteId: 'history-river', repositoryScoped: true },
+  { id: 'history-atlas', paletteId: 'history-atlas', repositoryScoped: true },
+  { id: 'history-metro', paletteId: 'history-metro', repositoryScoped: true },
+  { id: 'history-next', paletteId: 'history-next', repositoryScoped: true },
+  { id: 'history-previous', paletteId: 'history-previous', repositoryScoped: true },
+  { id: 'history-reset', paletteId: 'history-reset', repositoryScoped: true },
+  { id: 'history-back', paletteId: 'history-back', repositoryScoped: true },
+  { id: 'history-forward', paletteId: 'history-forward', repositoryScoped: true },
   {
     id: 'command-palette',
     shell: 'commandPalette',
@@ -228,8 +240,14 @@ export function buildMenuUpdates(hasRepository: boolean): MenuItemUpdate[] {
  * Returns the raw command result so callers can log a failure; a stale menu is
  * not worth a toast, but it must not vanish silently either.
  */
-export async function syncAppMenu(hasRepository: boolean): Promise<CommandResult<void>> {
-  return invokeCommand<void>('sync_app_menu', { items: buildMenuUpdates(hasRepository) });
+export async function syncAppMenu(
+  hasRepository: boolean,
+  historyMode?: HistoryMode
+): Promise<CommandResult<void>> {
+  return invokeCommand<void>('sync_app_menu', {
+    items: buildMenuUpdates(hasRepository),
+    historyMode: hasRepository ? historyMode : null,
+  });
 }
 
 /**

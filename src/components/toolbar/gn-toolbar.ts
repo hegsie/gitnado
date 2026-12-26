@@ -4,7 +4,7 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state, query } from 'lit/decorators.js';
+import { customElement, property, state, query } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import { repositoryStore, type OpenRepository } from '../../stores/index.ts';
 import { openRepository } from '../../services/git.service.ts';
@@ -467,6 +467,7 @@ export class GnToolbar extends LitElement {
   @query('.tabs') private tabsContainer!: HTMLElement;
 
   @state() private showSearch = false;
+  @property({ attribute: false }) historyFilter: SearchFilter | null = null;
   @state() private semanticAvailable = false;
   @state() private canScrollLeft = false;
   @state() private canScrollRight = false;
@@ -943,6 +944,7 @@ export class GnToolbar extends LitElement {
   }
 
   private handleSearchChange(e: CustomEvent<SearchFilter>): void {
+    e.stopPropagation();
     this.dispatchEvent(new CustomEvent('search-change', {
       detail: { filter: e.detail },
       bubbles: true,
@@ -1478,6 +1480,7 @@ export class GnToolbar extends LitElement {
 
       ${this.showSearch && this.activeRepo ? html`
         <gn-search-bar
+          .historyFilter=${this.historyFilter}
           ?semanticAvailable=${this.semanticAvailable}
           @search-change=${this.handleSearchChange}
           @close=${this.handleSearchClose}

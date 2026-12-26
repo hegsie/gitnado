@@ -820,6 +820,192 @@
   <source>Failed to install update. Try again later.</source>
   <target>Impossible d'installer la mise à jour. Réessayez plus tard.</target>
 </trans-unit>
+<trans-unit id="s0fa6c5462441d35d">
+  <source>Outside loaded history</source>
+  <target>Hors de l’historique chargé</target></trans-unit>
+<trans-unit id="s6c2e077d95da4c28">
+  <source>No longer reachable</source>
+  <target>N’est plus accessible</target></trans-unit>
+<trans-unit id="s22759aae8f547d20">
+  <source>Clear filter</source>
+  <target>Effacer le filtre</target></trans-unit>
+<trans-unit id="s4ed4c6253205e9db">
+  <source>Locate HEAD</source>
+  <target>Localiser HEAD</target></trans-unit>
+<trans-unit id="sfdbc8be624d95090">
+  <source>History view</source>
+  <target>Vue de l’historique</target></trans-unit>
+<trans-unit id="seb91c968d48b5d64">
+  <source>Minimap</source>
+  <target>Minicarte</target></trans-unit>
+<trans-unit id="s8b976db8e286197c">
+  <source>Map overview</source>
+  <target>Carte d’ensemble</target></trans-unit>
+<trans-unit id="s0f404cf77398cffd">
+  <source>Unclassified</source>
+  <target>Non classé</target></trans-unit>
+<trans-unit id="s9e8d8ba62c7b78dd">
+  <source>History incomplete</source>
+  <target>Historique incomplet</target></trans-unit>
+<trans-unit id="s3a72de47248f26ce">
+  <source>Excluded by filter</source>
+  <target>Exclu par le filtre</target></trans-unit>
+<trans-unit id="s1cfc7a55c5de5c89">
+  <source>Already on target</source>
+  <target>Déjà sur la cible</target></trans-unit>
+<trans-unit id="sd65a98c0800b1983">
+  <source>First integration</source>
+  <target>Première intégration</target></trans-unit>
+<trans-unit id="s129dbe7732d5af8b">
+  <source>Shallow history</source>
+  <target>Historique superficiel</target></trans-unit>
+<trans-unit id="s7caa0a865a73f7ee">
+  <source>No ancestry path</source>
+  <target>Aucun lien d’ascendance</target></trans-unit>
+<trans-unit id="sb52b8ea6f2dd5861">
+  <source>Merge hops</source>
+  <target>Étapes de fusion</target></trans-unit>
+<trans-unit id="s77e595e20fea2495">
+  <source>All stops</source>
+  <target>Tous les arrêts</target></trans-unit>
+<trans-unit id="s7b8c1719e99040d3">
+  <source>Via</source>
+  <target>Via</target></trans-unit>
+<trans-unit id="scac7b8691a0e74ae">
+  <source>Target first-parent history first, then Git parent order.</source>
+  <target>Historique du premier parent de la cible, puis ordre des parents Git.</target></trans-unit>
+<trans-unit id="s03d851a0433270c8">
+  <source>Ancestry</source>
+  <target>Ascendance</target></trans-unit>
+<trans-unit id="s32f86c1acab00969">
+  <source>Indexing paths</source>
+  <target>Indexation des chemins</target></trans-unit>
+<trans-unit id="s89118d3a7be870ca">
+  <source>Resume</source>
+  <target>Reprendre</target></trans-unit>
+<trans-unit id="s3016f7966d4b9a6e">
+  <source>Why here?</source>
+  <target>Pourquoi ici ?</target></trans-unit>
+<trans-unit id="sf19c4401dcefa576">
+  <source>Top directory by changed paths against parent one. Lockfiles and generated paths have less weight. Rename following is off.</source>
+  <target>Répertoire principal selon les chemins modifiés par rapport au premier parent. Les fichiers de verrouillage et les chemins générés ont moins de poids. Le suivi des renommages est désactivé.</target></trans-unit>
+<trans-unit id="s53a17b3f85a45987">
+  <source>Partial path list</source>
+  <target>Liste partielle des chemins</target></trans-unit>
+<trans-unit id="s6e5f660c73574cd6">
+  <source>Highlight path</source>
+  <target>Surligner le chemin</target></trans-unit>
+<trans-unit id="s4a243f3799ccff48">
+  <source>Path data unavailable</source>
+  <target>Données de chemin indisponibles</target></trans-unit>
+<trans-unit id="s0671b2de81c270ad">
+  <source>Reveal commit</source>
+  <target>Afficher le commit</target></trans-unit>
+<trans-unit id="s171f6553300b72a0">
+  <source>Trace to target</source>
+  <target>Tracer jusqu’à la cible</target></trans-unit>
+<trans-unit id="sb25f722e3bd0b945">
+  <source>Same patch</source>
+  <target>Même patch</target></trans-unit>
+<trans-unit id="sc26f6df920addb89">
+  <source>Incoming</source>
+  <target>Entrants</target></trans-unit>
+<trans-unit id="sf072d582c213e3d4">
+  <source>Shared</source>
+  <target>Communs</target></trans-unit>
+<trans-unit id="sc6682a2c719122da">
+  <source>Result against parent one in Details</source>
+  <target>Résultat par rapport au premier parent dans Détails</target></trans-unit>
+<trans-unit id="s6a9d388e500e791f">
+  <source>Patch unavailable</source>
+  <target>Patch indisponible</target></trans-unit>
+<trans-unit id="sdf41df370b0eae50">
+  <source>Commit and links</source>
+  <target>Commit et liens</target></trans-unit>
+<trans-unit id="s3e07daaacb10f38a">
+  <source>Parents</source>
+  <target>Parents</target></trans-unit>
+<trans-unit id="s731271d2d6f0b592">
+  <source>Children</source>
+  <target>Enfants</target></trans-unit>
+<trans-unit id="s521e13fe8f41d2ab">
+  <source>Show in</source>
+  <target>Afficher dans</target></trans-unit>
+<trans-unit id="sb51270e19988f9bd">
+  <source>Region</source>
+  <target>Région</target></trans-unit>
+<trans-unit id="s3cf8a6b47fddf8e7">
+  <source>Line</source>
+  <target>Ligne</target></trans-unit>
+<trans-unit id="sf993bb199fefbe04">
+  <source>All</source>
+  <target>Tous</target></trans-unit>
+<trans-unit id="s2e532e19ed477a56">
+  <source>Path</source>
+  <target>Chemin</target></trans-unit>
+<trans-unit id="s46e90385d82c85bd">
+  <source>Commits</source>
+  <target>Commits</target></trans-unit>
+<trans-unit id="sc2216c98132a1e13">
+  <source>Select a commit</source>
+  <target>Sélectionner un commit</target></trans-unit>
+<trans-unit id="sc16e00a7a8b2fde2">
+  <source>Back</source>
+  <target>Précédent</target></trans-unit>
+<trans-unit id="s9fc3568ec8629bda">
+  <source>Forward</source>
+  <target>Suivant</target></trans-unit>
+<trans-unit id="sc65ea2cf2f21a13a">
+  <source>Zoom out</source>
+  <target>Zoom arrière</target></trans-unit>
+<trans-unit id="s236ae937cbcd6a39">
+  <source>Zoom in</source>
+  <target>Zoom avant</target></trans-unit>
+<trans-unit id="sf2a69a199c808e4c">
+  <source>Fit</source>
+  <target>Ajuster</target></trans-unit>
+<trans-unit id="s255857544a9d5ec0">
+  <source>Reset</source>
+  <target>Réinitialiser</target></trans-unit>
+<trans-unit id="s3d197283cb019b5a">
+  <source>Overview</source>
+  <target>Vue d’ensemble</target></trans-unit>
+<trans-unit id="s9ae6ef0237d899a0">
+  <source>Work</source>
+  <target>Travail</target></trans-unit>
+<trans-unit id="sff5bb7742c2896c8">
+  <source>Target</source>
+  <target>Cible</target></trans-unit>
+<trans-unit id="sa9be4ab3130c204a">
+  <source>Arrow keys navigate commits. Alt plus arrows pans. Plus and minus zoom.</source>
+  <target>Les flèches parcourent les commits. Alt et les flèches déplacent la vue. Plus et moins modifient le zoom.</target></trans-unit>
+<trans-unit id="s864f0e57cc3ec19c">
+  <source>Layout failed</source>
+  <target>Échec de la mise en page</target></trans-unit>
+<trans-unit id="s6187b9f1601d0524">
+  <source>Return to Classic</source>
+  <target>Revenir à Classic</target></trans-unit>
+<trans-unit id="se6d0c90fca026c0a">
+  <source>Working…</source>
+  <target>En cours…</target></trans-unit>
+<trans-unit id="sd4057083c13faa5e">
+  <source>Related paths, not ancestry</source>
+  <target>Chemins liés, pas de lien d’ascendance</target></trans-unit>
+<trans-unit id="sc31da407913fd4d0">
+  <source>Older → newer · topological order</source>
+  <target>Ancien → récent · ordre topologique</target></trans-unit>
+<trans-unit id="s7e75835f21907189">
+  <source>◆ merge</source>
+  <target>◆ fusion</target></trans-unit>
+<trans-unit id="s74821acad7984c67">
+  <source>· dashed: incoming parent</source>
+  <target>· pointillés : parent entrant</target></trans-unit>
+<trans-unit id="s7584ded3d749c75e">
+  <source>Load more</source>
+  <target>Charger la suite</target></trans-unit>
+<trans-unit id="s43809cc80b3f099a">
+  <source>Clear highlight</source>
+  <target>Effacer le surlignage</target></trans-unit>
 </body>
 </file>
 </xliff>

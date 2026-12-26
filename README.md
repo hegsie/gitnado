@@ -73,6 +73,9 @@ Gitnado is built for developers who value **privacy, performance, and control**:
 ### Commit Graph
 <img src="docs/screenshots/commit-graph.png" alt="Commit Graph" width="800">
 
+Switch between [Classic, River, Atlas and Metro](docs/history-views.md) without losing
+the selected commit or changing branches. Classic is the default.
+
 ### Diff Viewer
 <img src="docs/screenshots/diff-viewer.png" alt="Diff Viewer" width="800">
 
@@ -387,6 +390,12 @@ Press `Cmd/Ctrl+P` to open the command palette and quickly access any feature wi
 | Refresh | `Cmd+R` | `Ctrl+R` |
 | Stage/Unstage File | `Space` | `Space` |
 | Search | `Cmd+F` | `Ctrl+F` |
+| History: Classic / River / Atlas / Metro | `1` / `2` / `3` / `4` | `1` / `2` / `3` / `4` |
+| Next / previous history view | `N` / `P` | `N` / `P` |
+| History back / forward | `,` / `.` | `,` / `.` |
+| Reset history view preference to Classic | `0` | `0` |
+
+With a repository open, use **View → History view** or search for “history” in the command palette. Both mark the active view. History shortcuts leave typing, menus and dialogs alone.
 
 > **Tip**: Press `?` anywhere in the app to see all available keyboard shortcuts.
 

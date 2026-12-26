@@ -1,4 +1,6 @@
 import { LitElement, html, css } from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
+import { localized, msg } from '@lit/localize';
 import { customElement, property, state, query } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import { loggers, openExternalUrl } from '../../utils/index.ts';
@@ -10,6 +12,10 @@ import {
   type LayoutNode,
 } from '../../graph/graph-layout.service.ts';
 import { appendLanes, type GraphCommit } from '../../graph/lane-assignment.ts';
+import { HistoryIndex, type HistorySelection } from '../../graph/history-index.ts';
+import { clearHistoryTabs, closeHistory, historyModes, openHistory, type HistoryMode, type HistoryNavigation, type Selection } from '../../graph/history-navigation.ts';
+import './gn-history-map.ts';
+import type { GnHistoryMap, HistoryPick } from './gn-history-map.ts';
 import { SpatialIndex, type HitTestResult } from '../../graph/spatial-index.ts';
 import {
   VirtualScrollManager,
@@ -37,7 +43,7 @@ import {
   listPullRequests,
   checkGitHubConnection,
 } from '../../services/git.service.ts';
-import type { Commit, RefsByCommit, RefInfo } from '../../types/git.types.ts';
+import type { Commit, RefsByCommit } from '../../types/git.types.ts';
 import type { GraphPullRequest } from '../../graph/virtual-scroll.ts';
 import { searchIndexService } from '../../services/search-index.service.ts';
 import { embeddingIndexService } from '../../services/embedding-index.service.ts';
@@ -84,18 +90,16 @@ function cacheGraphPage(path: string, entry: GraphCacheEntry): void {
  */
 export function evictGraphCache(path: string): void {
   graphCache.delete(path);
+  closeHistory(path);
 }
 
 /** Test hook: clear the module-level graph cache */
 export function clearGraphCacheForTests(): void {
   graphCache.clear();
+  clearHistoryTabs();
 }
 
-export interface CommitSelectedEvent {
-  commit: Commit | null;
-  commits: Commit[]; // All selected commits for multi-select
-  refs: RefInfo[];
-}
+export type CommitSelectedEvent = HistorySelection;
 
 /**
  * Convert a real git Commit to GraphCommit format for graph layout
@@ -120,6 +124,7 @@ function commitToGraphCommit(commit: Commit): GraphCommit {
  * - Smooth momentum scrolling
  */
 @customElement('gn-graph-canvas')
+@localized()
 export class GnGraphCanvas extends LitElement {
   static styles = [
     sharedStyles,
@@ -132,6 +137,7 @@ export class GnGraphCanvas extends LitElement {
       }
 
       .container {
+        container-type: inline-size;
         display: flex;
         flex-direction: column;
         height: 100%;
@@ -439,12 +445,56 @@ export class GnGraphCanvas extends LitElement {
         padding: 0 var(--spacing-md);
         display: flex;
         align-items: center;
-        justify-content: flex-end;
         gap: 4px;
         flex-shrink: 0;
         background: var(--color-bg-secondary);
         border-bottom: 1px solid var(--color-border);
         z-index: 10;
+        overflow-x: auto;
+        justify-content: flex-start;
+        scrollbar-width: thin;
+      }
+
+      .view-picker {
+        display: flex;
+        gap: 2px;
+        align-items: center;
+        margin-right: auto;
+        white-space: nowrap;
+        color: var(--color-text-secondary);
+        font-size: var(--font-size-xs);
+      }
+
+      .view-picker button, .view-compact {
+        flex-shrink: 0;
+        font: inherit;
+        color: inherit;
+        background: var(--color-bg-primary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-sm);
+        padding: 3px 6px;
+        cursor: pointer;
+        text-transform: capitalize;
+      }
+
+      .view-picker [aria-checked="true"] {
+        font-weight: bold;
+        color: var(--color-primary);
+        border-color: currentColor;
+        background: var(--color-primary-bg);
+      }
+
+      .view-compact { display: none; }
+      .view-picker button:focus-visible, .view-compact:focus-visible {
+        outline: 2px solid var(--color-primary);
+      }
+      @container (max-width: 780px) {
+        .view-picker { display: none; }
+        .view-compact { display: block; margin-right: auto; max-width: 8em; }
+      }
+      @container (max-width: 535px) {
+        .graph-toolbar { padding: 0 4px; }
+        .graph-toolbar .toolbar-btn:has(svg) { font-size: 0; gap: 0; padding: 0 4px; }
       }
 
       .toolbar-btn {
@@ -804,9 +854,18 @@ export class GnGraphCanvas extends LitElement {
   @query('.scroll-container') private scrollEl!: HTMLDivElement;
   @query('.hscroll-container') private hscrollEl?: HTMLDivElement;
   @query('.minimap-canvas') private minimapEl?: HTMLCanvasElement;
+  @query('gn-history-map') private map?: GnHistoryMap;
+  @property({ type: Boolean }) shallow = false;
+  @state() historyMode: HistoryMode = 'classic';
+  private navigation!: HistoryNavigation;
+  private restoreSelection = false;
+  private classicMounted = false;
+  private restoring = false;
+  private lastGesture = 0;
+  @state() private unavailable?: Selection;
 
   private commits: GraphCommit[] = [];
-  private realCommits: Map<string, Commit> = new Map();
+  private readonly history = new HistoryIndex();
   private matchedCommitOids: Set<string> = new Set(); // For search highlighting
   // Semantic search re-runs on every keystroke (the search bar has no
   // debounce), so the "semantic search unavailable" notice is shown once per
@@ -815,7 +874,6 @@ export class GnGraphCanvas extends LitElement {
   // Same no-debounce reasoning for the direct commit search: a failing
   // pathspec or branch name would otherwise toast once per keystroke.
   private searchFailureNotifiedFor: string | null = null;
-  private refsByCommit: RefsByCommit = {};
   private loadVersion = 0; // Incremented on each load to cancel stale requests
   private statsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   // Periodic repaint so relative timestamps ("2m", "5h") don't go stale
@@ -880,6 +938,9 @@ export class GnGraphCanvas extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.navigation = openHistory(this.repositoryPath);
+    this.historyMode = this.navigation.current.mode;
+    this.restoreSelection = true;
     this.loadColumnWidths();
     this.loadHiddenBranches();
     this.loadZoomLevel();
@@ -1055,12 +1116,14 @@ export class GnGraphCanvas extends LitElement {
 
   async firstUpdated(): Promise<void> {
     await this.updateComplete;
+    if (!this.isConnected) return;
     this.initializeSystems();
     this.generateAndLayout();
-    this.setupEventListeners();
   }
 
   disconnectedCallback(): void {
+    closeHistory(this.repositoryPath);
+    this.loadVersion++;
     super.disconnectedCallback();
     this.cleanup();
   }
@@ -1068,6 +1131,13 @@ export class GnGraphCanvas extends LitElement {
   willUpdate(changedProperties: Map<string, unknown>): void {
     // Reload when repository path changes
     if (changedProperties.has('repositoryPath') && changedProperties.get('repositoryPath') !== undefined) {
+      this.saveClassic();
+      if (this.classicMounted) this.cleanup();
+      this.navigation = openHistory(this.repositoryPath);
+      this.historyMode = this.navigation.current.mode;
+      this.restoreSelection = true;
+      this.lastGesture = 0;
+      this.unavailable = undefined;
       // Clear existing state when switching repositories
       this.layout = null;
       // The new repository's graph opens on its mainline, wherever the
@@ -1077,9 +1147,7 @@ export class GnGraphCanvas extends LitElement {
       this.selectedNodes.clear();
       this.lastClickedNode = null;
       this.hoveredNode = null;
-      this.realCommits.clear();
-      this.refsByCommit = {};
-      this.notifyLoadedCommitsChanged();
+      this.replaceHistory([], {}, false);
       // A catch-up load in flight for the previous repo must not block the
       // new repo's pagination (its own version guard discards its results)
       this.isLoadingMore = false;
@@ -1102,7 +1170,7 @@ export class GnGraphCanvas extends LitElement {
 
       // Keyboard navigation and the SR mirror must not act on the previous
       // repo's rows during the load gap (an arrow key would select a node
-      // whose commit no longer exists in realCommits)
+      // whose commit no longer exists in the loaded history)
       this.sortedNodesByRow = [];
       this.mirrorNodes = [];
       this.lastMirrorKey = '';
@@ -1162,6 +1230,7 @@ export class GnGraphCanvas extends LitElement {
     if (changedProperties.has('searchFilter') && !changedProperties.has('repositoryPath')) {
       this.loadCommits();
     }
+    if (this.historyMode !== 'classic' && this.classicMounted) this.cleanup();
   }
 
   private initializeSystems(): void {
@@ -1186,7 +1255,12 @@ export class GnGraphCanvas extends LitElement {
       laneWidth: this.LANE_WIDTH,
     });
 
-    // Initialize renderer with theme from CSS variables
+    this.mountClassic();
+  }
+
+  private mountClassic(): void {
+    if (!this.canvasEl || this.classicMounted) return;
+    this.classicMounted = true;
     this.renderer = new CanvasRenderer(
       this.canvasEl,
       {
@@ -1272,8 +1346,17 @@ export class GnGraphCanvas extends LitElement {
       this.scheduleRender();
     }, 30_000);
 
-    // Initial resize
+    this.setupEventListeners();
+    this.restoring = true;
     this.onResize();
+    this.restoring = false;
+    this.updateScrollContentSize();
+    this.renderer.setMultiSelection(this.selectedNodes, null);
+    this.renderer.setHighlightedCommits(this.navigation.highlights(this.matchedCommitOids));
+    this.renderer.setCommitStats(this.commitStatsMap);
+    this.renderer.setCommitSignatures(this.commitSignaturesMap);
+    this.restoreClassic();
+    this.scheduleVisibleDataFetch();
   }
 
   private setupEventListeners(): void {
@@ -1300,6 +1383,7 @@ export class GnGraphCanvas extends LitElement {
   // SAFETY: All observers (ResizeObserver, MutationObserver) and event listeners are
   // properly disconnected/removed in cleanup(), which is called from disconnectedCallback().
   private cleanup(): void {
+    this.classicMounted = false;
     // Remove canvas event listeners
     this.canvasEl?.removeEventListener('wheel', this.handleWheel);
     this.scrollEl?.removeEventListener('scroll', this.handleNativeScroll);
@@ -1311,6 +1395,7 @@ export class GnGraphCanvas extends LitElement {
 
     if (this.animationFrame) {
       cancelAnimationFrame(this.animationFrame);
+      this.animationFrame = 0;
     }
     if (this.zoomFrame) {
       cancelAnimationFrame(this.zoomFrame);
@@ -1329,7 +1414,9 @@ export class GnGraphCanvas extends LitElement {
     document.removeEventListener('mousemove', this.handleMinimapPointerMove);
     document.removeEventListener('mouseup', this.handleMinimapPointerUp);
     this.renderer?.destroy();
+    this.renderer = null;
     this.scrollState?.destroy();
+    this.scrollState = null;
     this.resizeObserver?.disconnect();
     this.themeObserver?.disconnect();
     this.settingsUnsubscribe?.();
@@ -1357,15 +1444,20 @@ export class GnGraphCanvas extends LitElement {
     );
   }
 
+  private replaceHistory(commits: Commit[], refs: RefsByCommit, pruneEvidence = true): void {
+    this.history.replace(commits, refs);
+    if (pruneEvidence) {
+      for (const oid of this.navigation.evidence.keys()) {
+        if (!this.history.byOid.has(oid)) this.navigation.evidence.delete(oid);
+      }
+    }
+    this.commits = commits.map(commitToGraphCommit);
+    this.notifyLoadedCommitsChanged();
+  }
+
   /** Populate the graph synchronously from a cached page (no spinner) */
   private applyCachedGraph(cached: GraphCacheEntry): void {
-    this.realCommits.clear();
-    for (const commit of cached.commits) {
-      this.realCommits.set(commit.oid, commit);
-    }
-    this.refsByCommit = cached.refsByCommit;
-    this.notifyLoadedCommitsChanged();
-    this.commits = cached.commits.map(commitToGraphCommit);
+    this.replaceHistory(cached.commits, cached.refsByCommit, false);
     this.totalLoadedCommits = cached.commits.length;
     this.hasMoreCommits = cached.hasMore;
     commitsStore.getState().setCommits(cached.commits, this.repositoryPath);
@@ -1423,19 +1515,6 @@ export class GnGraphCanvas extends LitElement {
       // Abort if a newer load has started
       if (this.loadVersion !== currentVersion) return;
 
-      // Check if we have a GitHub repo and fetch PRs
-      if (githubRepoResult.success && githubRepoResult.data) {
-        this.githubRepo = {
-          owner: githubRepoResult.data.owner,
-          repo: githubRepoResult.data.repo,
-        };
-        // Load PRs in background (don't block render)
-        this.loadPullRequests();
-      } else {
-        this.githubRepo = null;
-        this.pullRequestsByCommit = {};
-      }
-
       if (!commitsResult.success || !commitsResult.data) {
         if (options.background) {
           log.warn('Background graph revalidation failed:', commitsResult.error?.message);
@@ -1446,18 +1525,8 @@ export class GnGraphCanvas extends LitElement {
         return;
       }
 
-      // Store real commits for details panel
-      this.realCommits.clear();
-      for (const commit of commitsResult.data) {
-        this.realCommits.set(commit.oid, commit);
-      }
-
-      // Store refs
-      this.refsByCommit = refsResult.success && refsResult.data ? refsResult.data : {};
-      this.notifyLoadedCommitsChanged();
-
       // If search is active, also fetch matching commits for highlighting
-      this.matchedCommitOids.clear();
+      const matches = new Set<string>();
       // A semantic search that never RAN (model missing, embedding index not
       // built, ONNX error) must not read as "no matches" — remember it so the
       // keyword block below still runs.
@@ -1475,11 +1544,11 @@ export class GnGraphCanvas extends LitElement {
           if (this.loadVersion !== currentVersion) return;
 
           for (const result of semanticResults) {
-            this.matchedCommitOids.add(result.oid);
+            matches.add(result.oid);
           }
           // Semantic search works again — re-arm the unavailable notice
           this.semanticFailureNotifiedFor = null;
-          log.debug(`Semantic search matched ${this.matchedCommitOids.size} commits`);
+          log.debug(`Semantic search matched ${matches.size} commits`);
         } catch (err) {
           log.warn('Semantic search failed, falling back to keyword search:', err);
           // A superseded load must not notify over the newest one
@@ -1504,7 +1573,7 @@ export class GnGraphCanvas extends LitElement {
       }
       if (
         hasSearch &&
-        this.matchedCommitOids.size === 0 &&
+        matches.size === 0 &&
         (this.searchFilter?.searchMode !== 'semantic' || semanticFailed)
       ) {
         // Keyword search: try the search index first for faster results.
@@ -1533,7 +1602,7 @@ export class GnGraphCanvas extends LitElement {
           // A search that answered re-arms the failure notice
           this.searchFailureNotifiedFor = null;
           for (const commit of indexResults) {
-            this.matchedCommitOids.add(commit.oid);
+            matches.add(commit.oid);
           }
         } else {
           // Fallback to direct search
@@ -1558,7 +1627,7 @@ export class GnGraphCanvas extends LitElement {
             // A search that answered re-arms the failure notice
             this.searchFailureNotifiedFor = null;
             for (const commit of matchResult.data) {
-              this.matchedCommitOids.add(commit.oid);
+              matches.add(commit.oid);
             }
           } else {
             // A failed search (bad pathspec, unknown branch, backend error)
@@ -1581,11 +1650,25 @@ export class GnGraphCanvas extends LitElement {
             }
           }
         }
-        log.debug(`Search matched ${this.matchedCommitOids.size} commits`);
+        log.debug(`Search matched ${matches.size} commits`);
       }
 
-      // Convert commits to GraphCommit format for layout
-      this.commits = commitsResult.data.map(commitToGraphCommit);
+      // Publish one coherent revision after the last async search guard.
+      this.matchedCommitOids = matches;
+      this.replaceHistory(
+        commitsResult.data,
+        refsResult.success && refsResult.data ? refsResult.data : {}
+      );
+      if (githubRepoResult.success && githubRepoResult.data) {
+        this.githubRepo = {
+          owner: githubRepoResult.data.owner,
+          repo: githubRepoResult.data.repo,
+        };
+        this.loadPullRequests();
+      } else {
+        this.githubRepo = null;
+        this.pullRequestsByCommit = {};
+      }
       this.totalLoadedCommits = commitsResult.data.length;
       this.hasMoreCommits = commitsResult.data.length >= this.commitCount;
       commitsStore.getState().setCommits(commitsResult.data, repoPath);
@@ -1609,7 +1692,7 @@ export class GnGraphCanvas extends LitElement {
       // Cache this page so switching back to the tab renders instantly
       cacheGraphPage(repoPath, {
         commits: commitsResult.data,
-        refsByCommit: this.refsByCommit,
+        refsByCommit: this.history.refsByCommit,
         hasMore: this.hasMoreCommits,
       });
       // Any successful load clears a previous failure — including a queued
@@ -1747,9 +1830,7 @@ export class GnGraphCanvas extends LitElement {
         return;
       }
 
-      for (const commit of result.data) {
-        this.realCommits.set(commit.oid, commit);
-      }
+      this.history.append(result.data);
       this.notifyLoadedCommitsChanged();
       const newGraphCommits = result.data.map(commitToGraphCommit);
       this.commits = [...this.commits, ...newGraphCommits];
@@ -1793,6 +1874,7 @@ export class GnGraphCanvas extends LitElement {
   }
 
   private checkLoadMore(): void {
+    if (!this.classicMounted || this.restoring) return;
     if (!this.virtualScroll || !this.hasMoreCommits || this.isLoadingMore) return;
     const scrollTop = this.scrollState?.getScroll().scrollTop ?? 0;
     const viewportHeight = this.containerEl?.clientHeight ?? 0;
@@ -1863,13 +1945,10 @@ export class GnGraphCanvas extends LitElement {
 
       const prsByCommit: Record<string, GraphPullRequest[]> = {};
 
-      // Build a set of all commit OIDs in the graph for fast lookup
-      const graphCommitOids = new Set(this.commits.map(c => c.oid));
-
       // Helper to add PR to commit map
       const addPr = (headSha: string, headRef: string, pr: GraphPullRequest) => {
         // Primary: Match by commit SHA directly
-        if (graphCommitOids.has(headSha)) {
+        if (this.history.byOid.has(headSha)) {
           if (!prsByCommit[headSha]) {
             prsByCommit[headSha] = [];
           }
@@ -1880,7 +1959,7 @@ export class GnGraphCanvas extends LitElement {
         }
 
         // Fallback: Match by branch ref name (for PRs whose commits aren't directly in graph)
-        for (const [oid, refs] of Object.entries(this.refsByCommit)) {
+        for (const [oid, refs] of Object.entries(this.history.refsByCommit)) {
           const hasMatchingRef = refs.some(ref =>
             ref.shorthand === headRef ||
             ref.shorthand.endsWith('/' + headRef)
@@ -1940,45 +2019,8 @@ export class GnGraphCanvas extends LitElement {
    * With no hidden branches this is all loaded commits.
    */
   private getVisibleCommits(): GraphCommit[] {
-    if (this.hiddenBranches.size === 0) {
-      return this.commits;
-    }
-
-    // Walk starts from HEAD, tags, and branches that are not hidden
-    const tips: string[] = [];
-    let hasBranchRefs = false;
-    for (const [oid, refs] of Object.entries(this.refsByCommit)) {
-      for (const ref of refs) {
-        const isBranch = ref.refType === 'localBranch' || ref.refType === 'remoteBranch';
-        if (isBranch) {
-          hasBranchRefs = true;
-        }
-        const isVisibleBranch = isBranch && !this.hiddenBranches.has(ref.shorthand);
-        if (isVisibleBranch || ref.isHead || ref.refType === 'tag') {
-          tips.push(oid);
-          break;
-        }
-      }
-    }
-    // Without any branch refs there is nothing meaningful to filter against
-    if (!hasBranchRefs) {
-      return this.commits;
-    }
-
-    const commitByOid = new Map(this.commits.map((c) => [c.oid, c]));
-    const visible = new Set<string>();
-    const stack = [...tips];
-    while (stack.length > 0) {
-      const oid = stack.pop()!;
-      if (visible.has(oid)) continue;
-      const commit = commitByOid.get(oid);
-      if (!commit) continue;
-      visible.add(oid);
-      for (const pid of commit.parentIds) {
-        stack.push(pid);
-      }
-    }
-    return this.commits.filter((c) => visible.has(c.oid));
+    const visible = this.history.visibleOids(this.hiddenBranches);
+    return visible ? this.commits.filter((c) => visible.has(c.oid)) : this.commits;
   }
 
   /**
@@ -1987,12 +2029,7 @@ export class GnGraphCanvas extends LitElement {
    * jumpToHead() can give accurate feedback on a miss.
    */
   public getHeadOid(): string | undefined {
-    for (const [oid, refs] of Object.entries(this.refsByCommit)) {
-      if (refs.some((ref) => ref.isHead)) {
-        return oid;
-      }
-    }
-    return undefined;
+    return this.history.headOid;
   }
 
   private processLayout(): void {
@@ -2013,13 +2050,13 @@ export class GnGraphCanvas extends LitElement {
 
     // Extract author emails for avatar loading
     const authorEmails: Record<string, string> = {};
-    for (const [oid, commit] of this.realCommits) {
+    for (const [oid, commit] of this.history.byOid) {
       authorEmails[oid] = commit.author.email;
     }
 
     // Update virtual scroll
     this.virtualScroll?.setLayout(this.layout);
-    this.virtualScroll?.setRefs(this.refsByCommit);
+    this.virtualScroll?.setRefs(this.history.refsByCommit);
     this.virtualScroll?.setAuthorEmails(authorEmails);
     this.virtualScroll?.setPullRequests(this.pullRequestsByCommit);
 
@@ -2039,9 +2076,17 @@ export class GnGraphCanvas extends LitElement {
 
     // Drop/rebind the selection against the new layout before painting
     this.validateSelection();
+    if (this.restoreSelection) {
+      this.restoreSelection = false;
+      this.restoreVisit();
+    } else if (this.unavailable?.oids.every((id) => this.layout!.nodes.has(id))) {
+      if (this.unavailable.oids.length === this.selectedNodes.size) this.unavailable = undefined;
+      else this.applySelection(this.unavailable);
+    }
+    this.requestUpdate();
 
     // Set highlighted commits for search results
-    this.renderer?.setHighlightedCommits(this.matchedCommitOids);
+    this.renderer?.setHighlightedCommits(this.navigation.highlights(this.matchedCommitOids));
 
     // Mark dirty and render
     this.renderer?.markDirty();
@@ -2070,10 +2115,16 @@ export class GnGraphCanvas extends LitElement {
     // proof the commits are gone. Wait for the catch-up pages (each append
     // lands here too) to reach the depth the selection was last checked
     // against before pruning anything.
-    if (this.hasMoreCommits && this.totalLoadedCommits < this.validatedCommitCount) return;
+    if (this.hasMoreCommits && this.totalLoadedCommits < this.validatedCommitCount) {
+      if ([...this.selectedNodes].some((oid) => !this.layout!.nodes.has(oid))) {
+        this.unavailable = this.navigation.current.selection;
+      }
+      return;
+    }
     this.validatedCommitCount = this.totalLoadedCommits;
 
     let selectionChanged = false;
+    const previous = this.unavailable ?? this.selectionSnapshot();
     for (const oid of [...this.selectedNodes]) {
       if (!this.layout.nodes.has(oid)) {
         this.selectedNodes.delete(oid);
@@ -2083,7 +2134,7 @@ export class GnGraphCanvas extends LitElement {
     if (this.selectedNode) {
       // Rebind a survivor to its node in the NEW layout (same commit, new row)
       let node = this.layout.nodes.get(this.selectedNode.oid) ?? null;
-      if (!node) {
+      if (!node && !this.history.byOid.has(this.selectedNode.oid) && !this.hasMoreCommits) {
         // The primary commit is gone but the rest of a multi-selection can
         // survive: promote one (as ctrl+click does when it removes the
         // primary) so the details panel and keyboard navigation keep an
@@ -2104,7 +2155,10 @@ export class GnGraphCanvas extends LitElement {
     // selection must not churn the details panel. markDirty/scheduleRender
     // are left to applyLayout(), which runs them on the very next lines.
     if (selectionChanged) {
+      this.unavailable = previous;
+      this.restoring = true;
       this.dispatchSelectionEvent();
+      this.restoring = false;
       this.renderer?.setMultiSelection(this.selectedNodes, this.hoveredNode?.oid ?? null);
     }
   }
@@ -2114,6 +2168,7 @@ export class GnGraphCanvas extends LitElement {
    * rapid repo switches and fast scrolling settle before hitting the backend
    */
   private scheduleVisibleDataFetch(): void {
+    if (!this.classicMounted) return;
     const repoPath = this.repositoryPath;
 
     if (this.statsDebounceTimer) {
@@ -2511,13 +2566,17 @@ export class GnGraphCanvas extends LitElement {
   }
 
   private onScroll(_scrollTop: number, _scrollLeft: number): void {
+    if (!this.restoring && this.classicMounted) {
+      this.recordGesture();
+      this.saveClassic();
+    }
     // The spatial index lives in graph coordinates and needs no rebuild here
     // Mark renderer dirty so it actually redraws
     this.renderer?.markDirty();
     this.scheduleRender();
     this.checkLoadMore();
     // Newly revealed rows may need their stats/signatures fetched
-    this.scheduleVisibleDataFetch();
+    if (!this.restoring) this.scheduleVisibleDataFetch();
   }
 
   private handleWheel = (e: WheelEvent): void => {
@@ -2725,8 +2784,10 @@ export class GnGraphCanvas extends LitElement {
       }
     }
 
-    const result = this.hitTest(e);
+    this.selectHit(this.hitTest(e), e);
+  };
 
+  private selectHit(result: { type: string; node?: LayoutNode }, e: MouseEvent | KeyboardEvent): void {
     if (result.type === 'node' && result.node) {
       const clickedOid = result.node.oid;
 
@@ -2767,7 +2828,7 @@ export class GnGraphCanvas extends LitElement {
     }
 
     // Focus canvas for keyboard navigation
-    this.canvasEl.focus();
+    this.focusHistory();
 
     // Dispatch selection event
     this.dispatchSelectionEvent();
@@ -2846,10 +2907,12 @@ export class GnGraphCanvas extends LitElement {
       }
     }
 
-    const result = this.hitTest(e);
+    this.openCommitContext(this.hitTest(e), e);
+  };
 
+  private openCommitContext(result: { type: string; node?: LayoutNode }, e: MouseEvent): void {
     if (result.type === 'node' && result.node) {
-      const commit = this.realCommits.get(result.node.oid);
+      const commit = this.history.byOid.get(result.node.oid);
       if (commit) {
         // A right-click is a selection too, so it has to move ALL of the
         // selection state, not just the primary one. `selectedNodes` drives
@@ -2872,7 +2935,7 @@ export class GnGraphCanvas extends LitElement {
           new CustomEvent('commit-context-menu', {
             detail: {
               commit,
-              refs: this.refsByCommit[result.node.oid] || [],
+              refs: this.history.refsByCommit[result.node.oid] || [],
               position: {
                 x: e.clientX,
                 y: e.clientY,
@@ -3021,6 +3084,10 @@ export class GnGraphCanvas extends LitElement {
   }
 
   private scrollToNode(node: LayoutNode): void {
+    if (this.historyMode !== 'classic') {
+      this.map?.reveal(node.oid);
+      return;
+    }
     if (!this.scrollState || !this.virtualScroll) return;
 
     const viewport = this.getViewport();
@@ -3077,7 +3144,7 @@ export class GnGraphCanvas extends LitElement {
    * Public method to get all loaded commits (for command palette search)
    */
   public getLoadedCommits(): Commit[] {
-    return Array.from(this.realCommits.values());
+    return Array.from(this.history.byOid.values());
   }
 
   /**
@@ -3111,7 +3178,7 @@ export class GnGraphCanvas extends LitElement {
    * hidden by a filter" when selectCommit() returns false.
    */
   public hasLoadedCommit(oid: string): boolean {
-    return this.realCommits.has(oid);
+    return this.history.byOid.has(oid);
   }
 
   /**
@@ -3139,7 +3206,7 @@ export class GnGraphCanvas extends LitElement {
     this.scrollToNode(node);
 
     // Focus canvas for keyboard navigation
-    this.canvasEl.focus();
+    this.focusHistory();
 
     // Dispatch selection event after scroll is set
     this.dispatchSelectionEvent();
@@ -3189,7 +3256,7 @@ export class GnGraphCanvas extends LitElement {
    */
   public getTagTips(): Array<{ name: string; oid: string }> {
     const tips: Array<{ name: string; oid: string }> = [];
-    for (const [oid, refs] of Object.entries(this.refsByCommit)) {
+    for (const [oid, refs] of Object.entries(this.history.refsByCommit)) {
       for (const ref of refs) {
         if (ref.refType === 'tag') {
           tips.push({ name: ref.shorthand, oid });
@@ -3377,31 +3444,30 @@ export class GnGraphCanvas extends LitElement {
     }
   }
 
+  private selectionSnapshot(): Selection {
+    return {
+      primary: this.selectedNode?.oid,
+      oids: [...this.selectedNodes],
+      anchor: this.lastClickedNode?.oid,
+    };
+  }
+
   private dispatchSelectionEvent(): void {
-    let commit: Commit | null = null;
-    let refs: RefInfo[] = [];
-    const commits: Commit[] = [];
-
-    // Get all selected commits
-    for (const oid of this.selectedNodes) {
-      const c = this.realCommits.get(oid);
-      if (c) {
-        commits.push(c);
-      }
+    if (!this.restoring) {
+      this.navigation.remember();
+      this.lastGesture = 0;
+      this.unavailable = undefined;
     }
-
-    if (this.selectedNode) {
-      // Get real commit data if available (primary selection for details panel)
-      commit = this.realCommits.get(this.selectedNode.oid) ?? null;
-      // Get refs for this commit
-      refs = this.refsByCommit[this.selectedNode.oid] ?? [];
-    }
+    this.navigation.current.selection = this.unavailable ?? this.selectionSnapshot();
+    this.requestUpdate();
+    const detail = this.history.resolveSelection(this.selectedNode?.oid, this.selectedNodes);
+    const { commit } = detail;
 
     commitsStore.getState().selectCommit(commit?.oid ?? null);
 
     this.dispatchEvent(
       new CustomEvent<CommitSelectedEvent>('commit-selected', {
-        detail: { commit, commits, refs },
+        detail,
         bubbles: true,
         composed: true,
       })
@@ -3429,8 +3495,142 @@ export class GnGraphCanvas extends LitElement {
     }
   }
 
+  private focusHistory(): void {
+    if (this.inert) return;
+    if (this.historyMode === 'classic') this.canvasEl?.focus({ preventScroll: true });
+    else this.map?.focusMap();
+  }
+
+  private recordGesture(): void {
+    const now = performance.now();
+    if (!this.lastGesture || now - this.lastGesture > 350) this.navigation.remember();
+    this.lastGesture = now;
+  }
+
+  private saveClassic(): void {
+    if (!this.scrollState || !this.classicMounted) return;
+    const { scrollTop, scrollLeft } = this.scrollState.getScroll();
+    this.navigation.current.classic = {
+      x: scrollLeft, y: scrollTop, zoom: this.zoomLevel, focus: this.selectedNode?.oid,
+    };
+  }
+
+  private restoreClassic(): void {
+    if (!this.scrollState || !this.layout || this.historyMode !== 'classic') return;
+    this.restoring = true;
+    const saved = this.navigation.current.classic;
+    if (saved) {
+      this.setZoom(saved.zoom);
+      this.scrollState.setScroll(saved.y, saved.x);
+      this.syncScrollbarPosition();
+    }
+    if (this.selectedNode && saved?.focus !== this.selectedNode.oid) this.scrollToNode(this.selectedNode);
+    this.restoring = false;
+  }
+
+  private applySelection(selection: Selection): void {
+    const nodes = this.layout!.nodes;
+    this.restoring = true;
+    this.unavailable = selection.oids.some((oid) => !nodes.has(oid)) ? selection : undefined;
+    this.selectedNode = nodes.get(selection.primary ?? '') ?? null;
+    this.lastClickedNode = nodes.get(selection.anchor ?? '') ?? null;
+    this.selectedNodes = new Set(selection.oids.filter((oid) => nodes.has(oid)));
+    this.renderer?.setMultiSelection(this.selectedNodes, null);
+    this.dispatchSelectionEvent();
+    this.renderer?.markDirty();
+    this.scheduleRender();
+    this.restoring = false;
+  }
+
+  private restoreVisit(): void {
+    const selection = this.navigation.current.selection;
+    if (this.layout && (selection.oids.length || this.selectedNodes.size)) this.applySelection(selection);
+    this.restoreClassic();
+    this.renderer?.setHighlightedCommits(this.navigation.highlights(this.matchedCommitOids));
+  }
+
+  public historyCommand(command: string): void {
+    this.saveClassic();
+    if (!this.navigation.command(command)) return;
+    this.lastGesture = 0;
+    this.historyMode = this.navigation.current.mode;
+    this.showBranchPanel = this.showColumnsMenu = this.showExportMenu = this.tooltipVisible = false;
+    if (command === 'back' || command === 'forward') this.restoreVisit();
+    this.requestUpdate();
+    this.updateComplete.then(() => this.focusHistory());
+    this.dispatchEvent(new CustomEvent('history-mode-changed', {
+      detail: { mode: this.historyMode }, bubbles: true, composed: true,
+    }));
+  }
+
+  private pickFromMap({ detail }: CustomEvent<HistoryPick>): void {
+    const node = this.layout?.nodes.get(detail.oid);
+    if (!node) return;
+    const hit = { type: 'node', node };
+    if (detail.event instanceof MouseEvent && detail.event.type === 'contextmenu') {
+      this.openCommitContext(hit, detail.event);
+    } else {
+      this.selectHit(hit, detail.event);
+    }
+  }
+
+  private switchKey(event: KeyboardEvent): void {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const move = ['ArrowRight', 'ArrowDown'].includes(event.key) ? 'next'
+      : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? 'previous' : '';
+    if (!move && event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!move) this.focusHistory();
+    else {
+      this.historyCommand(move);
+      if (!(event.currentTarget instanceof HTMLSelectElement)) {
+        this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
+      }
+    }
+  }
+
+  private renderHistoryMap() {
+    return keyed(`${this.repositoryPath}:${this.historyMode}`, html`
+      <gn-history-map
+        .mode=${this.historyMode}
+        .path=${this.repositoryPath}
+        .history=${this.history}
+        .revision=${this.history.revision}
+        .nodes=${this.sortedNodesByRow}
+        .visit=${this.navigation.current}
+        .navigation=${this.navigation}
+        .primary=${this.selectedNode?.oid}
+        .selected=${this.navigation.current.selection.oids}
+        .searchHits=${this.matchedCommitOids}
+        .hasMore=${this.hasMoreCommits}
+        .loading=${this.isLoadingMore || this.isLoading}
+        .shallow=${this.shallow}
+        @history-pick=${this.pickFromMap}
+        @history-command=${(e: CustomEvent<string>) => this.historyCommand(e.detail)}
+        @history-gesture=${this.recordGesture}
+        @history-step=${() => this.navigation.remember()}
+        @history-more=${() => this.loadMoreCommits()}
+        @history-copy=${(e: CustomEvent<KeyboardEvent>) => this.handleKeyDown(e.detail)}
+      ></gn-history-map>
+    `);
+  }
+
+  private renderMissingSelection() {
+    const missing = this.unavailable?.oids.filter((oid) => !this.layout?.nodes.has(oid)) ?? [];
+    if (!missing.length) return '';
+    const filtered = missing.some((oid) => this.history.byOid.has(oid));
+    return html`<div class="history-notice" role="status">
+      ${missing.length} · ${filtered ? msg('Excluded by filter') : this.hasMoreCommits
+        ? msg('Outside loaded history') : this.shallow ? msg('Shallow history') : msg('No longer reachable')}
+      ${filtered ? html`<button @click=${this.showAllBranches}>${msg('Clear filter')}</button>`
+        : this.hasMoreCommits ? html`<button @click=${() => this.loadMoreCommits()}>${msg('Load more')}</button>` : ''}
+      <button @click=${this.handleJumpToHeadClick}>${msg('Locate HEAD')}</button>
+    </div>`;
+  }
+
   private scheduleRender(): void {
-    if (this.animationFrame) return;
+    if (!this.classicMounted || this.animationFrame) return;
 
     this.animationFrame = requestAnimationFrame(() => {
       this.animationFrame = 0;
@@ -3502,7 +3702,7 @@ export class GnGraphCanvas extends LitElement {
     const localBranches = new Set<string>();
     const remoteBranches = new Set<string>();
 
-    for (const refs of Object.values(this.refsByCommit)) {
+    for (const refs of Object.values(this.history.refsByCommit)) {
       for (const ref of refs) {
         if (ref.refType === 'localBranch') {
           localBranches.add(ref.shorthand);
@@ -3558,7 +3758,9 @@ export class GnGraphCanvas extends LitElement {
    * Export graph as PNG image
    */
   public async exportAsImage(): Promise<void> {
+    if (this.historyMode !== 'classic') return;
     if (!this.renderer || !this.virtualScroll || !this.layout) return;
+    const renderer = this.renderer;
     const repoPath = this.repositoryPath;
     // Close the menu immediately — the data fill below is async and leaving
     // the item clickable would allow overlapping exports
@@ -3581,6 +3783,7 @@ export class GnGraphCanvas extends LitElement {
         if (missingStats.length === 0 && missingSignatures.length === 0) return;
         await this.fetchCommitDataBatches(repoPath, missingStats, missingSignatures);
       });
+      if (this.renderer !== renderer) return;
       if (this.repositoryPath === repoPath) {
         this.renderer.setCommitStats(this.commitStatsMap);
         this.renderer.setCommitSignatures(this.commitSignaturesMap);
@@ -3671,6 +3874,7 @@ export class GnGraphCanvas extends LitElement {
    * Export graph as SVG
    */
   public exportAsSvg(): void {
+    if (this.historyMode !== 'classic') return;
     if (!this.layout || !this.virtualScroll) return;
 
     const contentSize = this.virtualScroll.getContentSize();
@@ -3709,7 +3913,7 @@ export class GnGraphCanvas extends LitElement {
       const x = offsetX + (maxLane - node.lane) * this.LANE_WIDTH;
       const y = offsetY + node.row * this.ROW_HEIGHT;
       const color = theme.laneColors[node.colorIndex % theme.laneColors.length];
-      const commit = this.realCommits.get(node.oid);
+      const commit = this.history.byOid.get(node.oid);
       const isMerge = commit && commit.parentIds.length > 1;
       // Reuse the renderer's radius so the export matches what is on screen,
       // including the "Show Commit Size" setting
@@ -3732,7 +3936,7 @@ export class GnGraphCanvas extends LitElement {
       }
 
       // Add ref labels
-      const refs = this.refsByCommit[node.oid];
+      const refs = this.history.refsByCommit[node.oid];
       if (refs?.length) {
         const labelX = offsetX + (maxLane + 1) * this.LANE_WIDTH + 30;
         for (let i = 0; i < Math.min(refs.length, 3); i++) {
@@ -3846,6 +4050,9 @@ export class GnGraphCanvas extends LitElement {
    * scrollLeft 0 and has to be moved to the current position.
    */
   protected updated(): void {
+    if (this.historyMode === 'classic' && this.virtualScroll && !this.classicMounted) {
+      this.mountClassic();
+    }
     if (!this.hscrollEl || !this.scrollState) return;
     const { scrollLeft } = this.scrollState.getScroll();
     if (Math.abs(this.hscrollEl.scrollLeft - scrollLeft) > 0.5) {
@@ -4028,6 +4235,28 @@ export class GnGraphCanvas extends LitElement {
     return html`
       <div class="container">
         <div class="graph-toolbar">
+          <div role="radiogroup" class="view-picker" aria-label=${msg('History view')} @keydown=${this.switchKey}>
+            ${msg('History view')}
+            ${historyModes.map((mode) => html`<button role="radio"
+              aria-checked=${mode === this.historyMode ? 'true' : 'false'}
+              tabindex=${mode === this.historyMode ? 0 : -1}
+              @click=${() => this.historyCommand(mode)}>${mode[0].toUpperCase() + mode.slice(1)}</button>`)}
+          </div>
+          <select class="view-compact" aria-label=${msg('History view')} @keydown=${this.switchKey}
+            @change=${(e: Event) => this.historyCommand((e.target as HTMLSelectElement).value)}>
+            ${historyModes.map((mode) => html`<option value=${mode} .selected=${this.historyMode === mode}>
+              ${mode[0].toUpperCase() + mode.slice(1)}
+            </option>`)}
+          </select>
+          <span class="sr-only" aria-live="polite">${msg('History view')}: ${this.historyMode}</span>
+          ${this.historyMode === 'classic' && this.navigation.current.highlight ? html`
+            <button class="toolbar-btn" title=${this.navigation.current.highlight} @click=${() => {
+              this.navigation.remember();
+              this.navigation.current.highlight = '';
+              this.renderer?.setHighlightedCommits(this.matchedCommitOids);
+              this.scheduleRender();
+              this.requestUpdate();
+            }}>${msg('Clear highlight')}</button>` : ''}
           <button
             class="toolbar-btn"
             title="Jump to HEAD"
@@ -4043,18 +4272,21 @@ export class GnGraphCanvas extends LitElement {
             </svg>
             HEAD
           </button>
+          ${this.historyMode === 'classic' ? html`
           <button
             class="toolbar-btn ${this.showMinimap ? 'active' : ''}"
             title="Toggle minimap"
+            aria-label=${msg('Minimap')}
             @click=${() => this.toggleMinimap()}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <title>${msg('Map overview')}</title>
               <rect x="3" y="3" width="18" height="18" rx="2"></rect>
               <line x1="16" y1="3" x2="16" y2="21"></line>
               <line x1="19" y1="7" x2="19" y2="9"></line>
               <line x1="19" y1="13" x2="19" y2="16"></line>
             </svg>
-            Map
+            ${msg('Minimap')}
           </button>
           <button
             class="toolbar-btn ${this.showColumnsMenu ? 'active' : ''}"
@@ -4073,6 +4305,7 @@ export class GnGraphCanvas extends LitElement {
             </svg>
             Columns
           </button>
+          ` : ''}
           <button
             class="toolbar-btn ${this.showBranchPanel ? 'active' : ''}"
             title="Toggle branch visibility"
@@ -4086,6 +4319,7 @@ export class GnGraphCanvas extends LitElement {
             </svg>
             Branches
           </button>
+          ${this.historyMode === 'classic' ? html`
           <button
             class="toolbar-btn ${this.showExportMenu ? 'active' : ''}"
             title="Export graph"
@@ -4103,13 +4337,16 @@ export class GnGraphCanvas extends LitElement {
             </svg>
             Export
           </button>
+          ` : ''}
         </div>
 
+        ${this.renderMissingSelection()}
         ${this.showBranchPanel ? this.renderBranchPanel() : ''}
         ${this.showExportMenu ? this.renderExportMenu() : ''}
         ${this.showColumnsMenu ? this.renderColumnsMenu() : ''}
 
         <div class="canvas-container">
+          ${this.historyMode === 'classic' ? html`
           <div class="scroll-container">
             <div class="scroll-content"></div>
           </div>
@@ -4170,6 +4407,7 @@ export class GnGraphCanvas extends LitElement {
               `
             : ''}
 
+          ` : this.renderHistoryMap()}
           ${this.loadError
             ? html`
                 <div class="info-panel error-panel" role="alert">
@@ -4245,9 +4483,9 @@ export class GnGraphCanvas extends LitElement {
               `
             : ''}
 
-          <div class="sr-only" role="listbox" aria-label="Commits" aria-multiselectable="true">
+          ${this.historyMode === 'classic' ? html`<div class="sr-only" role="listbox" aria-label="Commits" aria-multiselectable="true">
             ${this.mirrorNodes.map((node) => {
-              const commit = this.realCommits.get(node.oid);
+              const commit = this.history.byOid.get(node.oid);
               return html`
                 <div
                   role="option"
@@ -4260,7 +4498,7 @@ export class GnGraphCanvas extends LitElement {
                 </div>
               `;
             })}
-          </div>
+          </div>` : ''}
           <div class="sr-only" role="status" aria-live="polite">
             ${this.srAnnouncement}
           </div>

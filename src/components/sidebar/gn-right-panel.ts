@@ -203,6 +203,7 @@ export class GnRightPanel extends LitElement {
   ];
 
   @property({ type: Object }) commit: Commit | null = null;
+  @property({ attribute: false }) comparisonParent?: string;
   @property({ type: Array }) refs: RefInfo[] = [];
 
   @state() private repositoryPath: string | null = null;
@@ -462,6 +463,7 @@ export class GnRightPanel extends LitElement {
             <gn-commit-details
               .repositoryPath=${this.repositoryPath}
               .commit=${this.commit}
+              .comparisonParent=${this.comparisonParent}
               .refs=${this.refs}
               .githubOwner=${this.githubOwner}
               .githubRepo=${this.githubRepo}

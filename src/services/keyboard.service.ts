@@ -5,6 +5,20 @@
 
 import { isOverlayOpen } from '../utils/overlay-stack.ts';
 
+// Unmodified keys avoid Cmd/Ctrl+digits (tabs), Alt+arrows and brackets
+// (diff hunks), and platform-specific browser and desktop accelerators.
+export const HISTORY_COMMANDS = [
+  { command: 'classic', key: '1', label: 'History view: Classic' },
+  { command: 'river', key: '2', label: 'History view: River' },
+  { command: 'atlas', key: '3', label: 'History view: Atlas' },
+  { command: 'metro', key: '4', label: 'History view: Metro' },
+  { command: 'next', key: 'n', label: 'Next history view' },
+  { command: 'previous', key: 'p', label: 'Previous history view' },
+  { command: 'reset', key: '0', label: 'Reset history view preference' },
+  { command: 'back', key: ',', label: 'History: Back' },
+  { command: 'forward', key: '.', label: 'History: Forward' },
+] as const;
+
 export interface Shortcut {
   key: string;
   ctrl?: boolean;
@@ -580,6 +594,26 @@ class KeyboardService {
 
     const shortcut = this.shortcuts.get(key);
 
+    // A custom Ctrl/Cmd binding must respect the same focus boundaries as
+    // the single-key defaults. Check before preventDefault, including shadow DOM.
+    if (
+      this.keyToId.get(key)?.startsWith('history-') &&
+      (isInInput ||
+        isInTerminal ||
+        isOverlayOpen() ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        path.some(
+          (el) =>
+            el instanceof HTMLElement &&
+            el.matches(
+              'dialog, [role="dialog"], [role="alertdialog"], [role^="menu"], [role="textbox"], .context-menu, .export-menu'
+            )
+        ))
+    ) {
+      return;
+    }
+
     if (shortcut) {
       e.preventDefault();
       e.stopPropagation();
@@ -661,7 +695,7 @@ class KeyboardService {
   /**
    * Format a shortcut for display
    */
-  formatShortcut(shortcut: Shortcut): string {
+  formatShortcut(shortcut: ShortcutBinding): string {
     const isMac = navigator.platform.toLowerCase().includes('mac');
     const parts: string[] = [];
 
@@ -705,6 +739,7 @@ export const keyboardService = new KeyboardService();
 
 // Default shortcuts
 export function registerDefaultShortcuts(actions: {
+  historyCommand?: (command: string) => void;
   navigateUp: () => void;
   navigateDown: () => void;
   navigateFirst?: () => void;
@@ -745,6 +780,18 @@ export function registerDefaultShortcuts(actions: {
     openSearch: actions.search,
     select: actions.selectCommit,
   });
+
+  const historyCommand = actions.historyCommand;
+  if (historyCommand) {
+    for (const { command, key, label } of HISTORY_COMMANDS) {
+      keyboardService.register(`history-${command}`, {
+        key,
+        action: () => historyCommand(command),
+        description: label,
+        category: 'History view',
+      });
+    }
+  }
 
   // Navigation
   keyboardService.register('nav-up', {
