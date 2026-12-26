@@ -287,7 +287,8 @@ export class GnAiRoutingLedger extends LitElement {
     localPercentage: 100,
   };
   @state() private expandedEntryIds: Set<number> = new Set();
-  private refreshToken = 0;
+  private configRefreshToken = 0;
+  private ledgerRefreshToken = 0;
 
   private readonly handleAiSettingsChanged = (): void => {
     void this.refreshAll();
@@ -305,7 +306,8 @@ export class GnAiRoutingLedger extends LitElement {
   }
 
   public async refreshAll(): Promise<void> {
-    const token = ++this.refreshToken;
+    const configToken = ++this.configRefreshToken;
+    const ledgerToken = ++this.ledgerRefreshToken;
     const [providersRes, activeRes, routesRes, ledgerRes, summaryRes] = await Promise.all([
       aiService.getAiProviders(),
       aiService.getActiveAiProvider(),
@@ -313,22 +315,25 @@ export class GnAiRoutingLedger extends LitElement {
       aiService.getAiLedger(),
       aiService.getAiPrivacySummary(),
     ]);
-    if (token !== this.refreshToken) return;
 
-    if (providersRes.success && providersRes.data) {
-      this.providers = providersRes.data;
+    if (configToken === this.configRefreshToken) {
+      if (providersRes.success && providersRes.data) {
+        this.providers = providersRes.data;
+      }
+      if (activeRes.success) {
+        this.activeProvider = activeRes.data ?? null;
+      }
+      if (routesRes.success && routesRes.data) {
+        this.taskRoutes = routesRes.data;
+      }
     }
-    if (activeRes.success) {
-      this.activeProvider = activeRes.data ?? null;
-    }
-    if (routesRes.success && routesRes.data) {
-      this.taskRoutes = routesRes.data;
-    }
-    if (ledgerRes.success && ledgerRes.data) {
-      this.ledgerEntries = ledgerRes.data;
-    }
-    if (summaryRes.success && summaryRes.data) {
-      this.privacySummary = summaryRes.data;
+    if (ledgerToken === this.ledgerRefreshToken) {
+      if (ledgerRes.success && ledgerRes.data) {
+        this.ledgerEntries = ledgerRes.data;
+      }
+      if (summaryRes.success && summaryRes.data) {
+        this.privacySummary = summaryRes.data;
+      }
     }
   }
 
@@ -386,7 +391,7 @@ export class GnAiRoutingLedger extends LitElement {
   public async handleClearLedger(): Promise<void> {
     const res = await aiService.clearAiLedger();
     if (res.success) {
-      this.refreshToken++;
+      this.ledgerRefreshToken++;
       this.ledgerEntries = [];
       this.expandedEntryIds = new Set();
       this.privacySummary = {

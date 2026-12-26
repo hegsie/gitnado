@@ -499,4 +499,138 @@ describe('gn-settings-dialog AI error reset', () => {
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
     }
   });
+
+  it('disables provider/model selects during provider switch, restores selection on error, and discards superseded loadLocalAiData snapshots', async () => {
+    const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+      .__TAURI_INTERNALS__.invoke;
+    let resolveSetProvider!: (fail: boolean) => void;
+    let setModelCalls = 0;
+    let resolveSlowCaps!: (caps: unknown) => void;
+    let delayNextCaps = false;
+    let currentStatus = 'ready';
+
+    (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+      async (command: string, args?: unknown) => {
+        if (command === 'get_ai_providers') {
+          return [
+            {
+              providerType: 'open_ai',
+              name: 'OpenAI',
+              available: true,
+              probed: true,
+              requiresApiKey: true,
+              hasApiKey: true,
+              endpoint: 'https://api.openai.com/v1',
+              models: ['gpt-5.4-mini', 'gpt-5.4'],
+              selectedModel: 'gpt-5.4-mini',
+            },
+            {
+              providerType: 'anthropic',
+              name: 'Anthropic Claude',
+              available: true,
+              probed: true,
+              requiresApiKey: true,
+              hasApiKey: true,
+              endpoint: 'https://api.anthropic.com/v1',
+              models: ['claude-sonnet-4-6'],
+              selectedModel: null,
+            },
+          ];
+        }
+        if (command === 'get_active_ai_provider') return 'open_ai';
+        if (command === 'set_ai_provider') {
+          return new Promise<null>((resolve, reject) => {
+            resolveSetProvider = (fail: boolean) => {
+              if (fail) reject({ code: 'ERR', message: 'provider switch failed' });
+              else resolve(null);
+            };
+          });
+        }
+        if (command === 'set_ai_model') {
+          setModelCalls++;
+          return null;
+        }
+        if (command === 'get_system_capabilities') {
+          if (delayNextCaps) {
+            delayNextCaps = false;
+            return new Promise((resolve) => {
+              resolveSlowCaps = resolve;
+            });
+          }
+          return { totalRamBytes: 16e9, availableRamBytes: 8e9, hasGpu: false, gpuName: null };
+        }
+        if (command === 'get_model_status') return currentStatus;
+        if (command === 'get_loaded_model_name') return currentStatus === 'ready' ? 'M1' : null;
+        if (command === 'unload_model') {
+          currentStatus = 'unloaded';
+          return null;
+        }
+        return prevInvoke(command, args);
+      };
+
+    try {
+      const el = await createComponent();
+      const internal = el as unknown as {
+        activeProvider: string | null;
+        localModelStatus: string;
+        loadLocalAiData: () => Promise<void>;
+        handleProviderSelect: (p: string) => Promise<void>;
+        handleAiModelChange: (e: Event) => Promise<void>;
+        handleUnloadModel: () => Promise<void>;
+      };
+      await waitUntil(() => internal.activeProvider === 'open_ai');
+      await el.updateComplete;
+
+      const providerSelect = el.shadowRoot!.querySelector<HTMLSelectElement>('#ai-provider-select')!;
+      const modelSelect = el.shadowRoot!.querySelector<HTMLSelectElement>('#ai-model-select')!;
+      expect(providerSelect.value).to.equal('open_ai');
+
+      // Start switching provider to Anthropic — selects become disabled and model change is ignored
+      providerSelect.value = 'anthropic';
+      const switchPromise = internal.handleProviderSelect('anthropic');
+      await el.updateComplete;
+      expect(providerSelect.disabled).to.be.true;
+      expect(modelSelect.disabled).to.be.true;
+
+      await internal.handleAiModelChange({ target: { value: '' } } as unknown as Event);
+      expect(setModelCalls).to.equal(0);
+
+      // Fail the switch: providerSelect must snap back to 'open_ai'
+      resolveSetProvider(true);
+      await switchPromise;
+      await el.updateComplete;
+      expect(providerSelect.disabled).to.be.false;
+      expect(providerSelect.value).to.equal('open_ai');
+      expect(internal.activeProvider).to.equal('open_ai');
+
+      // Fail switch with null activeProvider and missing error message
+      internal.activeProvider = null;
+      const prev2 = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+        .__TAURI_INTERNALS__.invoke;
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string, args?: unknown) => {
+          if (command === 'set_ai_provider') throw { code: 'ERR', message: '' };
+          return prev2(command, args);
+        };
+      await internal.handleProviderSelect('anthropic');
+      expect((el as unknown as { aiError: string | null }).aiError).to.equal('Failed to set provider');
+      expect(providerSelect.value).to.equal('');
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prev2;
+      internal.activeProvider = 'open_ai';
+
+      // Superseded loadLocalAiData snapshot must not overwrite a completed unload
+      delayNextCaps = true;
+      const staleLoad = internal.loadLocalAiData();
+      await waitUntil(() => Boolean(resolveSlowCaps));
+
+      await internal.handleUnloadModel();
+      expect(internal.localModelStatus).to.equal('unloaded');
+
+      resolveSlowCaps({ totalRamBytes: 16e9, availableRamBytes: 8e9, hasGpu: false, gpuName: null });
+      await staleLoad;
+      expect(internal.localModelStatus).to.equal('unloaded');
+    } finally {
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
+  });
 });

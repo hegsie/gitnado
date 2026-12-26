@@ -2592,6 +2592,7 @@ export class AppShell extends LitElement {
   activateRepositoryCenterPane(): void {
     if (this.settingsActive) {
       this.settingsActive = false;
+      this.previousFocusBeforeSettings = null;
     }
   }
 
@@ -3779,13 +3780,33 @@ export class AppShell extends LitElement {
     }
   };
 
+  private previousFocusBeforeSettings: HTMLElement | null = null;
+
+  private getDeepActiveElement(): HTMLElement | null {
+    let active: Element | null = document.activeElement;
+    while (active instanceof HTMLElement && active.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    return active instanceof HTMLElement ? active : null;
+  }
+
   private handleOpenSettings = (): void => {
     this.openSettings();
   };
 
   openSettings(): void {
+    if (!this.settingsActive) {
+      this.previousFocusBeforeSettings = this.getDeepActiveElement();
+    }
     this.settingsActive = true;
     dialogs.open('settings');
+    void this.updateComplete.then(() => {
+      if (!this.settingsActive) return;
+      const settingsDialog = this.shadowRoot?.querySelector('gn-settings-dialog') as
+        | (HTMLElement & { focusSearch?: () => void })
+        | null;
+      settingsDialog?.focusSearch?.();
+    });
   }
 
   /** Unlisten for the webview's OS drag/drop events. */
@@ -5212,6 +5233,15 @@ export class AppShell extends LitElement {
   private handleCloseSettings(): void {
     this.settingsActive = false;
     dialogs.close('settings');
+    const restore = this.previousFocusBeforeSettings;
+    this.previousFocusBeforeSettings = null;
+    if (restore?.isConnected) {
+      void this.updateComplete.then(() => {
+        if (!this.settingsActive && restore.isConnected) {
+          restore.focus();
+        }
+      });
+    }
   }
 
   private renderSettingsPane() {

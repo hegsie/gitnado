@@ -251,6 +251,23 @@ describe('gn-ai-routing-ledger', () => {
       ]);
       await staleRefresh;
       expect(el.ledgerEntries).to.deep.equal([]);
+
+      // Clearing the ledger must NOT discard updated provider/route config from an in-flight refresh
+      mockResponses.get_active_ai_provider = 'anthropic';
+      el.activeProvider = 'local_inference';
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('#privacy-guarantee-badge')!.textContent!.trim()).to.equal(
+        '100% Local',
+      );
+      const switchingRefresh = el.refreshAll();
+      await el.handleClearLedger();
+      resolveStaleLedger([]);
+      await switchingRefresh;
+      await el.updateComplete;
+      expect(el.activeProvider).to.equal('anthropic');
+      expect(el.shadowRoot!.querySelector('#privacy-guarantee-badge')!.textContent!.trim()).to.equal(
+        'Cloud Routing',
+      );
     } finally {
       (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
         .__TAURI_INTERNALS__.invoke = prevInvoke;

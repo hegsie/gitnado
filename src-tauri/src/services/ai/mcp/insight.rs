@@ -213,9 +213,9 @@ pub async fn call(
                 .ai()
                 .ok_or_else(|| "AI is not available in this Gitnado session".to_string())?;
             let service = ai.read().await;
-            if let Some(endpoint) = service.active_provider_endpoint() {
-                crate::services::security::guard_endpoint(&endpoint).map_err(err_string)?;
-            }
+            service
+                .guard_tier_network(crate::services::ai::AiTaskTier::CodeReview)
+                .map_err(err_string)?;
             let explanation = service
                 .generate_text(EXPLAIN_SYSTEM_PROMPT, &prompt, Some(600))
                 .await
@@ -428,5 +428,78 @@ mod tests {
     fn tool_list_covers_every_insight_tool() {
         let names: Vec<String> = insight_tool_list().into_iter().map(|t| t.name).collect();
         assert_eq!(names, INSIGHT_TOOLS.to_vec());
+    }
+
+    #[tokio::test]
+    async fn explain_commit_guards_code_review_tier_and_copilot_token_exchange() {
+        let t = TestRepo::with_initial_commit();
+        let head = t.head_oid().to_string();
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Partial allowlist permitting api.githubcopilot.com but NOT api.github.com
+        //    must be refused upfront by the security gate citing api.github.com.
+        {
+            let _policy = crate::services::security::test_support::allowlist(&[
+                "api.githubcopilot.com",
+            ]);
+            let mut service = crate::services::ai::AiService::new(dir.path().to_path_buf());
+            service
+                .set_active_provider(crate::services::ai::AiProviderType::GithubCopilot)
+                .unwrap();
+            let ai: AiState = std::sync::Arc::new(tokio::sync::RwLock::new(service));
+            let ctx = McpContext::default();
+            ctx.set_ai(ai);
+            let err = call(
+                "explain_commit",
+                &json!({ "oid": head }),
+                &t.path_str(),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.contains("api.github.com"),
+                "expected upfront security block citing api.github.com, got: {err}"
+            );
+            assert!(
+                !err.contains("No AI provider could explain"),
+                "must fail at security gate before provider resolution, got: {err}"
+            );
+        }
+
+        // 2. Offline mode with cloud active_provider (Anthropic) but CodeReview routed to
+        //    LocalInference must pass the security gate (failing only later because no local
+        //    GGUF model is downloaded in tempdir).
+        {
+            let _offline = crate::services::security::test_support::offline();
+            let mut service = crate::services::ai::AiService::new(dir.path().to_path_buf());
+            service
+                .set_active_provider(crate::services::ai::AiProviderType::Anthropic)
+                .unwrap();
+            service
+                .set_task_route(
+                    crate::services::ai::AiTaskTier::CodeReview,
+                    Some(crate::services::ai::AiTaskRoute {
+                        provider: crate::services::ai::AiProviderType::LocalInference,
+                        model: None,
+                    }),
+                )
+                .unwrap();
+            let ai: AiState = std::sync::Arc::new(tokio::sync::RwLock::new(service));
+            let ctx = McpContext::default();
+            ctx.set_ai(ai);
+            let err = call(
+                "explain_commit",
+                &json!({ "oid": head }),
+                &t.path_str(),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.contains("No AI provider could explain"),
+                "locally-routed CodeReview should bypass offline refusal and reach provider resolution, got: {err}"
+            );
+        }
     }
 }

@@ -683,7 +683,9 @@ export class GnSettingsDialog extends LitElement {
   /** Same guard for the provider listing, which the security settings can now
    * re-request while an earlier request is still in flight. */
   private aiProvidersLoadToken = 0;
+  private localAiLoadToken = 0;
   private providerTestTokens: Partial<Record<AiProviderType, number>> = {};
+  @state() private savingProvider = false;
 
   private settingsUnsubscribe: (() => void) | null = null;
   private repositoryUnsubscribe: (() => void) | null = null;
@@ -755,6 +757,7 @@ export class GnSettingsDialog extends LitElement {
     // update, so a non-default locale would fall back to the first option.
     this.syncSelectValue('#language-select', this.language);
     const activeProviderInfo = this.getActiveProviderInfo();
+    this.syncSelectValue('#ai-provider-select', this.activeProvider ?? '');
     this.syncSelectValue('#ai-model-select', activeProviderInfo?.selectedModel ?? '');
     this.applySearchFilter();
     if (changedProperties.has('active') && this.active) {
@@ -763,6 +766,10 @@ export class GnSettingsDialog extends LitElement {
         ?.querySelector<GnAiRoutingLedger>('gn-ai-routing-ledger')
         ?.refreshAll();
     }
+  }
+
+  public focusSearch(): void {
+    this.shadowRoot?.querySelector<HTMLInputElement>('#settings-search-input')?.focus();
   }
 
   private getSectionNavItems(): Array<{ id: string; label: string }> {
@@ -985,12 +992,18 @@ export class GnSettingsDialog extends LitElement {
 
   private async handleProviderSelect(providerType: AiProviderType): Promise<void> {
     this.aiError = null;
-    const result = await aiService.setAiProvider(providerType);
-    if (result.success) {
-      this.activeProvider = providerType;
-      window.dispatchEvent(new CustomEvent('ai-settings-changed'));
-    } else {
-      this.aiError = result.error?.message ?? msg('Failed to set provider');
+    this.savingProvider = true;
+    try {
+      const result = await aiService.setAiProvider(providerType);
+      if (result.success) {
+        this.activeProvider = providerType;
+        window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+      } else {
+        this.aiError = result.error?.message || msg('Failed to set provider');
+        this.syncSelectValue('#ai-provider-select', this.activeProvider ?? '');
+      }
+    } finally {
+      this.savingProvider = false;
     }
   }
 
@@ -1000,7 +1013,7 @@ export class GnSettingsDialog extends LitElement {
   }
 
   private async handleAiModelChange(e: Event): Promise<void> {
-    if (!this.activeProvider) return;
+    if (!this.activeProvider || this.savingProvider) return;
     const select = e.target as HTMLSelectElement;
     const model = select.value.trim() || null;
     this.aiError = null;
@@ -1679,6 +1692,7 @@ export class GnSettingsDialog extends LitElement {
   // =====================================================
 
   private async loadLocalAiData(): Promise<void> {
+    const token = ++this.localAiLoadToken;
     const [capsResult, modelsResult, downloadedResult, recommendedResult, statusResult, nameResult] = await Promise.all([
       localAiService.getSystemCapabilities(),
       localAiService.getAvailableModels(),
@@ -1687,6 +1701,7 @@ export class GnSettingsDialog extends LitElement {
       localAiService.getModelStatus(),
       localAiService.getLoadedModelName(),
     ]);
+    if (token !== this.localAiLoadToken) return;
 
     if (capsResult.success && capsResult.data) {
       this.systemCapabilities = capsResult.data;
@@ -2790,8 +2805,10 @@ export class GnSettingsDialog extends LitElement {
               </span>
             </div>
             <select
+              id="ai-provider-select"
               aria-label=${msg('AI Provider')}
               .value=${this.activeProvider || ''}
+              ?disabled=${this.savingProvider}
               @change=${(e: Event) => {
                 const value = (e.target as HTMLSelectElement).value;
                 if (value) this.handleProviderSelect(value as AiProviderType);
@@ -2839,6 +2856,7 @@ export class GnSettingsDialog extends LitElement {
                   id="ai-model-select"
                   aria-label=${msg('Default Model')}
                   .value=${activeInfo.selectedModel ?? ''}
+                  ?disabled=${this.savingProvider}
                   @change=${this.handleAiModelChange}
                 >
                   <option value="">${msg('Provider default')}</option>

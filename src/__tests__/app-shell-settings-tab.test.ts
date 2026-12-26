@@ -356,5 +356,53 @@ describe('app-shell settings tab integration', () => {
     // Malformed search-change without detail.filter is ignored cleanly
     (el as any).handleSearchChange(new CustomEvent('search-change', { detail: {} }));
     expect((el as any).settingsActive).to.be.true;
+
+    // Opening Settings moves focus into Settings search input and closing restores prior focus
+    (el as any).handleCloseSettings();
+    await el.updateComplete;
+    const triggerBtn = document.createElement('button');
+    document.body.appendChild(triggerBtn);
+    try {
+      triggerBtn.focus();
+      expect(document.activeElement).to.equal(triggerBtn);
+
+      (el as any).openSettings();
+      await el.updateComplete;
+      await Promise.resolve();
+      const settingsDialog = el.shadowRoot!.querySelector('gn-settings-dialog')!;
+      const searchInput = settingsDialog.shadowRoot!.querySelector('#settings-search-input');
+      expect(settingsDialog.shadowRoot!.activeElement).to.equal(searchInput);
+
+      // Re-invoking openSettings while already active preserves original restore target
+      (el as any).openSettings();
+      await el.updateComplete;
+
+      (el as any).handleCloseSettings();
+      await el.updateComplete;
+      await Promise.resolve();
+      expect(document.activeElement).to.equal(triggerBtn);
+
+      // Closing Settings before openSettings focus microtask settles is a clean no-op
+      (el as any).openSettings();
+      (el as any).handleCloseSettings();
+      await el.updateComplete;
+      await Promise.resolve();
+
+      // Non-HTMLElement activeElement (e.g., focusable SVG) is skipped cleanly
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('tabindex', '0');
+      document.body.appendChild(svg);
+      try {
+        svg.focus();
+        (el as any).openSettings();
+        await el.updateComplete;
+        (el as any).handleCloseSettings();
+        await el.updateComplete;
+      } finally {
+        svg.remove();
+      }
+    } finally {
+      triggerBtn.remove();
+    }
   });
 });
