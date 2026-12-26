@@ -174,7 +174,7 @@ fn parse_todo_line(line: &str, repo: &git2::Repository) -> Option<RebaseTodoEntr
     let message = if parts.len() >= 3 {
         parts[2].to_string()
     } else {
-        repo.find_commit(git2::Oid::from_str(&commit_oid).ok()?)
+        repo.find_commit(crate::utils::parse_oid(repo, &commit_oid).ok()?)
             .ok()
             .and_then(|c| c.summary().ok().flatten().map(|s| s.to_string()))
             .unwrap_or_default()

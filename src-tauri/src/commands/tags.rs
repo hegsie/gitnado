@@ -299,7 +299,7 @@ pub async fn delete_remote_tag(
 
         let mut push_opts = credentials_service::get_push_options(token.clone());
 
-        let remote_oid = advertised_tag_oid(&mut remote_obj, &name, token)?;
+        let remote_oid = advertised_tag_oid(&repo, &mut remote_obj, &name, token)?;
 
         crate::commands::hooks::run_pre_push_tag_delete(&repo, remote_name, &name, &remote_oid)?;
 
@@ -317,6 +317,7 @@ pub async fn delete_remote_tag(
 /// endpoint the deletion is about to be sent to. The connection is left open on
 /// purpose: `Remote::push` reuses it rather than opening a second one.
 fn advertised_tag_oid(
+    repo: &git2::Repository,
     remote: &mut git2::Remote<'_>,
     name: &str,
     token: Option<String>,
@@ -330,7 +331,7 @@ fn advertised_tag_oid(
         .iter()
         .find(|head| head.name() == refname)
         .map(|head| head.oid().to_string())
-        .unwrap_or_else(|| crate::commands::hooks::ZERO_OID.to_string()))
+        .unwrap_or_else(|| crate::utils::zero_oid_str(repo).to_string()))
 }
 
 /// Edit an annotated tag's message.

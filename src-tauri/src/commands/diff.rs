@@ -121,10 +121,11 @@ pub async fn get_diff(
 
         let mut diff = if let Some(ref commit_oid) = commit {
             // Diff between two commits or commit and parent
-            let commit = repo.find_commit(git2::Oid::from_str(commit_oid)?)?;
+            let commit = repo.find_commit(crate::utils::parse_oid(&repo, commit_oid)?)?;
 
             if let Some(ref compare_oid) = compare_with {
-                let compare_commit = repo.find_commit(git2::Oid::from_str(compare_oid)?)?;
+                let compare_commit =
+                    repo.find_commit(crate::utils::parse_oid(&repo, compare_oid)?)?;
                 repo.diff_tree_to_tree(Some(&compare_commit.tree()?), Some(&commit.tree()?), None)?
             } else {
                 let parent = commit.parent(0).ok();
@@ -200,10 +201,11 @@ pub async fn get_diff_with_options(
 
         let mut diff = if let Some(ref commit_oid) = commit {
             // Diff between two commits or commit and parent
-            let commit_obj = repo.find_commit(git2::Oid::from_str(commit_oid)?)?;
+            let commit_obj = repo.find_commit(crate::utils::parse_oid(&repo, commit_oid)?)?;
 
             if let Some(ref compare_oid) = compare_with {
-                let compare_commit = repo.find_commit(git2::Oid::from_str(compare_oid)?)?;
+                let compare_commit =
+                    repo.find_commit(crate::utils::parse_oid(&repo, compare_oid)?)?;
                 repo.diff_tree_to_tree(
                     Some(&compare_commit.tree()?),
                     Some(&commit_obj.tree()?),
@@ -802,7 +804,7 @@ pub async fn get_commits_stats(path: String, commit_oids: Vec<String>) -> Result
         let mut zero_stats = 0;
 
         for oid_str in &commit_oids {
-            let oid = match git2::Oid::from_str(oid_str) {
+            let oid = match crate::utils::parse_oid(&repo, oid_str) {
                 Ok(o) => o,
                 Err(_) => {
                     skipped_oid_parse += 1;

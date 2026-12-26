@@ -266,7 +266,7 @@ pub(crate) async fn launch_diff_tool(
             cmd.arg(parent.id().to_string());
         } else {
             // Root (parentless) commit: diff against the empty tree.
-            cmd.arg("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+            cmd.arg(crate::utils::empty_tree_oid_str(&repo));
         }
         cmd.arg(commit.id().to_string());
     } else if staged.unwrap_or(false) {

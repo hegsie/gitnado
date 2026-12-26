@@ -897,7 +897,7 @@ pub async fn clone_repository(
                 let new_head = crate::commands::hooks::head_oid_string(&repo);
                 crate::commands::hooks::run_post_checkout(
                     &repo,
-                    crate::commands::hooks::ZERO_OID,
+                    crate::utils::zero_oid_str(&repo),
                     &new_head,
                     true,
                 );
@@ -2306,6 +2306,73 @@ mod tests {
         let repo_info = result.unwrap();
         assert!(repo_info.is_valid);
         assert!(!repo_info.is_bare);
+    }
+
+    #[tokio::test]
+    async fn test_open_and_query_sha256_repository() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().to_string_lossy().to_string();
+
+        let init = std::process::Command::new("git")
+            .args(["init", "--object-format=sha256", &path])
+            .output()
+            .expect("git init --object-format=sha256");
+        assert!(
+            init.status.success(),
+            "git init sha256 failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+
+        std::fs::write(dir.path().join("hello.txt"), "line 1\n").unwrap();
+        for args in [
+            vec!["-C", &path, "config", "user.name", "Test User"],
+            vec!["-C", &path, "config", "user.email", "test@example.com"],
+            vec!["-C", &path, "add", "hello.txt"],
+            vec!["-C", &path, "commit", "-m", "Initial SHA-256 commit"],
+        ] {
+            let out = std::process::Command::new("git")
+                .args(&args)
+                .output()
+                .expect("git command");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let repo_info = open_repository(path.clone())
+            .await
+            .expect("opening a SHA-256 repository must succeed");
+        assert!(repo_info.is_valid);
+        assert!(!repo_info.is_bare);
+        assert!(repo_info.head_ref.is_some());
+
+        let commits =
+            crate::commands::commit::get_commit_history(path.clone(), None, Some(10), None, None)
+                .await
+                .expect("get_commit_history on SHA-256 repo");
+        assert_eq!(commits.len(), 1);
+        let oid = &commits[0].oid;
+        assert_eq!(oid.len(), 64, "SHA-256 commit OID must be 64 hex chars");
+
+        let single = crate::commands::commit::get_commit(path.clone(), oid.clone())
+            .await
+            .expect("get_commit with 64-char SHA-256 OID");
+        assert_eq!(single.oid, *oid);
+
+        let insights =
+            crate::commands::commit::get_history_insights(path.clone(), vec![oid.clone()], false)
+                .await
+                .expect("get_history_insights with 64-char SHA-256 OID");
+        assert_eq!(insights.len(), 1);
+
+        let files = crate::commands::diff::get_commit_files(path.clone(), oid.clone())
+            .await
+            .expect("get_commit_files with 64-char SHA-256 OID");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "hello.txt");
     }
 
     #[tokio::test]

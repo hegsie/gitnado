@@ -481,11 +481,15 @@ fn commit_has_signature(repo_path: &Path, oid: &str) -> bool {
         Ok(r) => r,
         Err(_) => return false,
     };
-    let oid = match git2::Oid::from_str(oid) {
+    let oid = match crate::utils::parse_oid(&repo, oid) {
         Ok(o) => o,
         Err(_) => return false,
     };
-    repo.extract_signature(&oid, None).is_ok()
+    let header = match repo.object_format() {
+        git2::ObjectFormat::Sha256 => Some("gpgsig-sha256"),
+        _ => None,
+    };
+    repo.extract_signature(&oid, header).is_ok()
 }
 
 /// Get signature information for a commit (internal helper for batch verification)

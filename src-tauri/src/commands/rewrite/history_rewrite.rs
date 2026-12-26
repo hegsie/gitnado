@@ -50,7 +50,7 @@ pub async fn drop_commit(path: String, commit_oid: String) -> Result<DropCommitR
     }
 
     // Parse the commit OID
-    let target_oid = git2::Oid::from_str(&commit_oid)
+    let target_oid = crate::utils::parse_oid(&repo, &commit_oid)
         .map_err(|_| GitnadoError::CommitNotFound(commit_oid.clone()))?;
 
     let target_commit = repo
@@ -278,7 +278,7 @@ pub async fn reorder_commits(
     }
 
     // Parse the base commit
-    let base_oid = git2::Oid::from_str(&base_commit)
+    let base_oid = crate::utils::parse_oid(&repo, &base_commit)
         .map_err(|_| GitnadoError::CommitNotFound(base_commit.clone()))?;
     let _base = repo
         .find_commit(base_oid)
@@ -287,7 +287,7 @@ pub async fn reorder_commits(
     // Parse and validate all commit OIDs in the new order
     let mut commits_in_order = Vec::new();
     for oid_str in &commit_order {
-        let oid = git2::Oid::from_str(oid_str)
+        let oid = crate::utils::parse_oid(&repo, oid_str)
             .map_err(|_| GitnadoError::CommitNotFound(oid_str.clone()))?;
         let commit = repo
             .find_commit(oid)

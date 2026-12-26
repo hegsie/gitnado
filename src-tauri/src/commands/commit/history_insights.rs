@@ -33,10 +33,11 @@ pub async fn get_history_insights(
     }
     crate::utils::blocking_git(move || {
         let repo = Repository::open(path)?;
+        let expected_len = crate::utils::full_oid_hex_len(&repo);
         Ok(commit_oids
             .iter()
-            .filter(|oid| oid.len() == 40)
-            .filter_map(|oid| Oid::from_str(oid).ok())
+            .filter(|oid| oid.len() == expected_len)
+            .filter_map(|oid| crate::utils::parse_oid(&repo, oid).ok())
             .filter_map(|oid| insight(&repo, oid, patch_ids))
             .collect())
     })

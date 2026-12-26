@@ -67,8 +67,8 @@ pub async fn get_commit_info_for_copy(
     format: String,
 ) -> Result<CopyResult> {
     let repo = git2::Repository::open(Path::new(&path))?;
-    let commit_oid =
-        git2::Oid::from_str(&oid).map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;
+    let commit_oid = crate::utils::parse_oid(&repo, &oid)
+        .map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;
     let commit = repo
         .find_commit(commit_oid)
         .map_err(|_| GitnadoError::CommitNotFound(oid.clone()))?;

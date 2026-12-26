@@ -341,8 +341,8 @@ fn completed_squash_is_reachable(
         return Ok(false);
     };
     let (Ok(recorded_feature), Ok(squash_commit)) = (
-        git2::Oid::from_str(&marker.feature_oid),
-        git2::Oid::from_str(&marker.squash_oid),
+        crate::utils::parse_oid(repo, &marker.feature_oid),
+        crate::utils::parse_oid(repo, &marker.squash_oid),
     ) else {
         return Ok(false);
     };

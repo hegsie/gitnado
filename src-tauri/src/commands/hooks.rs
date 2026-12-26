@@ -361,13 +361,13 @@ pub fn run_post_checkout(
 /// remote ref that does not yet exist).
 pub const ZERO_OID: &str = "0000000000000000000000000000000000000000";
 
-/// Resolve HEAD to a full oid string, or [`ZERO_OID`] when HEAD is unborn.
+/// Resolve HEAD to a full oid string, or the repository's all-zeros OID when HEAD is unborn.
 pub fn head_oid_string(repo: &git2::Repository) -> String {
     repo.head()
         .ok()
         .and_then(|h| h.target())
         .map(|o| o.to_string())
-        .unwrap_or_else(|| ZERO_OID.to_string())
+        .unwrap_or_else(|| crate::utils::zero_oid_str(repo).to_string())
 }
 
 /// The remote's fetch URL, falling back to the remote name (git passes the
@@ -398,16 +398,17 @@ pub fn run_pre_push_branch(
 ) -> Result<()> {
     let url = remote_url(repo, remote_name);
 
+    let zero = crate::utils::zero_oid_str(repo);
     let local_ref = format!("refs/heads/{}", branch_name);
     let local_oid = repo
         .refname_to_id(&local_ref)
         .map(|o| o.to_string())
-        .unwrap_or_else(|_| ZERO_OID.to_string());
+        .unwrap_or_else(|_| zero.to_string());
     let remote_ref = format!("refs/heads/{}", branch_name);
     let remote_oid = repo
         .refname_to_id(&format!("refs/remotes/{}/{}", remote_name, branch_name))
         .map(|o| o.to_string())
-        .unwrap_or_else(|_| ZERO_OID.to_string());
+        .unwrap_or_else(|_| zero.to_string());
 
     let stdin = format!(
         "{} {} {} {}\n",
@@ -420,14 +421,15 @@ pub fn run_pre_push_branch(
 pub fn run_pre_push_tag(repo: &git2::Repository, remote_name: &str, tag_name: &str) -> Result<()> {
     let url = remote_url(repo, remote_name);
 
+    let zero = crate::utils::zero_oid_str(repo);
     let local_ref = format!("refs/tags/{}", tag_name);
     let local_oid = repo
         .refname_to_id(&local_ref)
         .map(|o| o.to_string())
-        .unwrap_or_else(|_| ZERO_OID.to_string());
+        .unwrap_or_else(|_| zero.to_string());
     // Tag refs are not mirrored into refs/remotes, so the remote side is
     // treated as absent (all-zeros), matching a first-time tag push.
-    let stdin = format!("{} {} {} {}\n", local_ref, local_oid, local_ref, ZERO_OID);
+    let stdin = format!("{} {} {} {}\n", local_ref, local_oid, local_ref, zero);
     run_hook_blocking(repo, "pre-push", &[remote_name, &url], Some(&stdin))
 }
 
@@ -448,7 +450,12 @@ pub fn run_pre_push_tag_delete(
 ) -> Result<()> {
     let url = remote_url(repo, remote_name);
     let remote_ref = format!("refs/tags/{}", tag_name);
-    let stdin = format!("(delete) {} {} {}\n", ZERO_OID, remote_ref, remote_oid);
+    let stdin = format!(
+        "(delete) {} {} {}\n",
+        crate::utils::zero_oid_str(repo),
+        remote_ref,
+        remote_oid
+    );
     run_hook_blocking(repo, "pre-push", &[remote_name, &url], Some(&stdin))
 }
 
@@ -464,7 +471,12 @@ pub fn run_pre_push_branch_delete(
 ) -> Result<()> {
     let url = remote_url(repo, remote_name);
     let remote_ref = format!("refs/heads/{}", branch_name);
-    let stdin = format!("(delete) {} {} {}\n", ZERO_OID, remote_ref, remote_oid);
+    let stdin = format!(
+        "(delete) {} {} {}\n",
+        crate::utils::zero_oid_str(repo),
+        remote_ref,
+        remote_oid
+    );
     run_hook_blocking(repo, "pre-push", &[remote_name, &url], Some(&stdin))
 }
 

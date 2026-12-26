@@ -345,8 +345,8 @@ pub fn apply_in(
     let source = source_in(repo, base)?;
     validate(&source, groups)?;
 
-    let head = Oid::from_str(&source.head_oid)?;
-    let base_oid = Oid::from_str(&source.base_oid)?;
+    let head = crate::utils::parse_oid(repo, &source.head_oid)?;
+    let base_oid = crate::utils::parse_oid(repo, &source.base_oid)?;
     let tip_tree = if source.mode == "range" {
         Some(repo.find_commit(head)?.tree()?)
     } else {
@@ -431,8 +431,8 @@ pub fn undo_in(repo: &Repository) -> Result<RecomposeRecord> {
         GitnadoError::OperationFailed("There is no recompose to undo".to_string())
     })?;
     let refname = format!("refs/heads/{}", record.branch);
-    let after = Oid::from_str(&record.after)?;
-    let before = Oid::from_str(&record.before)?;
+    let after = crate::utils::parse_oid(repo, &record.after)?;
+    let before = crate::utils::parse_oid(repo, &record.before)?;
     let current = repo
         .find_reference(&refname)
         .ok()
@@ -463,10 +463,14 @@ pub fn undo_in(repo: &Repository) -> Result<RecomposeRecord> {
 /// the patch (untracked files included with their content).
 pub fn changes_text(repo: &Repository, base: Option<&str>) -> Result<String> {
     let source = source_in(repo, base)?;
-    let head_tree = repo.find_commit(Oid::from_str(&source.head_oid)?)?.tree()?;
+    let head_tree = repo
+        .find_commit(crate::utils::parse_oid(repo, &source.head_oid)?)?
+        .tree()?;
     let diff = match base {
         Some(_) => {
-            let base_tree = repo.find_commit(Oid::from_str(&source.base_oid)?)?.tree()?;
+            let base_tree = repo
+                .find_commit(crate::utils::parse_oid(repo, &source.base_oid)?)?
+                .tree()?;
             repo.diff_tree_to_tree(Some(&base_tree), Some(&head_tree), None)?
         }
         None => {

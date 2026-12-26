@@ -682,7 +682,8 @@ pub(crate) fn check_patch_applies_cleanly(repo_path: &Path, unified_diff: &str) 
     let Ok(repo) = git2::Repository::open(repo_path) else {
         return false;
     };
-    let Ok(diff) = git2::Diff::from_buffer(unified_diff.as_bytes()) else {
+    let Ok(diff) = git2::Diff::from_buffer_ext(unified_diff.as_bytes(), repo.object_format())
+    else {
         return false;
     };
     if diff.deltas().len() == 0 {
@@ -718,7 +719,7 @@ pub(crate) fn apply_unified_diff_to_workdir(
     }
     let repo = git2::Repository::open(repo_path)
         .map_err(|e| format!("Failed to open repository: {}", e))?;
-    let diff = git2::Diff::from_buffer(unified_diff.as_bytes())
+    let diff = git2::Diff::from_buffer_ext(unified_diff.as_bytes(), repo.object_format())
         .map_err(|e| format!("Invalid unified diff format: {}", e))?;
 
     if diff.deltas().len() == 0 {

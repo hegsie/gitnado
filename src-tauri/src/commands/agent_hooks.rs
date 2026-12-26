@@ -449,7 +449,7 @@ pub fn uninstall_in(repo: &Repository) -> Result<AgentHooksStatus> {
 }
 
 pub fn attribution_in(repo: &Repository, oid: &str) -> Result<Option<AgentAttribution>> {
-    let oid = git2::Oid::from_str(oid)?;
+    let oid = crate::utils::parse_oid(repo, oid)?;
     let note = match repo.find_note(Some(AGENT_NOTES_REF), oid) {
         Ok(note) => note,
         Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(None),
