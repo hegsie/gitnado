@@ -16,6 +16,7 @@
 export interface GraphCommit {
   oid: string;
   parentIds: string[];
+  shallowParentIds?: string[];
   timestamp: number;
   message: string;
   author: string;

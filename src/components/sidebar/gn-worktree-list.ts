@@ -87,18 +87,22 @@ export class GnWorktreeList extends LitElement {
       .worktree-list {
         list-style: none;
         margin: 0;
-        padding: 0;
+        padding: 4px 0;
       }
 
       .worktree-item {
         --gn-focus-ring-offset: -2px;
+        position: relative;
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 12px;
+        gap: 8px;
+        margin: 2px 6px;
+        padding: calc(var(--density-spacing, 8px) * 0.75) 8px;
+        border-radius: var(--radius-sm);
+        border: 1px solid transparent;
         cursor: pointer;
         font-size: var(--font-size-sm);
-        border-left: 2px solid transparent;
+        transition: background var(--transition-fast), border-color var(--transition-fast);
       }
 
       .worktree-item:hover {
@@ -107,7 +111,11 @@ export class GnWorktreeList extends LitElement {
 
       .worktree-item.current {
         background: var(--color-primary-bg);
-        border-left-color: var(--color-primary);
+        border-color: color-mix(in srgb, var(--color-primary) 26%, transparent);
+      }
+
+      .worktree-item.current:hover {
+        background: color-mix(in srgb, var(--color-primary) 16%, var(--color-bg-hover));
       }
 
       .worktree-item.prunable {
@@ -138,6 +146,8 @@ export class GnWorktreeList extends LitElement {
       }
 
       .worktree-branch {
+        flex: 1;
+        min-width: 0;
         font-weight: var(--font-weight-medium);
         color: var(--color-text-primary);
         overflow: hidden;
@@ -146,7 +156,7 @@ export class GnWorktreeList extends LitElement {
       }
 
       .worktree-path {
-        font-size: var(--font-size-xs);
+        font-size: 11px;
         color: var(--color-text-muted);
         font-family: var(--font-family-mono);
         overflow: hidden;
@@ -155,28 +165,30 @@ export class GnWorktreeList extends LitElement {
       }
 
       .badge {
-        padding: 0 5px;
-        border-radius: var(--radius-xs);
+        padding: 1px 6px;
+        border-radius: var(--radius-full);
         font-size: 10px;
-        line-height: 16px;
+        line-height: 14px;
         font-weight: var(--font-weight-medium);
         flex-shrink: 0;
       }
 
       .badge.current {
-        background: var(--color-primary);
-        color: #fff;
+        background: color-mix(in srgb, var(--color-primary) 18%, transparent);
+        color: var(--color-primary);
+        border: 1px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
       }
 
       .badge.open-tab {
         background: var(--color-bg-tertiary);
         color: var(--color-primary);
-        border: 1px solid var(--color-primary);
+        border: 1px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
       }
 
       .badge.main {
         background: var(--color-bg-tertiary);
         color: var(--color-text-secondary);
+        border: 1px solid var(--color-border);
       }
 
       .badge.locked {
@@ -193,28 +205,34 @@ export class GnWorktreeList extends LitElement {
         display: flex;
         align-items: center;
         gap: 2px;
-        opacity: 0;
-        transition: opacity var(--transition-fast);
         flex-shrink: 0;
+        max-width: 0;
+        overflow: hidden;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity var(--transition-fast), max-width var(--transition-fast);
       }
 
       .worktree-item:hover .row-actions,
       .worktree-item:focus-within .row-actions {
+        max-width: 84px;
         opacity: 1;
+        pointer-events: auto;
       }
 
       .row-action-btn {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 22px;
-        height: 22px;
+        width: 24px;
+        height: 24px;
         padding: 0;
         border: none;
         border-radius: var(--radius-sm);
         background: transparent;
         color: var(--color-text-secondary);
         cursor: pointer;
+        transition: background var(--transition-fast), color var(--transition-fast);
       }
 
       .row-action-btn:hover:not(:disabled) {
@@ -239,16 +257,20 @@ export class GnWorktreeList extends LitElement {
 
       .worktree-footer-actions {
         display: flex;
+        flex-wrap: wrap;
         gap: 6px;
-        padding: 4px 12px 6px;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--color-border);
+        background: transparent;
       }
 
       .worktree-btn {
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 6px;
+        gap: 4px;
         flex: 1;
+        min-width: 0;
         padding: 4px 8px;
         border: 1px solid var(--color-border);
         border-radius: var(--radius-sm);
@@ -256,7 +278,9 @@ export class GnWorktreeList extends LitElement {
         color: var(--color-text-secondary);
         font-family: inherit;
         font-size: var(--font-size-xs);
+        white-space: nowrap;
         cursor: pointer;
+        transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
       }
 
       .worktree-btn:hover:not(:disabled) {
@@ -500,9 +524,11 @@ export class GnWorktreeList extends LitElement {
 
   private shortenPath(fullPath: string): string {
     const normalized = fullPath.replace(/\\/g, '/').replace(/\/+$/, '');
-    const parts = normalized.split('/');
-    if (parts.length <= 2) return fullPath;
-    return `…/${parts.slice(-2).join('/')}`;
+    const parts = normalized.split('/').filter(Boolean);
+    if (parts.length <= 1) return fullPath;
+    const folder = parts[parts.length - 1];
+    const parent = parts.slice(0, -1).join('/');
+    return `${folder} — ${parent}`;
   }
 
   private async handleOpenWorktreeTab(wt: Worktree, e?: Event): Promise<void> {
@@ -798,6 +824,43 @@ export class GnWorktreeList extends LitElement {
     const hasPrunable = this.worktrees.some((wt) => wt.isPrunable);
 
     return html`
+      <div class="worktree-footer-actions">
+        <button
+          class="worktree-btn"
+          title="Add or manage worktrees"
+          @click=${this.handleManageWorktrees}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          Add Worktree
+        </button>
+        <button
+          class="worktree-btn"
+          title="Start AI agent in an isolated worktree"
+          @click=${this.handleStartAgent}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="11" width="18" height="10" rx="2"></rect>
+            <circle cx="12" cy="5" r="2"></circle>
+            <path d="M12 7v4"></path>
+          </svg>
+          Agent Worktree
+        </button>
+        ${hasPrunable
+          ? html`
+              <button
+                class="worktree-btn"
+                title="Prune stale worktrees whose directories were deleted"
+                ?disabled=${this.operationInProgress}
+                @click=${this.handlePruneWorktrees}
+              >
+                Prune Stale
+              </button>
+            `
+          : nothing}
+      </div>
       ${this.worktrees.length === 0
         ? html`<div class="empty">No worktrees</div>`
         : html`
@@ -877,43 +940,6 @@ export class GnWorktreeList extends LitElement {
               })}
             </ul>
           `}
-      <div class="worktree-footer-actions">
-        <button
-          class="worktree-btn"
-          title="Add or manage worktrees"
-          @click=${this.handleManageWorktrees}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-          </svg>
-          Add Worktree
-        </button>
-        <button
-          class="worktree-btn"
-          title="Start AI agent in an isolated worktree"
-          @click=${this.handleStartAgent}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="11" width="18" height="10" rx="2"></rect>
-            <circle cx="12" cy="5" r="2"></circle>
-            <path d="M12 7v4"></path>
-          </svg>
-          Agent Worktree
-        </button>
-        ${hasPrunable
-          ? html`
-              <button
-                class="worktree-btn"
-                title="Prune stale worktrees whose directories were deleted"
-                ?disabled=${this.operationInProgress}
-                @click=${this.handlePruneWorktrees}
-              >
-                Prune Stale
-              </button>
-            `
-          : nothing}
-      </div>
       ${this.renderContextMenu()}
     `;
   }

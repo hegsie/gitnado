@@ -23,7 +23,7 @@ const CHART_COLORS = [
   'var(--color-primary)',
   'var(--color-success)',
   'var(--color-warning)',
-  'var(--color-danger)',
+  'var(--color-error)',
   '#a78bfa', // purple
   '#f472b6', // pink
   '#38bdf8', // sky
@@ -68,7 +68,7 @@ export class GnAnalyticsPanel extends LitElement {
       }
 
       .error {
-        color: var(--color-danger);
+        color: var(--color-error);
         flex-direction: column;
         gap: 8px;
       }
@@ -96,12 +96,10 @@ export class GnAnalyticsPanel extends LitElement {
       }
 
       .section-header {
-        padding: 8px 12px;
+        padding: var(--spacing-sm) var(--spacing-md);
         font-size: var(--font-size-xs);
         font-weight: var(--font-weight-semibold);
         color: var(--color-text-secondary);
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
         background: var(--color-bg-secondary);
         border-bottom: 1px solid var(--color-border);
       }
@@ -136,9 +134,9 @@ export class GnAnalyticsPanel extends LitElement {
 
       .refresh-error {
         padding: 6px 10px;
-        border: 1px solid var(--color-danger);
+        border: 1px solid var(--color-error);
         border-radius: var(--radius-sm);
-        color: var(--color-danger);
+        color: var(--color-error);
         font-size: var(--font-size-xs);
       }
 
@@ -291,7 +289,7 @@ export class GnAnalyticsPanel extends LitElement {
       }
 
       .lines-deleted {
-        color: var(--color-danger);
+        color: var(--color-error);
       }
 
       .contributor-bar-container {

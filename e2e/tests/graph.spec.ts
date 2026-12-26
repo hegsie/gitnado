@@ -1242,13 +1242,12 @@ test.describe('Graph multi-selection actions', () => {
     options: { ctrl?: boolean; button?: 'right' } = {}
   ): Promise<void> {
     const point = await rowPoint(page, row);
-    // page.mouse.click takes no modifiers — hold Control around the click the
-    // way a user does.
-    if (options.ctrl) await page.keyboard.down('Control');
+    // Control-click opens the context menu on macOS.
+    if (options.ctrl) await page.keyboard.down('ControlOrMeta');
     try {
       await page.mouse.click(point.x, point.y, options.button ? { button: options.button } : {});
     } finally {
-      if (options.ctrl) await page.keyboard.up('Control');
+      if (options.ctrl) await page.keyboard.up('ControlOrMeta');
     }
   }
 
@@ -1470,7 +1469,7 @@ test.describe('Graph with more lanes than fit', () => {
     graph = new GraphPanelPage(page);
     // Wide enough that the automatic column is not already at the cap that
     // protects the message column, so the resize test has room to widen it
-    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.setViewportSize({ width: 1700, height: 900 });
     await setupOpenRepository(page, { commits });
     await expect(graph.canvas).toBeVisible();
     await waitForNodeCount(page, BRANCHES + 1);

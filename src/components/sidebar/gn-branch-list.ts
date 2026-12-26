@@ -147,16 +147,21 @@ export class GnBranchList extends LitElement {
       }
 
       .branch-item {
+        --gn-focus-ring-offset: -2px;
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 2px 12px;
+        min-height: calc(var(--density-row-height, 36px) - 6px);
+        margin: 1px 6px;
+        padding: calc(var(--density-spacing, 8px) / 2) 8px;
+        border-radius: var(--radius-sm);
         cursor: pointer;
         font-size: var(--font-size-sm);
+        transition: background-color var(--transition-fast), color var(--transition-fast);
       }
 
       .branch-item.nested {
-        padding-left: 32px;
+        padding-left: 22px;
       }
 
       .subgroup {
@@ -170,7 +175,10 @@ export class GnBranchList extends LitElement {
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 2px 12px;
+        min-height: calc(var(--density-row-height, 36px) - 8px);
+        margin: 1px 6px;
+        padding: 2px 8px;
+        border-radius: var(--radius-sm);
         cursor: pointer;
         user-select: none;
         font-size: var(--font-size-sm);
@@ -220,6 +228,7 @@ export class GnBranchList extends LitElement {
 
       .branch-name {
         flex: 1;
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -239,7 +248,7 @@ export class GnBranchList extends LitElement {
       .branch-upstream {
         display: block;
         font-size: 10px;
-        line-height: 1.3;
+        line-height: 1.25;
         color: var(--color-text-muted);
         overflow: hidden;
         text-overflow: ellipsis;
@@ -248,8 +257,11 @@ export class GnBranchList extends LitElement {
 
       .ahead-behind {
         display: flex;
-        gap: 4px;
-        font-size: var(--font-size-xs);
+        align-items: center;
+        gap: 3px;
+        flex-shrink: 0;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
         color: var(--color-text-muted);
       }
 
@@ -358,20 +370,20 @@ export class GnBranchList extends LitElement {
         color: var(--color-text-secondary);
       }
       .stack-badge {
-        font-size: var(--font-size-xs, 11px);
-        padding: 0 4px;
-        border-radius: var(--radius-sm, 3px);
-        background: var(--color-warning-bg, rgba(210, 153, 34, 0.15));
-        color: var(--color-warning, #d29922);
+        font-size: var(--font-size-xs);
+        padding: 0 5px;
+        border-radius: var(--radius-sm);
+        background: var(--color-warning-bg);
+        color: var(--color-warning);
         white-space: nowrap;
       }
       .stack-badge.warning,
       .stacks-error {
-        color: var(--color-error, #f85149);
+        color: var(--color-error);
       }
       .stacks-error {
         padding: 4px 12px;
-        font-size: var(--font-size-xs, 11px);
+        font-size: var(--font-size-xs);
       }
 
       .context-menu-item {
@@ -412,33 +424,37 @@ export class GnBranchList extends LitElement {
         margin: var(--spacing-xs) 0;
       }
 
-      /* Local section header */
+      /* Local section header & controls */
       .local-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 4px;
         padding: 2px 8px;
         border-bottom: 1px solid var(--color-border);
       }
 
       .local-header-title {
-        font-size: var(--font-size-sm);
-        font-weight: var(--font-weight-medium);
-        color: var(--color-text-secondary);
+        font-size: var(--font-size-xs);
+        font-weight: var(--font-weight-semibold);
+        color: var(--color-text-tertiary);
+        white-space: nowrap;
       }
 
       .cleanup-btn {
-        display: flex;
+        display: inline-flex;
         align-items: center;
         gap: 4px;
-        padding: 2px 8px;
+        height: 22px;
+        padding: 0 6px;
         border: none;
         background: none;
         color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
+        font-size: 11px;
         cursor: pointer;
         border-radius: var(--radius-sm);
-        transition: all var(--transition-fast);
+        transition: background-color var(--transition-fast), color var(--transition-fast);
+        white-space: nowrap;
       }
 
       .cleanup-btn:hover {
@@ -511,8 +527,10 @@ export class GnBranchList extends LitElement {
         display: flex;
         align-items: center;
         gap: 2px;
-        padding: 2px 4px;
+        min-height: 28px;
+        padding: 2px 6px 2px 10px;
         border-bottom: 1px solid var(--color-border);
+        background: var(--color-bg-secondary);
       }
 
       .controls-btn {
@@ -642,20 +660,18 @@ export class GnBranchList extends LitElement {
       .worktree-badge {
         display: inline-flex;
         align-items: center;
-        gap: 3px;
-        padding: 1px 5px;
-        border-radius: var(--radius-xs);
-        font-size: 10px;
+        justify-content: center;
+        width: 20px;
+        height: 18px;
+        padding: 0;
+        border-radius: var(--radius-sm);
+        font-size: var(--font-size-xs);
         font-family: var(--font-family-mono);
         background: var(--color-bg-tertiary);
         color: var(--color-primary);
         border: 1px solid var(--color-border);
         cursor: pointer;
         flex-shrink: 0;
-        max-width: 110px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
       }
 
       .worktree-badge:hover {
@@ -664,9 +680,21 @@ export class GnBranchList extends LitElement {
       }
 
       .worktree-badge svg {
-        width: 10px;
-        height: 10px;
+        width: 11px;
+        height: 11px;
         flex-shrink: 0;
+      }
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
       }
     `,
   ];
@@ -1503,6 +1531,26 @@ export class GnBranchList extends LitElement {
     this.dispatchBranchesChanged(repoPath);
   }
 
+  private handleBranchItemKeydown(e: KeyboardEvent, branch: Branch): void {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      this.handleBranchClick(branch);
+      return;
+    }
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      e.preventDefault();
+      const rect = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+      this.handleContextMenu(
+        new MouseEvent('contextmenu', {
+          clientX: rect ? rect.left + Math.min(24, rect.width / 2) : 8,
+          clientY: rect ? rect.bottom : 8,
+        }),
+        branch,
+      );
+    }
+  }
+
   private handleBranchClick(branch: Branch): void {
     // Navigate to the branch's commit in the graph
     this.dispatchEvent(new CustomEvent('branch-selected', {
@@ -2290,7 +2338,7 @@ export class GnBranchList extends LitElement {
     return html`
       <span
         class="worktree-badge"
-        title="Checked out in worktree: ${wt.path} (click to open tab)"
+        title="Checked out in worktree: ${folderName} (${wt.path}) — click to open tab"
         @click=${async (e: Event) => {
           e.stopPropagation();
           if (!wt.isPrunable) {
@@ -2298,12 +2346,25 @@ export class GnBranchList extends LitElement {
           }
         }}
       >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
         </svg>
-        ${folderName}
+        <span class="sr-only">${folderName}</span>
       </span>
     `;
+  }
+
+  /**
+   * Only show a second-line upstream subtitle when the upstream branch name
+   * differs from the local branch's shorthand (e.g. `my-branch` tracking
+   * `origin/main`). Standard `origin/<same-shorthand>` tracking is shown via
+   * tooltip so rows stay single-line and readable.
+   */
+  private hasDivergentUpstream(branch: Branch): boolean {
+    if (branch.isRemote || !branch.upstream) return false;
+    const slashIdx = branch.upstream.indexOf('/');
+    const upstreamBranch = slashIdx >= 0 ? branch.upstream.slice(slashIdx + 1) : branch.upstream;
+    return upstreamBranch !== branch.shorthand;
   }
 
   private renderBranchItem(branch: Branch, nested = false, stripPrefix: string | null = null) {
@@ -2318,14 +2379,20 @@ export class GnBranchList extends LitElement {
     const dropClass = isDropTarget ? `drop-target drop-target-${this.dropAction}` : '';
     const staleClass = this.isBranchStale(branch) ? 'stale' : '';
     const hiddenClass = this.hiddenBranches.has(branch.name) ? 'hidden-branch' : '';
+    const showUpstreamLine = this.hasDivergentUpstream(branch);
+    const rowTooltip = !branch.isRemote && branch.upstream
+      ? `${branch.name} → ${branch.upstream}`
+      : branch.name;
 
     return html`
       <li
         class="branch-item ${branch.isHead ? 'active' : ''} ${nested ? 'nested' : ''} ${isDragging ? 'dragging' : ''} ${dropClass} ${staleClass} ${hiddenClass} ${this.contextMenu.visible && this.contextMenu.branch?.name === branch.name ? 'context-target' : ''}"
         role="listitem"
+        tabindex="0"
         draggable=${!branch.isHead && !this.operationInProgress ? 'true' : 'false'}
         @click=${() => this.handleBranchClick(branch)}
         @dblclick=${() => this.handleCheckout(branch)}
+        @keydown=${(e: KeyboardEvent) => this.handleBranchItemKeydown(e, branch)}
         @contextmenu=${(e: MouseEvent) => this.handleContextMenu(e, branch)}
         @dragstart=${(e: DragEvent) => this.handleDragStart(e, branch)}
         @dragend=${() => this.handleDragEnd()}
@@ -2336,12 +2403,12 @@ export class GnBranchList extends LitElement {
         title="${branch.name}"
       >
         ${this.renderBranchIcon(branch.isHead)}
-        ${!branch.isRemote && branch.upstream ? html`
+        ${showUpstreamLine ? html`
           <div class="branch-info">
-            <span class="branch-name">${displayName}</span>
+            <span class="branch-name" title="${rowTooltip}">${displayName}</span>
             <span class="branch-upstream" title="Tracking ${branch.upstream}">→ ${branch.upstream}</span>
           </div>
-        ` : html`<span class="branch-name">${displayName}</span>`}
+        ` : html`<span class="branch-name" title="${rowTooltip}">${displayName}</span>`}
         ${this.renderWorktreeBadge(branch)}
         ${this.renderAheadBehind(branch)}
         ${this.renderStaleIndicator(branch)}
@@ -2978,8 +3045,30 @@ export class GnBranchList extends LitElement {
   }
 
   private renderControls() {
+    const showCleanup = this.localBranchGroups.length > 0
+      && (this.getCleanupCandidateCount() > 0 || this.cleanupCheckFailed);
     return html`
-      <div class="controls" style="position: relative;">
+      <div class="controls local-header" style="position: relative;">
+        <span class="local-header-title">Local</span>
+        ${showCleanup ? html`
+          <button
+            class="cleanup-btn"
+            @click=${this.handleOpenCleanupDialog}
+            title=${this.cleanupCheckFailed
+              ? 'Could not check for cleanup candidates — open to retry'
+              : `${this.getCleanupCandidateCount()} branch${this.getCleanupCandidateCount() === 1 ? '' : 'es'} can be reviewed for cleanup`}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"></path>
+            </svg>
+            Clean up
+            ${this.cleanupCheckFailed
+              ? nothing
+              : html`<span class="badge">${this.getCleanupCandidateCount()}</span>`}
+          </button>
+        ` : nothing}
+        <div style="flex:1"></div>
         <button
           class="controls-btn ${this.showFilter ? 'active' : ''}"
           title="Filter branches"
@@ -3003,7 +3092,6 @@ export class GnBranchList extends LitElement {
             <line x1="4" y1="18" x2="12" y2="18"></line>
           </svg>
         </button>
-        <div style="flex:1"></div>
         <button
           class="controls-btn"
           title="Create branch"
@@ -3192,27 +3280,6 @@ export class GnBranchList extends LitElement {
 
       <!-- Local branches -->
       ${this.localBranchGroups.length > 0 ? html`
-        <div class="local-header">
-          <span class="local-header-title">Local Branches</span>
-          ${this.getCleanupCandidateCount() > 0 || this.cleanupCheckFailed ? html`
-            <button
-              class="cleanup-btn"
-              @click=${this.handleOpenCleanupDialog}
-              title=${this.cleanupCheckFailed
-                ? 'Could not check for cleanup candidates — open to retry'
-                : `${this.getCleanupCandidateCount()} branch${this.getCleanupCandidateCount() === 1 ? '' : 'es'} can be reviewed for cleanup`}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="3 6 5 6 21 6"></polyline>
-                <path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"></path>
-              </svg>
-              Clean up
-              ${this.cleanupCheckFailed
-                ? nothing
-                : html`<span class="badge">${this.getCleanupCandidateCount()}</span>`}
-            </button>
-          ` : nothing}
-        </div>
         <div class="local-section">
           ${this.localBranchGroups.map((group) => this.renderLocalGroup(group))}
         </div>

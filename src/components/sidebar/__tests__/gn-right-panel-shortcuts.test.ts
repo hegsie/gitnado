@@ -89,4 +89,50 @@ describe('gn-right-panel tab shortcuts', () => {
       'Repository Analytics (Ctrl+Shift+3)',
     ]);
   });
+
+  it('collapses the commit composer on a clean working tree and expands on demand', async () => {
+    const el = await fixture<GnRightPanel>(html`<gn-right-panel></gn-right-panel>`);
+    await el.updateComplete;
+
+    const container = el.shadowRoot!.querySelector('.commit-panel-container');
+    expect(container?.classList.contains('collapsed')).to.equal(true);
+    expect(el.shadowRoot!.querySelector('gn-commit-panel')).to.exist;
+
+    const expandBtn = el.shadowRoot!.querySelector('.composer-expand-btn') as HTMLButtonElement;
+    expect(expandBtn).to.exist;
+    expandBtn.click();
+    await el.updateComplete;
+
+    expect(container?.classList.contains('collapsed')).to.equal(false);
+
+    // Switching repositories resets the manual expansion back to collapsed
+    repositoryStore.getState().addRepository(mockRepo('/test/other-repo'));
+    await el.updateComplete;
+    expect(container?.classList.contains('collapsed')).to.equal(true);
+
+    // showChanges(true) expands the composer (used by clean-tree Amend flow)
+    el.showChanges(true);
+    await el.updateComplete;
+    expect(container?.classList.contains('collapsed')).to.equal(false);
+  });
+
+  it('navigates inspector tabs with ArrowRight, ArrowLeft, Home, and End', async () => {
+    const el = await fixture<GnRightPanel>(html`<gn-right-panel></gn-right-panel>`);
+    await el.updateComplete;
+
+    const tabBar = el.shadowRoot!.querySelector('.tab-bar') as HTMLElement;
+    tabBar.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('#tab-details')?.getAttribute('aria-selected')).to.equal('true');
+    expect(el.shadowRoot!.querySelector('#tab-details')?.getAttribute('tabindex')).to.equal('0');
+    expect(el.shadowRoot!.querySelector('#tab-changes')?.getAttribute('tabindex')).to.equal('-1');
+
+    tabBar.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('#tab-analytics')?.getAttribute('aria-selected')).to.equal('true');
+
+    tabBar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('#tab-changes')?.getAttribute('aria-selected')).to.equal('true');
+  });
 });
