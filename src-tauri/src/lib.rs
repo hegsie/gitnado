@@ -500,6 +500,8 @@ pub fn run() {
             commands::repository::init_repository,
             commands::repository::get_clone_filter_info,
             commands::repository::list_tracked_files,
+            commands::tracked_flags::list_tracked_flags,
+            commands::tracked_flags::set_tracked_flag,
             commands::branch::get_branches,
             commands::branch::create_branch,
             commands::branch::delete_branch,
