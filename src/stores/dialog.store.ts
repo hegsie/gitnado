@@ -103,6 +103,7 @@ export const DIALOG_REGISTRY = {
   repositoryHealth: { repoScoped: true },
   bisect: { repoScoped: true },
   submodules: { repoScoped: true },
+  subtrees: { repoScoped: true },
   worktrees: { repoScoped: true },
   lfs: { repoScoped: true },
   gpg: { repoScoped: true },

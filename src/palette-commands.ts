@@ -415,6 +415,13 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       action: shell.requiresRepository(() => { dialogs.open('submodules'); }),
     },
     {
+      id: 'subtrees',
+      label: 'Manage subtrees',
+      category: 'action',
+      icon: 'folder',
+      action: shell.requiresRepository(() => { dialogs.open('subtrees'); }),
+    },
+    {
       id: 'worktrees',
       label: 'Manage worktrees',
       category: 'action',
