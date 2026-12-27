@@ -7,6 +7,7 @@ import { expect } from "@open-wc/testing";
 import * as gitService from "../git.service.ts";
 import * as sharedModule from "../git/shared.ts";
 import * as repositoryModule from "../git/repository.ts";
+import * as trackedFlagsModule from "../git/tracked-flags.ts";
 import * as branchesTagsModule from "../git/branches-tags.ts";
 import * as diffBlameModule from "../git/diff-blame.ts";
 import * as mergeRebaseModule from "../git/merge-rebase.ts";
@@ -401,6 +402,7 @@ describe("git service domain modules", () => {
   it("git.service.ts barrel re-exports every runtime symbol from all domain modules", () => {
     const domainModules = [
       repositoryModule,
+      trackedFlagsModule,
       branchesTagsModule,
       diffBlameModule,
       mergeRebaseModule,

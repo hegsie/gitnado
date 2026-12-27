@@ -82,6 +82,7 @@ pub mod submodule;
 pub mod tags;
 pub mod templates;
 pub mod terminal;
+pub mod tracked_flags;
 pub mod undo;
 pub mod unified_profiles;
 pub mod update;

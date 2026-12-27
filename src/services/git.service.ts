@@ -13,6 +13,7 @@ export {
   isOperationCancelled,
 } from "./git/shared.ts";
 export * from "./git/repository.ts";
+export * from "./git/tracked-flags.ts";
 export * from "./git/branches-tags.ts";
 export * from "./git/diff-blame.ts";
 export * from "./git/merge-rebase.ts";

@@ -43,6 +43,27 @@ test.describe('File Status Context Menu', () => {
     expect(stagedCount).toBe(1);
   });
 
+  test('manages hidden tracked-file flags from the context menu and list', async ({ page }) => {
+    await startCommandCaptureWithMocks(page, {
+      'plugin:dialog|message': 'Ok',
+      list_tracked_flags: [{ path: 'src/modified-file.ts', skipWorktree: true, assumeUnchanged: false }],
+      set_tracked_flag: null,
+    });
+    const modifiedFile = rightPanel.getUnstagedFile('src/modified-file.ts');
+    await modifiedFile.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Mark skip-worktree' }).click();
+    await expect(page.getByRole('button', { name: 'Clear skip-worktree for src/modified-file.ts' })).toBeVisible();
+    const writes = await findCommand(page, 'set_tracked_flag');
+    expect(writes[0].args).toMatchObject({
+      filePath: 'src/modified-file.ts', flag: 'skipWorktree', enabled: true,
+    });
+    await page.getByRole('button', { name: 'Clear skip-worktree for src/modified-file.ts' }).click();
+    const updatedWrites = await findCommand(page, 'set_tracked_flag');
+    expect(updatedWrites.at(-1)?.args).toMatchObject({
+      filePath: 'src/modified-file.ts', flag: 'skipWorktree', enabled: false,
+    });
+  });
+
   test('should open context menu on right-click on unstaged file', async ({ page }) => {
     const modifiedFile = rightPanel.getUnstagedFile('src/modified-file.ts');
     await modifiedFile.click({ button: 'right' });
