@@ -692,7 +692,7 @@ fn shallow_command(
         let mut entries = config.multivar(&format!("remote.{name}.{field}"), None)?;
         while let Some(entry) = entries.next() {
             let entry = entry?;
-            let value = history_config_value(&entry, field)?;
+            let value = history_config_value(entry, field)?;
             append_config(format!("remote.{target}.{field}"), value);
         }
     }
@@ -1238,7 +1238,9 @@ mod tests {
         let config = repo.config().unwrap();
         let entry = config.get_entry("remote.origin.proxy").unwrap();
         assert_eq!(
-            history_config_value(&entry, "proxy").unwrap_err().to_string(),
+            history_config_value(&entry, "proxy")
+                .unwrap_err()
+                .to_string(),
             "Operation failed: Missing value for remote.origin.proxy"
         );
     }
