@@ -215,6 +215,48 @@ mod tests {
         assert!(git_index(&repo, &["ls-files"]).is_err());
     }
 
+    #[tokio::test]
+    async fn reports_repository_and_index_failures() {
+        let directory = tempfile::tempdir().unwrap();
+        let bare = git2::Repository::init_bare(directory.path()).unwrap();
+        let bare_path = directory.path().to_string_lossy().into_owned();
+        assert!(list_tracked_flags(bare_path.clone()).await.is_err());
+        assert!(
+            set_tracked_flag(bare_path, "file".into(), TrackedFlag::SkipWorktree, true)
+                .await
+                .is_err()
+        );
+        drop(bare);
+
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit("file", &[("file", "content")]);
+        let missing = repo.path.join("missing").to_string_lossy().into_owned();
+        assert!(
+            set_tracked_flag(missing, "file".into(), TrackedFlag::SkipWorktree, true)
+                .await
+                .is_err()
+        );
+        std::fs::write(repo.repo().path().join("index.lock"), "").unwrap();
+        assert!(set_tracked_flag(
+            repo.path_str(),
+            "file".into(),
+            TrackedFlag::SkipWorktree,
+            true
+        )
+        .await
+        .is_err());
+        let corrupt = TestRepo::with_initial_commit();
+        std::fs::write(corrupt.repo().path().join("index"), b"invalid index").unwrap();
+        assert!(set_tracked_flag(
+            corrupt.path_str(),
+            "file".into(),
+            TrackedFlag::SkipWorktree,
+            true
+        )
+        .await
+        .is_err());
+    }
+
     #[test]
     fn manages_tracked_flags_over_ipc() {
         let repo = TestRepo::with_initial_commit();
@@ -229,28 +271,26 @@ mod tests {
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
+        let request = |command: &str, body: serde_json::Value| tauri::webview::InvokeRequest {
+            cmd: command.into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: if cfg!(any(windows, target_os = "android")) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .unwrap(),
+            body: tauri::ipc::InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.to_string(),
+        };
         let invoke = |command: &str, body: serde_json::Value| {
-            tauri::test::get_ipc_response(
-                &window,
-                tauri::webview::InvokeRequest {
-                    cmd: command.into(),
-                    callback: tauri::ipc::CallbackFn(0),
-                    error: tauri::ipc::CallbackFn(1),
-                    url: if cfg!(any(windows, target_os = "android")) {
-                        "http://tauri.localhost"
-                    } else {
-                        "tauri://localhost"
-                    }
-                    .parse()
-                    .unwrap(),
-                    body: tauri::ipc::InvokeBody::Json(body),
-                    headers: Default::default(),
-                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
-                },
-            )
-            .unwrap()
-            .deserialize::<serde_json::Value>()
-            .unwrap()
+            tauri::test::get_ipc_response(&window, request(command, body))
+                .unwrap()
+                .deserialize::<serde_json::Value>()
+                .unwrap()
         };
         let path = repo.path_str();
         invoke(
@@ -261,5 +301,24 @@ mod tests {
         assert_eq!(flags[0]["path"], "config.env");
         assert_eq!(flags[0]["skipWorktree"], true);
         assert_eq!(flags[0]["assumeUnchanged"], false);
+        for (command, body) in [
+            ("list_tracked_flags", serde_json::json!({})),
+            ("set_tracked_flag", serde_json::json!({})),
+            ("set_tracked_flag", serde_json::json!({"path": path})),
+            (
+                "set_tracked_flag",
+                serde_json::json!({"path": path, "filePath": "config.env"}),
+            ),
+            (
+                "set_tracked_flag",
+                serde_json::json!({"path": path, "filePath": "config.env", "flag": "skipWorktree"}),
+            ),
+            (
+                "set_tracked_flag",
+                serde_json::json!({"path": path, "filePath": "config.env", "flag": "unknown", "enabled": true}),
+            ),
+        ] {
+            assert!(tauri::test::get_ipc_response(&window, request(command, body)).is_err());
+        }
     }
 }

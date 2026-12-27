@@ -14,6 +14,7 @@ import type { GnFileStatus } from '../gn-file-status.ts';
 import type { StatusEntry } from '../../../types/git.types.ts';
 import { uiStore } from '../../../stores/ui.store.ts';
 import { tryAcquireRefOp, releaseRefOp } from '../../../utils/ref-lock.ts';
+import { trackedFlagUpdateError } from '../../../services/git/tracked-flags.ts';
 import '../gn-file-status.ts';
 
 const repo = '/tracked-flags-repo';
@@ -57,6 +58,12 @@ describe('tracked file flags', () => {
     };
     const state = uiStore.getState();
     state.toasts.forEach((toast) => state.removeToast(toast.id));
+  });
+
+  it('describes failures even when an error message is unavailable', () => {
+    expect(trackedFlagUpdateError()).to.equal('Could not update tracked file flags');
+    expect(trackedFlagUpdateError({})).to.equal('Could not update tracked file flags');
+    expect(trackedFlagUpdateError({ message: 'Cannot write index' })).to.equal('Cannot write index');
   });
 
   it('only offers flags for tracked, non-conflicted files and confirms enabling them', async () => {

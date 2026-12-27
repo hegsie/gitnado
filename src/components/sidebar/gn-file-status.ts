@@ -3228,7 +3228,7 @@ export class GnFileStatus extends LitElement {
       try {
         const result = await gitService.setTrackedFlag(repoPath, filePath, flag, enabled);
         if (!result.success) {
-          showToast(result.error?.message ?? "Could not update tracked file flags", "error");
+          showToast(gitService.trackedFlagUpdateError(result.error), "error");
           return;
         }
         if (this.repositoryPath === repoPath) await this.loadStatus();

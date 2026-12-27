@@ -9,6 +9,10 @@ export interface TrackedFileFlags {
 
 export type TrackedFlag = 'skipWorktree' | 'assumeUnchanged';
 
+export function trackedFlagUpdateError(error?: { message?: string }): string {
+  return error?.message ?? 'Could not update tracked file flags';
+}
+
 export function listTrackedFlags(path: string): Promise<CommandResult<TrackedFileFlags[]>> {
   return invokeCommand('list_tracked_flags', { path });
 }
