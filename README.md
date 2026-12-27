@@ -104,7 +104,8 @@ the selected commit or changing branches. Classic is the default.
 ### Merge & Rebase
 - Merge with fast-forward, squash, and no-ff options
 - Rebase onto branches
-- Interactive rebase with action editor
+- Interactive rebase with action editor. Updating dependent branches requires Git 2.38+; Gitnado keeps its linear plan and explicit squash choices even when `rebase.rebaseMerges` or `rebase.autoSquash` is enabled.
+- Repository Health can forget a reused conflict resolution during a merge. Forgetting an automatically staged resolution may return the file to an unmerged state.
 - **3-Way Merge Conflict Editor** - Beyond Compare-style side-by-side conflict resolution
 - Abort/continue operations
 

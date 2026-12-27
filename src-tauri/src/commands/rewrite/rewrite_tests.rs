@@ -1149,6 +1149,11 @@ mod tests {
     #[tokio::test]
     async fn test_rebase_todo_detects_inline_updates_without_state_file() {
         let repo = TestRepo::with_initial_commit();
+        repo.repo()
+            .config()
+            .unwrap()
+            .set_str("core.commentChar", ";")
+            .unwrap();
         let oid = repo.head_oid();
         let rebase_dir = repo.repo().path().join("rebase-merge");
         std::fs::create_dir(&rebase_dir).unwrap();
@@ -1157,7 +1162,7 @@ mod tests {
         for directive in ["update-ref", "u"] {
             std::fs::write(
                 &todo_path,
-                format!("pick {oid} initial\n{directive} refs/heads/dependent\n"),
+                format!("; comment\npick {oid} initial\n{directive} refs/heads/dependent\n"),
             )
             .unwrap();
             let entries = get_rebase_todo(repo.path_str()).await.unwrap().entries;
@@ -1168,7 +1173,12 @@ mod tests {
                 .contains(&format!("{directive} refs/heads/dependent")));
         }
 
-        std::fs::write(&todo_path, format!("pick {oid} initial\n")).unwrap();
+        std::fs::write(&todo_path, format!("; comment\n\npick {oid} initial\n")).unwrap();
+        std::fs::write(rebase_dir.join("done"), format!("pick {oid} done\n")).unwrap();
+        assert_eq!(
+            get_rebase_state(repo.path_str()).await.unwrap().total_count,
+            2
+        );
         let entries = get_rebase_todo(repo.path_str()).await.unwrap().entries;
         assert_eq!(entries.len(), 1);
         update_rebase_todo(repo.path_str(), entries).await.unwrap();

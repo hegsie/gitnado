@@ -35,6 +35,16 @@ fn invalid_todo(message: &str) -> GitnadoError {
     GitnadoError::OperationFailed(format!("Cannot preserve rebase references: {message}"))
 }
 
+pub(crate) fn todo_comment(repo: &Repository) -> Result<String> {
+    match repo.config()?.get_string("core.commentChar") {
+        Ok(value) if value.eq_ignore_ascii_case("auto") => Ok("#".into()),
+        Ok(value) if value.is_empty() => Err(invalid_todo("empty core.commentChar")),
+        Ok(value) => Ok(value),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok("#".into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn run_update_refs_editor(repo_path: &Path, plan_path: &Path, todo_path: &Path) -> Result<()> {
     let repo = Repository::open(repo_path)?;
     let generated = std::fs::read_to_string(todo_path)?;
@@ -50,10 +60,11 @@ pub(super) fn preserve_update_refs(
     requested: &str,
 ) -> Result<String> {
     let mut updates: HashMap<String, Vec<String>> = HashMap::new();
+    let comment = todo_comment(repo)?;
     let mut previous = None;
     for line in generated.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() || trimmed.starts_with(&comment) {
             continue;
         }
         let mut words = trimmed.split_whitespace();
@@ -136,11 +147,12 @@ pub(crate) fn preserve_paused_update_refs(
     }
 
     let mut segments = vec![Segment::default()];
+    let comment = todo_comment(repo)?;
     let mut owners: HashMap<String, (usize, Vec<String>)> = HashMap::new();
     let mut previous: Option<String> = None;
     for line in existing.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() || trimmed.starts_with(&comment) {
             continue;
         }
         let mut words = trimmed.split_whitespace();
@@ -243,6 +255,31 @@ pub(crate) fn preserve_paused_update_refs(
 mod tests {
     use super::*;
     use crate::test_utils::TestRepo;
+
+    #[test]
+    fn respects_custom_comments_in_generated_and_paused_todos() {
+        let test = TestRepo::with_initial_commit();
+        let repo = test.repo();
+        let mut config = repo.config().unwrap();
+        let requested = format!("pick {}", test.head_oid());
+        let expected = format!("{requested}\nupdate-ref refs/heads/dependent\n");
+        for (setting, prefix) in [(";", ";"), ("auto", "#")] {
+            config.set_str("core.commentChar", setting).unwrap();
+            let generated = format!("{prefix} commands\n\n{expected}");
+            assert_eq!(
+                preserve_update_refs(&repo, &generated, &requested).unwrap(),
+                expected
+            );
+            assert_eq!(
+                preserve_paused_update_refs(&repo, &generated, &requested).unwrap(),
+                expected
+            );
+        }
+        config.set_str("core.commentChar", "").unwrap();
+        assert!(todo_comment(&repo).is_err());
+        std::fs::write(repo.path().join("config"), b"[core]\ncommentChar = \xff\n").unwrap();
+        assert!(todo_comment(&repo).is_err());
+    }
 
     #[test]
     fn keeps_reference_updates_with_reordered_and_edited_commits() {

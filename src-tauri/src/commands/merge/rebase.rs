@@ -226,6 +226,8 @@ fn rebase_with_update_refs(
             "advice.skippedCherryPicks=true",
             "rebase",
             "--update-refs",
+            "--no-rebase-merges",
+            "--no-autosquash",
             "--",
             onto,
         ])
@@ -914,7 +916,9 @@ async fn execute_interactive_rebase_with_executable(
         // matches English stderr, so a localized git would report a conflict as
         // a generic failure and skip the conflict-resolution route entirely.
         .env("LC_ALL", "C")
-        .args(["rebase", "-i"]);
+        // The dialog supplies a linear, explicitly ordered plan, not Git's
+        // configured merge topology or automatic fixup sequence.
+        .args(["rebase", "-i", "--no-rebase-merges", "--no-autosquash"]);
     if update_refs {
         command.arg("--update-refs");
     }
@@ -972,6 +976,37 @@ fn updated_references(stderr: &str) -> Vec<String> {
 }
 
 fn resolve_update_refs(path: &str, requested: Option<bool>) -> Result<bool> {
+    let enabled = configured_update_refs(path, requested)?;
+    if enabled {
+        let version = create_command("git")
+            .current_dir(path)
+            .arg("--version")
+            .output()?;
+        require_update_refs_git(
+            version.status.success(),
+            &String::from_utf8_lossy(&version.stdout),
+        )?;
+    }
+    Ok(enabled)
+}
+
+fn require_update_refs_git(success: bool, version: &str) -> Result<()> {
+    let supported = version.strip_prefix("git version ").and_then(|value| {
+        let mut parts = value.trim().split('.');
+        Some((
+            parts.next()?.parse::<u32>().ok()?,
+            parts.next()?.parse::<u32>().ok()?,
+        ))
+    });
+    if success && supported >= Some((2, 38)) {
+        return Ok(());
+    }
+    Err(GitnadoError::OperationFailed(
+        "Updating dependent branches requires Git 2.38 or newer. Upgrade Git or disable update-refs.".into(),
+    ))
+}
+
+fn configured_update_refs(path: &str, requested: Option<bool>) -> Result<bool> {
     if let Some(value) = requested {
         return Ok(value);
     }
@@ -1008,6 +1043,29 @@ mod update_refs_tests {
     };
 
     #[test]
+    fn gates_only_enabled_updates_on_supported_git_versions() {
+        for version in [
+            "git version 2.38.0.windows.1",
+            "git version 3.0.0",
+            "git version 2.45.2 (Apple Git-151)",
+        ] {
+            super::require_update_refs_git(true, version).unwrap();
+        }
+        for version in [
+            "unknown",
+            "git version 2.37.9",
+            "git version x.1",
+            "git version 2",
+            "git version 2.x",
+        ] {
+            assert!(super::require_update_refs_git(true, version).is_err());
+        }
+        assert!(super::require_update_refs_git(false, "git version 2.38.0").is_err());
+        assert!(!resolve_update_refs("missing", Some(false)).unwrap());
+        assert!(resolve_update_refs("missing", Some(true)).is_err());
+    }
+
+    #[test]
     fn reports_update_refs_io_errors_and_unexpected_config_output() {
         let repo = crate::test_utils::TestRepo::with_initial_commit();
         let missing = repo.path.join("missing");
@@ -1033,14 +1091,21 @@ mod update_refs_tests {
         repo.checkout_branch("feature");
         let first = repo.create_commit("first", &[("first.txt", "first")]);
         repo.create_branch("dependent");
-        let second = repo.create_commit("second", &[("second.txt", "second")]);
+        let second = repo.create_commit("fixup! first", &[("second.txt", "second")]);
+        let mut config = repo.repo().config().unwrap();
+        config.set_bool("rebase.rebaseMerges", true).unwrap();
+        config.set_bool("rebase.autoSquash", true).unwrap();
         repo.checkout_branch(&base);
         repo.create_commit("upstream", &[("upstream.txt", "upstream")]);
         repo.checkout_branch("feature");
 
         let directory = tempfile::tempdir().unwrap();
         let editor = directory.path().join("editor");
-        std::fs::write(&editor, "#!/bin/sh\ncp -- \"$3\" \"$4\"\n").unwrap();
+        std::fs::write(
+            &editor,
+            "#!/bin/sh\n! grep -Eq '^(label|reset|fixup) ' \"$4\" && cp -- \"$3\" \"$4\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
         let todo =
             format!("pick {first} first\nupdate-ref refs/heads/dependent\npick {second} second\n");

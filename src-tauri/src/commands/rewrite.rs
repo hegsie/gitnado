@@ -125,10 +125,11 @@ pub async fn get_rebase_state(path: String) -> Result<RebaseState> {
         .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u32)
         .unwrap_or(0);
 
+    let comment = super::merge::todo_comment(&repo)?;
     let todo_count = std::fs::read_to_string(rebase_dir.join("git-rebase-todo"))
         .map(|s| {
             s.lines()
-                .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+                .filter(|l| !l.trim().is_empty() && !l.trim().starts_with(&comment))
                 .count() as u32
         })
         .unwrap_or(0);
@@ -149,9 +150,9 @@ pub async fn get_rebase_state(path: String) -> Result<RebaseState> {
 }
 
 /// Parse a rebase todo line into a RebaseTodoEntry
-fn parse_todo_line(line: &str, repo: &git2::Repository) -> Option<RebaseTodoEntry> {
+fn parse_todo_line(line: &str, repo: &git2::Repository, comment: &str) -> Option<RebaseTodoEntry> {
     let line = line.trim();
-    if line.is_empty() || line.starts_with('#') {
+    if line.is_empty() || line.starts_with(comment) {
         return None;
     }
 
@@ -228,6 +229,7 @@ pub async fn get_rebase_todo(path: String) -> Result<RebaseTodo> {
         || todo_content
             .lines()
             .any(|line| matches!(line.split_whitespace().next(), Some("update-ref" | "u")));
+    let comment = super::merge::todo_comment(&repo)?;
     let entries: Vec<RebaseTodoEntry> = todo_content
         .lines()
         .filter(|line| {
@@ -250,14 +252,14 @@ pub async fn get_rebase_todo(path: String) -> Result<RebaseTodo> {
                     )
                 )
         })
-        .filter_map(|line| parse_todo_line(line, &repo))
+        .filter_map(|line| parse_todo_line(line, &repo, &comment))
         .collect();
 
     // Read done entries
     let done_content = std::fs::read_to_string(rebase_dir.join("done")).unwrap_or_default();
     let done: Vec<RebaseTodoEntry> = done_content
         .lines()
-        .filter_map(|line| parse_todo_line(line, &repo))
+        .filter_map(|line| parse_todo_line(line, &repo, &comment))
         .collect();
 
     Ok(RebaseTodo { entries, done })

@@ -25,7 +25,11 @@ fn shell_path(path: &Path, windows: bool) -> String {
     if windows {
         // That shell is POSIX even though the path is not: it hands the
         // argument to a POSIX `cp`, which reads `C:\dir\file` as one segment.
-        rendered.replace('\\', "/")
+        let path = rendered.replace('\\', "/");
+        if let Some(share) = path.strip_prefix("//?/UNC/") {
+            return format!("//{share}");
+        }
+        path.strip_prefix("//?/").unwrap_or(&path).to_owned()
     } else {
         rendered.into_owned()
     }
@@ -109,6 +113,18 @@ mod tests {
             ),
             "'/tmp/gitnado app' --internal-update-refs-editor '/tmp/repo'\\''s name' '/tmp/rebase plan'"
         );
+    }
+
+    #[test]
+    fn windows_shell_paths_preserve_network_shares_and_remove_verbatim_prefixes() {
+        for (input, expected) in [
+            (r"\\?\C:\Git App\editor.exe", "C:/Git App/editor.exe"),
+            (r"\\?\UNC\server\share\repo", "//server/share/repo"),
+            (r"\\server\share\repo", "//server/share/repo"),
+        ] {
+            assert_eq!(shell_path(Path::new(input), true), expected);
+            assert_eq!(shell_path(Path::new(input), false), input);
+        }
     }
 
     #[test]

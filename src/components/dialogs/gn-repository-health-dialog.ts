@@ -537,7 +537,7 @@ export class GnRepositoryHealthDialog extends LitElement {
     try {
       if ('action' in change) {
         const messages = {
-          forget: 'Forget the recorded resolution for this conflict? This cannot be undone.',
+          forget: 'Forget the recorded resolution for this conflict? Git may mark a staged resolution as unmerged again. This cannot be undone.',
           clear: 'Discard rerere metadata for the current unresolved conflicts?',
           gc: "Delete expired recorded resolutions according to Git's rerere retention settings?",
         };

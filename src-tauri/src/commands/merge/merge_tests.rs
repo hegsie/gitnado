@@ -288,6 +288,9 @@ mod tests {
         ] {
             let repo = TestRepo::with_initial_commit();
             let base = repo.current_branch();
+            let mut config = repo.repo().config().unwrap();
+            config.set_bool("rebase.rebaseMerges", true).unwrap();
+            config.set_bool("rebase.autoSquash", true).unwrap();
             repo.repo()
                 .config()
                 .unwrap()
@@ -298,7 +301,7 @@ mod tests {
             repo.create_commit("first", &[("first.txt", "first")]);
             repo.create_branch("dependent");
             let original = repo.head_oid();
-            repo.create_commit("second", &[("second.txt", "second")]);
+            repo.create_commit("fixup! first", &[("second.txt", "second")]);
             repo.checkout_branch(&base);
             repo.create_commit("upstream", &[("upstream.txt", "upstream")]);
             repo.checkout_branch("feature");
@@ -314,6 +317,16 @@ mod tests {
                 }
             );
             let git_repo = repo.repo();
+            assert_eq!(
+                git_repo
+                    .head()
+                    .unwrap()
+                    .peel_to_commit()
+                    .unwrap()
+                    .summary()
+                    .unwrap(),
+                Some("fixup! first")
+            );
             let dependent = git_repo
                 .find_reference("refs/heads/dependent")
                 .unwrap()

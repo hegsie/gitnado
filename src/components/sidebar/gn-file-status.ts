@@ -1374,6 +1374,7 @@ export class GnFileStatus extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.statusDirtySeq++;
     this.unsubscribeRefOps?.();
     this.unsubscribeRefOps = undefined;
 
@@ -3211,34 +3212,33 @@ export class GnFileStatus extends LitElement {
   private async changeTrackedFlag(filePath: string, flag: gitService.TrackedFlag, enabled: boolean): Promise<void> {
     const repoPath = this.repositoryPath;
     const generation = this.statusDirtySeq;
+    const load = this.statusLoadSeq.get(repoPath);
     this.contextMenu = { ...this.contextMenu, visible: false };
     if (!repoPath || this.flagsBusy) return;
+    if (!tryAcquireRefOp(repoPath)) {
+      showToast("Another operation is already running in this repository.", "warning");
+      return;
+    }
     this.flagsBusy = true;
     try {
       if (enabled && !(await showConfirm(
         "Hide tracked file changes?",
-        "Git may stop reporting changes to this tracked file. This does not ignore, protect, or unstage it. Review hidden tracked files here to restore normal tracking.",
+        `Git may stop reporting changes to ${filePath}. This does not ignore, protect, or unstage it. Review hidden tracked files here to restore normal tracking.`,
         "warning",
       ))) return;
       if (!this.isConnected || this.repositoryPath !== repoPath || this.statusDirtySeq !== generation) return;
-      if (!tryAcquireRefOp(repoPath)) {
-        showToast("Another operation is already running in this repository.", "warning");
+      if (this.statusLoadSeq.get(repoPath) !== load) return;
+      const result = await gitService.setTrackedFlag(repoPath, filePath, flag, enabled);
+      if (!result.success) {
+        showToast(gitService.trackedFlagUpdateError(result.error), "error");
         return;
       }
-      try {
-        const result = await gitService.setTrackedFlag(repoPath, filePath, flag, enabled);
-        if (!result.success) {
-          showToast(gitService.trackedFlagUpdateError(result.error), "error");
-          return;
-        }
-        if (this.repositoryPath === repoPath) await this.loadStatus();
-      } finally {
-        releaseRefOp(repoPath);
-      }
+      if (this.repositoryPath === repoPath) await this.loadStatus();
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not update tracked file flags", "error");
     } finally {
       this.flagsBusy = false;
+      releaseRefOp(repoPath);
     }
   }
 
