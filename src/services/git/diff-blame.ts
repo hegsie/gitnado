@@ -187,6 +187,38 @@ export async function getFileBlame(
   });
 }
 
+export interface LineHistoryEntry {
+  oid: string;
+  author: string;
+  date: string;
+  subject: string;
+  patch: string;
+}
+
+export interface LineHistoryTarget {
+  path: string;
+  filePath: string;
+  revision: string | null;
+  source: 'commit' | 'index' | 'worktree';
+  startLine: number;
+  endLine: number;
+}
+
+export async function getLineHistory(
+  target: LineHistoryTarget,
+  functionName?: string,
+): Promise<CommandResult<LineHistoryEntry[]>> {
+  return invokeCommand<LineHistoryEntry[]>('get_line_history', {
+    path: target.path,
+    filePath: target.filePath,
+    revision: target.revision,
+    source: target.source,
+    startLine: functionName ? null : target.startLine,
+    endLine: functionName ? null : target.endLine,
+    function: functionName ?? null,
+  });
+}
+
 export async function getFileBlameIgnoringRevisions(
   repoPath: string,
   filePath: string,
