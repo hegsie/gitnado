@@ -572,8 +572,39 @@ async fn shallow_fetch<R: tauri::Runtime>(
     remote_ops::run_holding(Some(slot), RemoteOp::Fetch, move || {
         let command = shallow_command(&path, depth, fetch)?;
         execute_shallow_command(command, progress, &guard, deadline)
+            .map_err(|error| history_fetch_failure(&path, error))
     })
     .await
+}
+
+fn history_fetch_failure(path: &str, error: GitnadoError) -> GitnadoError {
+    if !matches!(
+        error,
+        GitnadoError::OperationCancelled | GitnadoError::OperationTimeout(_)
+    ) {
+        return error;
+    }
+    // Forced termination (notably taskkill on Windows) can bypass Git's
+    // lock rollback. The common directory is shared by all linked worktrees.
+    let Some(lock) = git2::Repository::open(path)
+        .ok()
+        .map(|repo| repo.commondir().join("shallow.lock"))
+        .filter(|lock| lock.exists())
+    else {
+        return error;
+    };
+    let advice = format!(
+        "{} still exists. Wait for Git operations in all worktrees to finish. \
+         Only if you confirm the lock is stale, move that lock file aside and retry. \
+         Do not remove the shallow file.",
+        lock.display()
+    );
+    if let GitnadoError::OperationTimeout(message) = error {
+        return GitnadoError::OperationTimeout(format!("{message}. {advice}"));
+    }
+    // A normal cancellation is a quiet acknowledgement in the UI. This one
+    // needs to show the recovery instructions instead.
+    GitnadoError::OperationFailed(format!("History fetch cancelled. {advice}"))
 }
 
 fn shallow_command(
@@ -632,7 +663,19 @@ fn shallow_command(
     // A command-local remote lets Git apply the normal remote-over-global
     // precedence without ever looking up the original remote's URL again.
     let config = repo.config()?;
-    for field in ["fetch", "prune", "pruneTags", "tagOpt"] {
+    // Supply the promisor filter as remote configuration, not --filter:
+    // registering a new partial clone would persist the disposable name.
+    for field in [
+        "fetch",
+        "prune",
+        "pruneTags",
+        "tagOpt",
+        "promisor",
+        "partialclonefilter",
+        "proxy",
+        "proxyAuthMethod",
+        "uploadpack",
+    ] {
         let mut entries = config.multivar(&format!("remote.{name}.{field}"), None)?;
         while let Some(entry) = entries.next() {
             append_config(format!("remote.{target}.{field}"), entry?.value()?);
@@ -791,20 +834,77 @@ mod tests {
     }
 
     fn shallow_clone() -> (TestRepo, tempfile::TempDir, String) {
+        shallow_clone_with_options(&[])
+    }
+
+    fn shallow_clone_with_options(options: &[&str]) -> (TestRepo, tempfile::TempDir, String) {
         let source = TestRepo::with_initial_commit();
+        source
+            .repo()
+            .config()
+            .unwrap()
+            .set_bool("uploadpack.allowFilter", true)
+            .unwrap();
         source.create_commit("Second", &[("README.md", "second")]);
         source.create_commit("Third", &[("README.md", "third")]);
         source.create_commit("Fourth", &[("README.md", "fourth")]);
         let destination = tempfile::tempdir().unwrap();
         let clone = destination.path().join("clone");
         let url = url::Url::from_directory_path(&source.path).unwrap();
-        let output = std::process::Command::new("git")
-            .args(["clone", "--depth=1", url.as_str()])
+        let output = create_command("git")
+            .args(["clone", "--depth=1"])
+            .args(options)
+            .arg(url.as_str())
             .arg(&clone)
             .output()
             .unwrap();
         assert!(output.status.success(), "{:?}", output);
         (source, destination, clone.to_string_lossy().into_owned())
+    }
+
+    #[tokio::test]
+    async fn unshallow_preserves_missing_blobs_without_registering_the_pinned_remote() {
+        let (_source, _destination, path) = shallow_clone_with_options(&["--filter=blob:none"]);
+        let repo = git2::Repository::open(&path).unwrap();
+        let config = repo.commondir().join("config");
+        let before = std::fs::read(&config).unwrap();
+        assert_eq!(reachable_commits(&path), 1);
+        let target = get_history_fetch_target(path.clone()).await.unwrap();
+        let app = history_app();
+        unshallow_repository(
+            app.handle().clone(),
+            path.clone(),
+            Some(target.name),
+            Some(target.url),
+            None,
+            Some(10),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reachable_commits(&path), 4);
+        assert!(!git2::Repository::open(&path).unwrap().is_shallow());
+        let missing = create_command("git")
+            .args([
+                "-C",
+                &path,
+                "rev-list",
+                "--objects",
+                "--missing=print",
+                "HEAD",
+            ])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .output()
+            .unwrap();
+        assert!(missing.status.success());
+        assert_eq!(
+            String::from_utf8(missing.stdout)
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with('?'))
+                .count(),
+            3
+        );
+        assert_eq!(std::fs::read(config).unwrap(), before);
     }
 
     fn reachable_commits(path: &str) -> usize {
@@ -923,6 +1023,16 @@ mod tests {
         repo.remote("backup", url).unwrap();
         repo.remote_set_pushurl("backup", Some("https://push.example.test/org/project"))
             .unwrap();
+        let mut config = repo.config().unwrap();
+        config
+            .set_str("remote.backup.proxy", "https://proxy.example.test")
+            .unwrap();
+        config
+            .set_str("remote.backup.proxyAuthMethod", "negotiate")
+            .unwrap();
+        config
+            .set_str("remote.backup.uploadpack", "project-upload-pack")
+            .unwrap();
         let fetch = |name: &str, expected: Option<&str>| HistoryFetch {
             remote: Some(name.into()),
             remote_url: expected.map(str::to_owned),
@@ -945,6 +1055,23 @@ mod tests {
         );
         assert_eq!(env["GITNADO_GIT_TOKEN"], "history-test-token");
         assert_eq!(env["GIT_CONFIG_KEY_2"], format!("url.{url}.insteadOf"));
+        let target = cmd.get_args().last().unwrap().to_str().unwrap();
+        let settings: std::collections::HashMap<_, _> =
+            (0..env["GIT_CONFIG_COUNT"].parse::<usize>().unwrap())
+                .map(|i| {
+                    (
+                        env[format!("GIT_CONFIG_KEY_{i}").as_str()],
+                        env[format!("GIT_CONFIG_VALUE_{i}").as_str()],
+                    )
+                })
+                .collect();
+        for (field, value) in [
+            ("proxy", "https://proxy.example.test"),
+            ("proxyAuthMethod", "negotiate"),
+            ("uploadpack", "project-upload-pack"),
+        ] {
+            assert_eq!(settings[format!("remote.{target}.{field}").as_str()], value);
+        }
         let unpinned = shallow_command(&path, None, fetch("backup", None)).unwrap();
         assert!(!unpinned.get_envs().any(|(k, _)| k == "GITNADO_GIT_TOKEN"));
         assert!(matches!(
@@ -1113,16 +1240,57 @@ mod tests {
             .stdin(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
-        assert!(matches!(
-            execute_shallow_command(
-                blocked,
-                None,
-                &CancellationRegistry::default().guard(None),
-                Some(deadline)
-            ),
-            Err(GitnadoError::OperationTimeout(_))
-        ));
+        let error = execute_shallow_command(
+            blocked,
+            None,
+            &CancellationRegistry::default().guard(None),
+            Some(deadline),
+        )
+        .unwrap_err();
+        let failure = history_fetch_failure(&path, error);
+        assert!(matches!(failure, GitnadoError::OperationTimeout(_)));
+        assert!(failure.to_string().contains("shallow.lock"));
+        assert!(failure.to_string().contains("confirm the lock is stale"));
         assert_eq!(std::fs::read(&lock).unwrap(), b"other writer");
+    }
+
+    #[tokio::test]
+    async fn cancelled_fetch_reports_a_remaining_lock_without_removing_it() {
+        let (_source, _destination, path) = shallow_clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("git://{}/project", listener.local_addr().unwrap());
+        let repo = git2::Repository::open(&path).unwrap();
+        repo.remote("stalled", &url).unwrap();
+        let lock = repo.commondir().join("shallow.lock");
+        let app = history_app();
+        let fetch = unshallow_repository_with_progress(
+            app.handle().clone(),
+            path.clone(),
+            "interrupted".into(),
+            Some("stalled".into()),
+            Some(url),
+            None,
+            Some(10),
+        );
+        let cancel = async {
+            let (stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            std::fs::write(&lock, b"unknown owner").unwrap();
+            assert!(app.state::<CancellationRegistry>().cancel("interrupted"));
+            stream
+        };
+        let (result, _) = tokio::join!(fetch, cancel);
+        let failure = result.unwrap_err();
+        assert!(matches!(failure, GitnadoError::OperationFailed(_)));
+        let message = failure.to_string();
+        assert!(message.contains("cancelled"));
+        assert!(message.contains(&lock.display().to_string()));
+        assert!(message.contains("all worktrees"));
+        assert!(message.contains("confirm the lock is stale"));
+        assert_eq!(std::fs::read(lock).unwrap(), b"unknown owner");
     }
 
     #[test]
