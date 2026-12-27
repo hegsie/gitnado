@@ -24,6 +24,7 @@ import { containsDeepActiveElement } from '../../utils/focus.ts';
 // affordance stays live.
 import { tryAcquireRefOp, releaseRefOp } from '../../utils/ref-lock.ts';
 import { REBASE_PAUSED_MESSAGE, skippedCommitsSuffix } from '../../utils/rebase-messages.ts';
+import { mailboxErrorMessage } from '../../utils/mailbox-messages.ts';
 
 /**
  * Context threaded through a conflicted git-flow finish so the dialog can COMPLETE
@@ -1334,7 +1335,7 @@ export class GnConflictResolutionDialog extends LitElement {
               this.selectedIndex = 0;
               return;
             }
-            showToast(result.error?.message ?? 'Failed to continue mailbox', 'error');
+            showToast(mailboxErrorMessage(result.error, 'Failed to continue mailbox'), 'error');
             return;
           }
           break;

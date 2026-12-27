@@ -31,6 +31,7 @@ import type { Branch, Commit } from '../../../types/git.types.ts';
 import { uiStore } from '../../../stores/index.ts';
 import { resetOverlayStack } from '../../../utils/overlay-stack.ts';
 import { tryAcquireRefOp, isRefOpRunning, resetRefOpLocks } from '../../../utils/ref-lock.ts';
+import { mailboxErrorMessage } from '../../../utils/mailbox-messages.ts';
 
 const REPO_PATH = '/test/repo';
 
@@ -191,6 +192,13 @@ describe('gn-export-import-dialog', () => {
   });
 
   describe('mailbox patches', () => {
+    it('uses a fallback when a mailbox failure has no message', () => {
+      expect(mailboxErrorMessage(undefined, 'fallback')).to.equal('fallback');
+      expect(mailboxErrorMessage({}, 'fallback')).to.equal('fallback');
+      expect(mailboxErrorMessage({ message: 'detail' }, 'fallback')).to.equal('detail');
+      expect(mailboxErrorMessage({ message: '' }, 'fallback')).to.equal('');
+    });
+
     async function selectMailbox(el: GnExportImportDialog): Promise<void> {
       const select = q<HTMLSelectElement>(el, '#patch-format');
       select.value = 'mailbox';

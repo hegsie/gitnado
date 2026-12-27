@@ -20,6 +20,7 @@ import type { BundleRef, BundleVerifyResult } from '../../services/git.service.t
 import { openDialog, saveDialog, showConfirm } from '../../services/dialog.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import type { Branch, Commit } from '../../types/git.types.ts';
+import { mailboxErrorMessage } from '../../utils/mailbox-messages.ts';
 import './gn-modal.ts';
 import type { GnModal } from './gn-modal.ts';
 import {
@@ -670,7 +671,7 @@ export class GnExportImportDialog extends LitElement {
       if (!file) return;
       const result = await gitService.exportMailbox(repoPath, commits, file);
       if (!result.success) {
-        this.error = result.error?.message ?? 'Failed to export mailbox';
+        this.error = mailboxErrorMessage(result.error, 'Failed to export mailbox');
         return;
       }
       showToast(`Mailbox written to ${file}`, 'success');
@@ -692,7 +693,7 @@ export class GnExportImportDialog extends LitElement {
       const result = await gitService.mailboxInProgress(repoPath);
       if (seq !== this.mailboxStateSeq || this.pinnedRepoPath !== repoPath || !this.isOpen) return;
       if (!result.success) {
-        this.error = result.error?.message ?? 'Failed to check mailbox state';
+        this.error = mailboxErrorMessage(result.error, 'Failed to check mailbox state');
         return;
       }
       this.mailboxActive = result.data === true;
@@ -731,7 +732,7 @@ export class GnExportImportDialog extends LitElement {
       }));
       await this.loadMailboxState();
       if (!result.success) {
-        this.error = result.error?.message ?? 'Mailbox application failed';
+        this.error = mailboxErrorMessage(result.error, 'Mailbox application failed');
       } else {
         if (this.mailboxStateKnown && !this.mailboxActive) this.patchFile = '';
         showToast(action === 'abort' ? 'Mailbox application aborted' : 'Mailbox operation completed', 'success');
