@@ -88,7 +88,7 @@ export class GnLineHistoryDialog extends LitElement {
   private close(): void {
     this.invalidate();
     this.isOpen = false;
-    this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }));
+    this.dispatchEvent(new CustomEvent('close'));
   }
 
   render() {

@@ -3103,6 +3103,30 @@ describe('gn-diff-view', () => {
       expect(el.shadowRoot!.querySelector('.moved-from')).to.be.null;
     });
 
+    it('keeps moved colors and dimming without color-mix support', async () => {
+      setupDefaultMocks({ diff: movedDiff() });
+      const el = await renderDiffView();
+      const root = el.shadowRoot!;
+      // Emulate a WebKit that skips the color-mix feature query.
+      root.adoptedStyleSheets = root.adoptedStyleSheets.map((sheet) => {
+        const legacy = new CSSStyleSheet();
+        legacy.replaceSync([...sheet.cssRules]
+          .filter((rule) => !(rule instanceof CSSSupportsRule && rule.conditionText.includes('color-mix')))
+          .map((rule) => rule.cssText).join('\n'));
+        return legacy;
+      });
+      const background = (selector: string) => getComputedStyle(root.querySelector(selector)!).backgroundColor;
+      await setMovedMode(el, 'zebra');
+      const from = background('.moved-from .line-content');
+      const to = background('.moved-to .line-content');
+      expect(from).not.to.equal('rgba(0, 0, 0, 0)');
+      expect(to).not.to.equal('rgba(0, 0, 0, 0)');
+      expect(from).not.to.equal(to);
+      await setMovedMode(el, 'dimmed-zebra');
+      expect(background('.moved-from .line-content')).not.to.equal(from);
+      expect(background('.moved-to .line-content')).not.to.equal(to);
+    });
+
     it('highlights visible moved lines in virtualized diffs', async () => {
       const padding = Array.from({ length: 5100 }, (_, i) =>
         makeDiffLine({ content: `context ${i}`, origin: 'context', oldLineNo: 100 + i, newLineNo: 100 + i }));

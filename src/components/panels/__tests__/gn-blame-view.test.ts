@@ -96,9 +96,15 @@ describe('gn-blame-view', () => {
     expect((await openHistory()).target).to.deep.equal({
       path: REPO_PATH, filePath: 'src/main.ts', revision: 'deadbeef', source: 'commit', startLine: 1, endLine: 1,
     });
-    el.shadowRoot!.querySelector('gn-line-history-dialog')!.dispatchEvent(new CustomEvent('close'));
+    let blameCloses = 0;
+    el.addEventListener('close', () => blameCloses++);
+    const history = el.shadowRoot!.querySelector('gn-line-history-dialog')!;
+    history.shadowRoot!.querySelector<HTMLButtonElement>('button[slot="footer"]')!.click();
     await el.updateComplete;
+    expect(blameCloses).to.equal(0);
     expect(el.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
+    el.shadowRoot!.querySelector<HTMLButtonElement>('.close-btn')!.click();
+    expect(blameCloses).to.equal(1);
     const view = el as unknown as { contextMenu: { line: null }; handleLineHistory: () => void };
     view.contextMenu = { ...view.contextMenu, line: null };
     view.handleLineHistory();

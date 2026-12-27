@@ -195,15 +195,22 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         font-size: var(--font-size-xs);
       }
 
-      .moved-from, .moved-to { --moved-strength: 27%; }
-      .moved-odd { --moved-strength: 40%; }
-      .moved-dimmed { --moved-strength: 12%; }
-      .moved-dimmed.moved-odd { --moved-strength: 20%; }
-      .moved-from, .moved-from .line-content, .moved-from .split-line-content {
-        background: color-mix(in srgb, var(--color-error) var(--moved-strength), var(--color-bg-primary));
+      .moved-from, .moved-to { --moved-strength: 0.27; }
+      .moved-odd { --moved-strength: 0.40; }
+      .moved-dimmed { --moved-strength: 0.12; }
+      .moved-dimmed.moved-odd { --moved-strength: 0.20; }
+      .moved-from { --moved-background: rgba(248, 81, 73, var(--moved-strength)); }
+      .moved-to { --moved-background: rgba(56, 132, 255, var(--moved-strength)); }
+      @supports (background: color-mix(in srgb, red, blue)) {
+        .moved-from, .moved-to {
+          --moved-background: color-mix(in srgb, var(--moved-color) calc(100% * var(--moved-strength)), var(--color-bg-primary));
+        }
+        .moved-from { --moved-color: var(--color-error); }
+        .moved-to { --moved-color: var(--color-info); }
       }
+      .moved-from, .moved-from .line-content, .moved-from .split-line-content,
       .moved-to, .moved-to .line-content, .moved-to .split-line-content {
-        background: color-mix(in srgb, var(--color-info) var(--moved-strength), var(--color-bg-primary));
+        background: var(--moved-background);
       }
 
       .header {

@@ -142,6 +142,8 @@ the selected commit or changing branches. Classic is the default.
 - Diff viewer with syntax highlighting (Shiki)
 - **Image Diff Viewer** - compare images with 4 modes (side-by-side, onion-skin, swipe, difference)
 - Blame view with author attribution
+- **Show line history** from a diff or blame view to trace unchanged lines back to HEAD, including across staged renames. Enter a function pattern such as `Widget::size` to trace a method instead.
+- Compare commit series across rebases with `git range-diff`, and highlight moved code in unified or split diffs.
 - Dark and light themes
 - Syntax highlighting theme options
 
