@@ -1,0 +1,37 @@
+name: Native build scope
+
+on:
+  workflow_call:
+    outputs:
+      required:
+        value: ${{ jobs.scope.outputs.required }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      required: ${{ steps.diff.outputs.required }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the tested merge tree with its base, including both sides of renames.
+          # Missing history, pushes and manual builds must never skip native checks.
+          if [[ -n "$BASE" ]] && [[ "$(git rev-parse HEAD^1)" == "$BASE" ]] &&
+             git diff --quiet --no-renames "$BASE" HEAD -- . \
+               ':(exclude,top,literal)README.md' ':(exclude,top,glob)docs/**/*.md' \
+               ':(exclude,top,glob)docs/screenshots/*.png'; then
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi

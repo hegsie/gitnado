@@ -24,11 +24,17 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  native:
+    uses: ./.github/workflows/native-changes.yml
+    permissions:
+      contents: read
+
   test-e2e:
     name: E2E Tests (${{ matrix.shard }}/${{ strategy.job-total }})
     if: (github.event_name == 'workflow_dispatch' && inputs.release)
@@ -72,9 +78,17 @@ jobs:
           path: e2e/playwright-report/
           retention-days: 14
 
+  release-e2e:
+    name: Release E2E passed
+    needs: test-e2e
+    if: github.event_name == 'workflow_dispatch' && inputs.release && needs.test-e2e.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "All release E2E shards passed"
+
   build:
-    needs: [test-e2e]
-    if: ${{ always() && (needs.test-e2e.result == 'success' || needs.test-e2e.result == 'skipped') }}
+    needs: native
+    if: needs.native.outputs.required != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -121,13 +135,21 @@ jobs:
         run: echo "CMAKE_VERSION=$(cmake --version | head -n1)" >> "$GITHUB_ENV"
 
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ inputs.release && 'production' || 'validation' }}
           # PR-scoped copies cannot warm main and evict its native builds.
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           env-vars: ImageOS CMAKE_VERSION
+
+      - name: Set up compiler cache on unsigned cache misses
+        if: ${{ !inputs.release && steps.rust-cache.outputs.cache-hit != 'true' }}
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.23.0
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -151,6 +173,12 @@ jobs:
       # Build without release for ordinary pushes and pull requests (skip signing, use specific bundles)
       - name: Build Tauri app
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.release)) }}
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+          RUSTC_WRAPPER: ${{ steps.rust-cache.outputs.cache-hit != 'true' && 'sccache' || '' }}
+          SCCACHE_GHA_ENABLED: 'on'
+          SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
         run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --no-sign
 
       # Build with release for a manual dispatch with the release input —
@@ -179,7 +207,8 @@ jobs:
           releaseBody: 'See the assets below to download and install this version.'
           releaseDraft: true
           prerelease: false
-          args: --target ${{ matrix.target }}
+          # Compile alongside E2E, but require all shards before bundling or creating a draft.
+          args: --target ${{ matrix.target }} --config .github/scripts/release-gate.json
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -201,7 +230,7 @@ jobs:
   # publishing the draft release from the GitHub UI works immediately.
   finalize-release:
     name: Normalize updater manifest
-    needs: [build]
+    needs: [release-e2e, build]
     if: (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-latest
     steps:
