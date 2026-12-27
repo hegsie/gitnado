@@ -607,6 +607,19 @@ fn history_fetch_failure(path: &str, error: GitnadoError) -> GitnadoError {
     GitnadoError::OperationFailed(format!("History fetch cancelled. {advice}"))
 }
 
+fn history_config_value<'a>(entry: &'a git2::ConfigEntry<'_>, field: &str) -> Result<&'a str> {
+    if entry.has_value() {
+        Ok(entry.value()?)
+    } else if matches!(field, "prune" | "pruneTags" | "promisor") {
+        Ok("true")
+    } else {
+        Err(GitnadoError::OperationFailed(format!(
+            "Missing value for {}",
+            entry.name()?
+        )))
+    }
+}
+
 fn shallow_command(
     path: &str,
     depth: Option<u32>,
@@ -678,7 +691,9 @@ fn shallow_command(
     ] {
         let mut entries = config.multivar(&format!("remote.{name}.{field}"), None)?;
         while let Some(entry) = entries.next() {
-            append_config(format!("remote.{target}.{field}"), entry?.value()?);
+            let entry = entry?;
+            let value = history_config_value(&entry, field)?;
+            append_config(format!("remote.{target}.{field}"), value);
         }
     }
     command
@@ -1192,7 +1207,13 @@ mod tests {
         assert_eq!(repo.refname_to_id(local).unwrap(), tip);
         assert!(repo.find_reference(upstream).is_err());
 
-        config.set_bool("remote.backup.prune", true).unwrap();
+        use std::io::Write;
+        config.remove("remote.backup.prune").unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(repo.path().join("config"))
+            .unwrap();
+        writeln!(file, "\n[remote \"backup\"]\n\tprune").unwrap();
         fetch(Some(1));
         assert!(repo.find_reference(stale).is_err());
         assert_eq!(repo.refname_to_id(local).unwrap(), tip);
@@ -1202,6 +1223,24 @@ mod tests {
         fetch(None);
         assert_eq!(repo.refname_to_id(upstream).unwrap(), tip);
         assert_eq!(repo.refname_to_id(local).unwrap(), tip);
+    }
+
+    #[test]
+    fn rejects_missing_non_boolean_transport_values() {
+        use std::io::Write;
+        let (_source, _destination, path) = shallow_clone();
+        let repo = git2::Repository::open(&path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(repo.path().join("config"))
+            .unwrap();
+        writeln!(file, "\n[remote \"origin\"]\n\tproxy").unwrap();
+        let config = repo.config().unwrap();
+        let entry = config.get_entry("remote.origin.proxy").unwrap();
+        assert!(matches!(
+            history_config_value(&entry, "proxy"),
+            Err(GitnadoError::OperationFailed(message)) if message.contains("remote.origin.proxy")
+        ));
     }
 
     #[cfg(unix)]
