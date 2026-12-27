@@ -92,6 +92,37 @@ describe('gn-ai-routing-ledger', () => {
     expect(rows[0].textContent).to.include('~120');
   });
 
+  it('keeps wrapped provider choices and model overrides below each task description', async () => {
+    const el = await fixture<GnAiRoutingLedger>(
+      html`<gn-ai-routing-ledger></gn-ai-routing-ledger>`,
+    );
+    await el.refreshAll();
+    const provider = el.providers[1];
+    el.providers = [
+      ...el.providers,
+      { ...provider, providerType: 'ollama', name: 'Ollama' },
+      { ...provider, providerType: 'lm_studio', name: 'LM Studio' },
+      { ...provider, providerType: 'open_ai', name: 'OpenAI' },
+      { ...provider, providerType: 'github_copilot', name: 'GitHub Copilot' },
+      { ...provider, providerType: 'google_gemini', name: 'Google Gemini' },
+    ];
+    el.taskRoutes = { fast_text: { provider: 'anthropic', model: null } };
+    await el.updateComplete;
+
+    const rows = el.shadowRoot!.querySelectorAll<HTMLElement>('.tier-row');
+    expect(rows.length).to.equal(3);
+    expect(el.shadowRoot!.querySelector('.tier-model-input')).to.exist;
+    for (const width of [320, 660, 1024]) {
+      el.style.width = `${width}px`;
+      for (const row of rows) {
+        const description = row.querySelector('.tier-desc')!.getBoundingClientRect();
+        const controls = row.querySelector('.tier-controls')!.getBoundingClientRect();
+        expect(controls.top).to.be.at.least(description.bottom);
+        expect(row.scrollWidth).to.be.at.most(row.clientWidth);
+      }
+    }
+  });
+
   it('updates task route when user selects a provider for a tier', async () => {
     const el = await fixture<GnAiRoutingLedger>(
       html`<gn-ai-routing-ledger></gn-ai-routing-ledger>`,
