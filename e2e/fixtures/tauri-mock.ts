@@ -508,12 +508,14 @@ export function createMockHandler(mocks: typeof defaultMockData) {
       case 'revert':
       case 'reset':
       case 'merge':
-      case 'rebase':
       case 'abort_cherry_pick':
       case 'abort_merge':
       case 'abort_rebase':
       case 'abort_revert':
         return null;
+      case 'rebase':
+      case 'continue_rebase':
+        return { skipped: 0, updatedRefs: [] };
 
       // Remote commands
       case 'get_remotes':
@@ -1183,12 +1185,14 @@ export async function setupTauriMocks(
           case 'revert':
           case 'reset':
           case 'merge':
-          case 'rebase':
           case 'abort_cherry_pick':
           case 'abort_merge':
           case 'abort_rebase':
           case 'abort_revert':
             return null;
+          case 'rebase':
+          case 'continue_rebase':
+            return { skipped: 0, updatedRefs: [] };
 
           // === Template commands ===
           case 'list_templates':

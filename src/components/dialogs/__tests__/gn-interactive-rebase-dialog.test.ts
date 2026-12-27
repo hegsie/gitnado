@@ -23,6 +23,7 @@ let mockInvoke: MockInvoke = () => Promise.resolve(null);
 // ── Imports (after Tauri mock) ─────────────────────────────────────────────
 import { expect, fixture, html } from '@open-wc/testing';
 import type { GnInteractiveRebaseDialog } from '../gn-interactive-rebase-dialog.ts';
+import { uiStore } from '../../../stores/ui.store.ts';
 
 // Import the actual component — registers <gn-interactive-rebase-dialog>
 import '../gn-interactive-rebase-dialog.ts';
@@ -610,6 +611,23 @@ describe('gn-interactive-rebase-dialog (fixture)', () => {
       expect(args.todo).to.include('pick ccc3333');
     });
 
+    it('passes the chosen dependent-branch setting to the rebase', async () => {
+      for (const [selection, expected] of [['enabled', true], ['disabled', false]] as const) {
+        const el = await createDialog();
+        await openAndWait(el);
+        const select = el.shadowRoot!.querySelector<HTMLSelectElement>('[aria-label="Update dependent branches"]')!;
+        expect(select.value).to.equal('config');
+        select.value = selection;
+        select.dispatchEvent(new Event('change'));
+        await el.updateComplete;
+        clearHistory();
+        el.shadowRoot!.querySelector<HTMLButtonElement>('.btn-primary')!.click();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const args = findCommands('execute_interactive_rebase')[0].args as { updateRefs?: boolean };
+        expect(args.updateRefs).to.equal(expected);
+      }
+    });
+
     it('rebase-complete event dispatched on success', async () => {
       const el = await createDialog();
       await openAndWait(el);
@@ -623,6 +641,23 @@ describe('gn-interactive-rebase-dialog (fixture)', () => {
       await el.updateComplete;
 
       expect(eventFired).to.be.true;
+    });
+
+    it('reports the dependent refs updated by a completed rebase', async () => {
+      mockInvoke = async (command: string) => {
+        if (command === 'get_rebase_commits') return { commits: mockCommits, mergeCount: 0 };
+        if (command === 'execute_interactive_rebase') {
+          return { paused: false, updatedRefs: ['refs/heads/stack'] };
+        }
+        return null;
+      };
+      const el = await createDialog();
+      await openAndWait(el);
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.btn-primary')!.click();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(uiStore.getState().toasts.some(
+        toast => toast.message.includes('updated refs/heads/stack')
+      )).to.be.true;
     });
 
     it('pins to the repo present at open(), surviving a repositoryPath rebind (tab switch)', async () => {

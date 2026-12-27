@@ -224,8 +224,32 @@ pub async fn get_rebase_todo(path: String) -> Result<RebaseTodo> {
     // Read todo entries
     let todo_content =
         std::fs::read_to_string(rebase_dir.join("git-rebase-todo")).unwrap_or_default();
+    let has_update_refs = rebase_dir.join("update-refs").exists()
+        || todo_content
+            .lines()
+            .any(|line| matches!(line.split_whitespace().next(), Some("update-ref" | "u")));
     let entries: Vec<RebaseTodoEntry> = todo_content
         .lines()
+        .filter(|line| {
+            !has_update_refs
+                || matches!(
+                    line.split_whitespace().next(),
+                    Some(
+                        "pick"
+                            | "p"
+                            | "reword"
+                            | "r"
+                            | "edit"
+                            | "e"
+                            | "squash"
+                            | "s"
+                            | "fixup"
+                            | "f"
+                            | "drop"
+                            | "d"
+                    )
+                )
+        })
         .filter_map(|line| parse_todo_line(line, &repo))
         .collect();
 
@@ -279,8 +303,18 @@ pub async fn update_rebase_todo(path: String, entries: Vec<RebaseTodoEntry>) -> 
         .collect::<Vec<_>>()
         .join("\n");
 
-    // Write the updated todo file
-    std::fs::write(rebase_dir.join("git-rebase-todo"), todo_content)?;
+    let todo_path = rebase_dir.join("git-rebase-todo");
+    let existing = std::fs::read_to_string(&todo_path)?;
+    let has_update_refs = rebase_dir.join("update-refs").exists()
+        || existing
+            .lines()
+            .any(|line| matches!(line.split_whitespace().next(), Some("update-ref" | "u")));
+    let todo_content = if has_update_refs {
+        super::merge::preserve_paused_update_refs(&repo, &existing, &todo_content)?
+    } else {
+        todo_content
+    };
+    std::fs::write(todo_path, todo_content)?;
 
     Ok(())
 }

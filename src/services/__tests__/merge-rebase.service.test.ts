@@ -179,6 +179,13 @@ describe('git.service - Rebase operations', () => {
       expect(result.success).to.be.false;
       expect(result.error?.code).to.equal('REBASE_CONFLICT');
     });
+
+    it('forwards an explicit dependent-branch setting', async () => {
+      await executeInteractiveRebase('/test/repo', 'main', 'pick abc commit', false);
+      expect(lastInvokedArgs).to.deep.equal({
+        path: '/test/repo', onto: 'main', todo: 'pick abc commit', updateRefs: false,
+      });
+    });
   });
 });
 

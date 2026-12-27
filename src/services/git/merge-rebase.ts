@@ -16,6 +16,7 @@ import type {
   AbortRebaseCommand,
   CommandResult,
   InteractiveRebaseOutcome,
+  RebaseOutcome,
 } from "../../types/api.types.ts";
 
 /**
@@ -85,13 +86,13 @@ export async function commitMerge(
  * Rebase operations
  */
 /**
- * Resolves with the number of commits the rebase skipped because their patch
- * was already applied on the target — see `rebasedOntoMessage`.
+ * Reports commits skipped because their patch was already applied, and refs
+ * updated by the rebase.
  */
 export async function rebase(
   args: RebaseCommand,
-): Promise<CommandResult<number>> {
-  return invokeCommand<number>("rebase", args);
+): Promise<CommandResult<RebaseOutcome>> {
+  return invokeCommand<RebaseOutcome>("rebase", args);
 }
 
 export interface RebasePreview {
@@ -113,11 +114,11 @@ export async function previewRebase(
   return invokeCommand<RebasePreview>("preview_rebase", { path, onto });
 }
 
-/** Resolves with how many commits the rebase dropped as already applied. */
+/** Reports skipped commits and dependent refs updated when the rebase finishes. */
 export async function continueRebase(
   args: ContinueRebaseCommand,
-): Promise<CommandResult<number>> {
-  return invokeCommand<number>("continue_rebase", args);
+): Promise<CommandResult<RebaseOutcome>> {
+  return invokeCommand<RebaseOutcome>("continue_rebase", args);
 }
 
 export async function abortRebase(
@@ -145,11 +146,13 @@ export async function executeInteractiveRebase(
   path: string,
   onto: string,
   todo: string,
+  updateRefs?: boolean,
 ): Promise<CommandResult<InteractiveRebaseOutcome>> {
   return invokeCommand<InteractiveRebaseOutcome>("execute_interactive_rebase", {
     path,
     onto,
     todo,
+    ...(updateRefs === undefined ? {} : { updateRefs }),
   });
 }
 

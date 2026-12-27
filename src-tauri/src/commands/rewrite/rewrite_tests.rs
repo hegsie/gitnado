@@ -1102,6 +1102,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_update_rebase_todo_preserves_dependent_branch_updates() {
+        let repo = TestRepo::with_initial_commit();
+        let base = repo.current_branch();
+        repo.create_commit("shared", &[("shared.txt", "original")]);
+        repo.create_branch("feature");
+        repo.checkout_branch("feature");
+        repo.create_commit("conflict", &[("shared.txt", "feature")]);
+        repo.create_commit("second", &[("second.txt", "second")]);
+        repo.create_branch("dependent");
+        let original = repo.head_oid();
+        repo.create_commit("third", &[("third.txt", "third")]);
+        repo.checkout_branch(&base);
+        repo.create_commit("upstream", &[("shared.txt", "upstream")]);
+        repo.checkout_branch("feature");
+
+        assert!(matches!(
+            crate::commands::merge::rebase(repo.path_str(), base, Some(true)).await,
+            Err(GitnadoError::RebaseConflict)
+        ));
+        let mut todo = get_rebase_todo(repo.path_str()).await.unwrap().entries;
+        assert_eq!(todo.len(), 2, "{todo:?}");
+        todo.reverse();
+        update_rebase_todo(repo.path_str(), todo).await.unwrap();
+        crate::commands::merge::resolve_conflict(
+            repo.path_str(),
+            "shared.txt".to_string(),
+            "resolved".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        crate::commands::merge::continue_rebase(repo.path_str())
+            .await
+            .unwrap();
+        let git_repo = repo.repo();
+        let dependent = git_repo
+            .find_reference("refs/heads/dependent")
+            .unwrap()
+            .target()
+            .unwrap();
+        assert_ne!(dependent, original);
+        assert_eq!(dependent, git_repo.head().unwrap().target().unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_rebase_todo_detects_inline_updates_without_state_file() {
+        let repo = TestRepo::with_initial_commit();
+        let oid = repo.head_oid();
+        let rebase_dir = repo.repo().path().join("rebase-merge");
+        std::fs::create_dir(&rebase_dir).unwrap();
+        let todo_path = rebase_dir.join("git-rebase-todo");
+
+        for directive in ["update-ref", "u"] {
+            std::fs::write(
+                &todo_path,
+                format!("pick {oid} initial\n{directive} refs/heads/dependent\n"),
+            )
+            .unwrap();
+            let entries = get_rebase_todo(repo.path_str()).await.unwrap().entries;
+            assert_eq!(entries.len(), 1);
+            update_rebase_todo(repo.path_str(), entries).await.unwrap();
+            assert!(std::fs::read_to_string(&todo_path)
+                .unwrap()
+                .contains(&format!("{directive} refs/heads/dependent")));
+        }
+
+        std::fs::write(&todo_path, format!("pick {oid} initial\n")).unwrap();
+        let entries = get_rebase_todo(repo.path_str()).await.unwrap().entries;
+        assert_eq!(entries.len(), 1);
+        update_rebase_todo(repo.path_str(), entries).await.unwrap();
+        assert!(!std::fs::read_to_string(&todo_path)
+            .unwrap()
+            .contains("update-ref"));
+    }
+
+    #[tokio::test]
     async fn test_skip_rebase_commit_no_rebase() {
         let repo = TestRepo::with_initial_commit();
 

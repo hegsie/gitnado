@@ -26,6 +26,7 @@ const SETTING_CHOICES: Record<string, readonly string[]> = {
   'merge.ff': ['true', 'false', 'only'],
   'merge.conflictstyle': ['merge', 'diff3', 'zdiff3'],
   'rebase.autoStash': ['true', 'false'],
+  'rebase.updateRefs': ['true', 'false'],
   'diff.colorMoved': ['no', 'default', 'plain', 'blocks', 'zebra', 'dimmed-zebra'],
 };
 

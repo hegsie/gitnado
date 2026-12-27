@@ -276,6 +276,13 @@ describe('gn-config-dialog', () => {
     expect(el.shadowRoot!.querySelector('.setting-value select')).to.be.null;
   });
 
+  it('offers the dependent-branch rebase setting as a boolean', async () => {
+    commonSettings = [{ key: 'rebase.updateRefs', value: '', scope: 'unset' }];
+    const el = await openSettingsTab();
+    const select = el.shadowRoot!.querySelector<HTMLSelectElement>('.setting-value select')!;
+    expect([...select.options].map(option => option.value)).to.deep.equal(['', 'true', 'false']);
+  });
+
   it('preselects the configured value in a dropdown', async () => {
     commonSettings = [{ key: 'pull.rebase', value: 'merges', scope: 'global' }];
 

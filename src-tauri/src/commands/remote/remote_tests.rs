@@ -789,7 +789,7 @@ mod tests {
             .expect("the resolved pull must finish");
 
         assert_eq!(
-            skipped, 1,
+            skipped.skipped, 1,
             "the commit the pull dropped before the conflict must still be reported"
         );
         assert_eq!(local.repo().state(), git2::RepositoryState::Clean);

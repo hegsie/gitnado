@@ -17,7 +17,7 @@ import {
   releaseRefOp,
   RefLockController,
 } from '../../utils/ref-lock.ts';
-import { REBASE_PAUSED_MESSAGE } from '../../utils/rebase-messages.ts';
+import { REBASE_PAUSED_MESSAGE, updatedRefsSuffix } from '../../utils/rebase-messages.ts';
 
 interface EditableRebaseCommit extends RebaseCommit {
   action: RebaseAction;
@@ -538,6 +538,7 @@ export class GnInteractiveRebaseDialog extends LitElement {
   @state() private dropTargetIndex: number | null = null;
   @state() private selectedIndex = 0;
   @state() private showPreview = true;
+  @state() private updateRefs: 'config' | 'enabled' | 'disabled' = 'config';
   /** Repo captured at open. This dialog is long-lived (open → reorder →
    * a separate Execute click); the reactive `repositoryPath` prop rebinds
    * the moment the user Ctrl+Tabs to another repo, so loadCommits AND the
@@ -669,6 +670,7 @@ export class GnInteractiveRebaseDialog extends LitElement {
     this.dropTargetIndex = null;
     this.selectedIndex = 0;
     this.showPreview = true;
+    this.updateRefs = 'config';
   }
 
   private async loadCommits(): Promise<void> {
@@ -1050,13 +1052,14 @@ export class GnInteractiveRebaseDialog extends LitElement {
       // tab switch while this dialog sits open. Executing against the
       // wrong repo would rewrite the wrong history.
       const repoPath = this.pinnedRepoPath;
-      const result = await gitService.executeInteractiveRebase(repoPath, this.onto, todo);
+      const updateRefs = this.updateRefs === 'config' ? undefined : this.updateRefs === 'enabled';
+      const result = await gitService.executeInteractiveRebase(repoPath, this.onto, todo, updateRefs);
 
       if (result.success) {
         // Every plain-rebase route toasts this. The interactive one — the most
         // consequential of the four, since it rewrites history wholesale — was
         // the only one that closed without a word.
-        showToast(`Rebased onto ${this.onto}`, 'success');
+        showToast(`Rebased onto ${this.onto}${updatedRefsSuffix(result.data?.updatedRefs)}`, 'success');
         this.dispatchEvent(new CustomEvent('rebase-complete', {
           // Same pinning as the conflict sibling below: the refresh must
           // target the repo the rebase ran on, not whichever tab is active
@@ -1280,6 +1283,22 @@ export class GnInteractiveRebaseDialog extends LitElement {
               </button>
             </div>
           </div>
+
+          <label>
+            Update dependent branches
+            <select
+              aria-label="Update dependent branches"
+              .value=${this.updateRefs}
+              ?disabled=${this.executing}
+              @change=${(event: Event) => {
+                this.updateRefs = (event.target as HTMLSelectElement).value as typeof this.updateRefs;
+              }}
+            >
+              <option value="config">Use Git configuration</option>
+              <option value="enabled">Enabled</option>
+              <option value="disabled">Disabled</option>
+            </select>
+          </label>
 
           ${this.canApplyAutosquash ? html`
             <div class="autosquash-banner">

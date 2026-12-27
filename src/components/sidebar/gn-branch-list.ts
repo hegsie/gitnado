@@ -1907,7 +1907,7 @@ export class GnBranchList extends LitElement {
 
       if (result.success) {
         await this.loadBranches();
-        showToast(rebasedOntoMessage(branch.shorthand, result.data), 'success');
+        showToast(rebasedOntoMessage(branch.shorthand, result.data?.skipped, result.data?.updatedRefs), 'success');
         this.dispatchBranchesChanged(repoPath);
       } else if (result.error?.code === 'REBASE_CONFLICT') {
         // Open the conflict-resolution dialog (same flow as the drag-drop path)
@@ -2581,7 +2581,7 @@ export class GnBranchList extends LitElement {
 
         if (result.success) {
           await this.loadBranches();
-          showToast(rebasedOntoMessage(sourceBranch.shorthand, result.data), 'success');
+          showToast(rebasedOntoMessage(sourceBranch.shorthand, result.data?.skipped, result.data?.updatedRefs), 'success');
           this.dispatchBranchesChanged(repoPath);
         } else if (result.error?.code === 'REBASE_CONFLICT') {
           this.dispatchEvent(new CustomEvent('open-conflict-dialog', {
@@ -2697,7 +2697,7 @@ export class GnBranchList extends LitElement {
 
         if (result.success) {
           await this.loadBranches();
-          showToast(rebasedOntoMessage(sourceBranch.shorthand, result.data), 'success');
+          showToast(rebasedOntoMessage(sourceBranch.shorthand, result.data?.skipped, result.data?.updatedRefs), 'success');
           this.dispatchBranchesChanged(repoPath);
         } else if (result.error?.code === 'REBASE_CONFLICT') {
           this.dispatchEvent(new CustomEvent('open-conflict-dialog', {
