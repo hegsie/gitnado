@@ -152,6 +152,22 @@ test.describe('Welcome Screen with Recent Repositories', () => {
     await expect(toastMessage).toContainText('failed to open repository', { timeout: 5000 });
     await expect(app.welcomeScreen).toBeVisible();
   });
+
+  test('explains why a reftable repository cannot be opened', async ({ page }) => {
+    await page.evaluate(() => {
+      const stores = (window as unknown as Record<string, unknown>).__GITNADO_STORES__ as {
+        repositoryStore: { setState: (s: Record<string, unknown>) => void };
+      };
+      stores.repositoryStore.setState({
+        recentRepositories: [{ path: '/path/to/reftable', name: 'reftable', lastOpened: Date.now() }],
+      });
+    });
+    await expect(app.recentItems).toHaveCount(1);
+    await injectCommandError(page, 'open_repository', 'This repository uses reftable reference storage, which this version of Gitnado cannot open.');
+    await app.recentItems.first().click();
+    await expect(page.locator('gn-toast-container .toast.error .toast-message')).toContainText('reftable reference storage');
+    await expect(app.welcomeScreen).toBeVisible();
+  });
 });
 
 test.describe('Clone Dialog', () => {
