@@ -143,7 +143,8 @@ const NETWORK_COMMANDS = new Set([
   // `ssh -T` session to the remote's host when the remote is an SSH one. All
   // three were absent from this list, so the sweep called them, they invoked,
   // and it stayed green - this file's own documented failure mode.
-  'deepen_repository', 'unshallow_repository', 'test_credentials',
+  'deepen_repository', 'unshallow_repository', 'deepen_repository_with_progress',
+  'unshallow_repository_with_progress', 'test_credentials',
   // hosting-provider APIs
   'check_ado_connection', 'check_github_connection', 'check_gitlab_connection',
   'create_ado_pull_request', 'create_azure_devops_work_item',
@@ -557,6 +558,17 @@ function drivenCalls(): SweptCall[] {
   });
 
   const extra: SweptCall[] = [
+    ...[
+      ['deepen', gitService.deepenRepository, ['/repo', 10]],
+      ['deepen with progress', gitService.deepenRepository, ['/repo', 10, 'op']],
+      ['unshallow', gitService.unshallowRepository, ['/repo']],
+      ['unshallow with progress', gitService.unshallowRepository, ['/repo', 'op']],
+    ].map(([name, fn, args]) => ({
+      label: 'git.service',
+      name: name as string,
+      fn: fn as (...a: unknown[]) => unknown,
+      args: args as unknown[],
+    })),
     {
       // The grab-bag's first argument is an object, and an issuer URL is a
       // string the service reads as one — so without this the call throws
@@ -1268,6 +1280,8 @@ describe('network gate coverage', () => {
       // frontend until they were classified above.
       'deepen_repository',
       'unshallow_repository',
+      'deepen_repository_with_progress',
+      'unshallow_repository_with_progress',
       'test_credentials',
       // The one hosting-provider API left on the ungated wrapper. It was in
       // neither classification set, so the sweep called it, watched it reach

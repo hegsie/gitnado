@@ -208,6 +208,11 @@ function claimLocks(
   };
 }
 
+/** Use the shared remote slot for a history-deepening fetch. */
+export function claimHistoryFetch(repoPath: string): RemoteClaim | null {
+  return claimLocks('fetch', repoPath, true);
+}
+
 /**
  * Refuse an operation on a repository that has nowhere to send it.
  *
