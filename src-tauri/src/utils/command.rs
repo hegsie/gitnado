@@ -205,6 +205,7 @@ fn is_read_only_form(subcommand: &str, rest: &[String]) -> bool {
         }
         "worktree" => first == Some("list"),
         "submodule" => matches!(first, Some("status" | "summary")),
+        "subtree" => rest == ["-h"],
         "bisect" => matches!(first, Some("log" | "visualize" | "view")),
         "bundle" => first == Some("list-heads"),
         "sparse-checkout" => first == Some("list"),
@@ -1994,6 +1995,7 @@ mod tests {
             vec!["lfs", "track"],
             vec!["worktree", "list", "--porcelain"],
             vec!["submodule", "status", "--", "vendor/dep"],
+            vec!["subtree", "-h"],
             vec!["bisect", "log"],
             vec!["bisect", "visualize"],
             vec!["bundle", "list-heads", "--", "/tmp/x.bundle"],

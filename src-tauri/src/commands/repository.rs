@@ -31,17 +31,29 @@ pub struct CloneFilterInfo {
 }
 
 fn has_reftable_refs(path: &Path) -> bool {
-    create_command("git")
-        .arg("-C")
-        .arg(path)
-        .args(["config", "--local", "--get", "extensions.refStorage"])
-        .output()
-        .is_ok_and(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .eq_ignore_ascii_case("reftable")
-        })
+    // Git before 2.45 rejects the extension even for `git config --local`.
+    // Read only this repository's config, without opening the repository.
+    let dot_git = path.join(".git");
+    let git_dir = if dot_git.is_file() {
+        let Ok(pointer) = std::fs::read_to_string(&dot_git) else {
+            return false;
+        };
+        let Some(target) = pointer.trim_end().strip_prefix("gitdir: ") else {
+            return false;
+        };
+        path.join(target)
+    } else if dot_git.is_dir() {
+        dot_git
+    } else {
+        path.to_path_buf()
+    };
+    let common = std::fs::read_to_string(git_dir.join("commondir"))
+        .map(|target| git_dir.join(target.trim_end()))
+        .unwrap_or(git_dir);
+    common.join("objects").is_dir()
+        && git2::Config::open(&common.join("config"))
+            .and_then(|config| config.get_string("extensions.refStorage"))
+            .is_ok_and(|storage| storage.eq_ignore_ascii_case("reftable"))
 }
 
 /// Open an existing repository
@@ -58,7 +70,7 @@ pub async fn open_repository(path: String) -> Result<Repository> {
             Ok(repo) => repo,
             Err(_) if has_reftable_refs(path) => {
                 return Err(GitnadoError::OperationFailed(
-                    "This repository uses reftable reference storage, which this version of Gitnado cannot open. Use Git to work with it, or consult Git's reference migration documentation before converting it to the files format.".into(),
+                    "This repository uses reftable reference storage, which this version of Gitnado cannot open. Use Git 2.45 or newer to work with it, or consult Git's reference migration documentation before converting it to the files format.".into(),
                 ));
             }
             Err(error) => return Err(error.into()),
@@ -1092,6 +1104,35 @@ fn require_sha256_git(version: std::io::Result<std::process::Output>) -> Result<
     Ok(())
 }
 
+fn claim_initialization(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let name = path.join(".gitnado-init.lock");
+    let file = match std::fs::File::create_new(&name) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&name)?,
+        result => result?,
+    };
+    lock_initializer(file, &name)
+}
+
+fn lock_initializer(file: std::fs::File, name: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    // The OS releases this lock on exit, even if a crash leaves the file behind.
+    file.try_lock()?;
+    // A previous owner may have unlinked the file between open and try_lock.
+    // Never claim a replaced path, symlink or nonempty user file.
+    if !name.symlink_metadata()?.is_file()
+        || file.metadata()?.len() != 0
+        || same_file::Handle::from_file(file.try_clone()?)? != same_file::Handle::from_path(name)?
+    {
+        return Err(std::io::Error::other("Cannot claim .gitnado-init.lock"));
+    }
+    Ok(tempfile::NamedTempFile::from_parts(
+        file,
+        tempfile::TempPath::try_from_path(name)?,
+    ))
+}
+
 /// Initialize a new repository
 #[command]
 pub async fn init_repository(
@@ -1157,10 +1198,7 @@ pub async fn init_repository(
         // Serialize Gitnado initializers across processes, including callers
         // that omit the format. Never remove a lock owned by another caller.
         std::fs::create_dir_all(path)?;
-        let _claim = tempfile::Builder::new()
-            .prefix(".gitnado-init.lock")
-            .rand_bytes(0)
-            .tempfile_in(path)?;
+        let _claim = claim_initialization(path)?;
         let repo = match git2::Repository::open(path) {
             Ok(repo) if selected.is_some_and(|format| repo.object_format() != format) => {
                 return Err(GitnadoError::Custom(
@@ -1202,6 +1240,35 @@ mod tests {
     use super::*;
     use crate::test_utils::TestRepo;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn reftable_diagnosis_does_not_require_git_to_open_the_repository() {
+        let parent = TempDir::new().unwrap();
+        let bare = parent.path().join("bare");
+        let repo = git2::Repository::init_bare(&bare).unwrap();
+        let mut config = repo.config().unwrap();
+        config.set_i32("core.repositoryformatversion", 1).unwrap();
+        config.set_str("extensions.refStorage", "RefTable").unwrap();
+        let error = open_repository(bare.display().to_string())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Git 2.45"));
+
+        let linked = parent.path().join("linked");
+        let admin = bare.join("worktrees/linked");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        let pointer = linked.join(".git");
+        std::fs::write(&pointer, "gitdir: ../bare/worktrees/linked\n").unwrap();
+        assert!(has_reftable_refs(&linked));
+        for invalid in [&b"bad pointer"[..], &[0xff]] {
+            std::fs::write(&pointer, invalid).unwrap();
+            assert!(!has_reftable_refs(&linked));
+        }
+        config.set_str("extensions.refStorage", "files").unwrap();
+        assert!(!has_reftable_refs(&bare));
+    }
 
     #[tokio::test]
     async fn reftable_repositories_get_an_actionable_diagnostic() {
@@ -2690,13 +2757,45 @@ mod tests {
         );
         assert_eq!(std::fs::read(&claim).unwrap(), b"owned");
         assert!(!directory.path().join(".git").exists());
-        std::fs::remove_file(&claim).unwrap();
+        let live = std::fs::File::create(&claim).unwrap();
+        live.try_lock().unwrap();
+        assert!(init_repository(path.clone(), None, None, None)
+            .await
+            .is_err());
+        assert!(!directory.path().join(".git").exists());
+        drop(live); // Simulate an initializer exiting without unlinking the marker.
+        assert!(claim.exists());
         init_repository(path.clone(), None, None, None)
             .await
             .unwrap();
         assert!(!claim.exists());
         init_repository(path, None, None, None).await.unwrap();
         assert!(!claim.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_preserves_a_symlink_at_the_lock_path() {
+        let directory = TempDir::new().unwrap();
+        let claim = directory.path().join(".gitnado-init.lock");
+        let user_file = directory.path().join("user-file");
+        std::fs::write(&user_file, []).unwrap();
+        std::os::unix::fs::symlink(&user_file, &claim).unwrap();
+        assert!(claim_initialization(directory.path()).is_err());
+        assert!(claim.is_symlink());
+        assert!(user_file.exists());
+    }
+
+    #[test]
+    fn init_cannot_claim_a_replaced_lock_file() {
+        let directory = TempDir::new().unwrap();
+        let claim = directory.path().join(".gitnado-init.lock");
+        let original = std::fs::File::create_new(&claim).unwrap();
+        std::fs::rename(&claim, directory.path().join("original")).unwrap();
+        std::fs::write(&claim, []).unwrap();
+        assert!(lock_initializer(original, &claim).is_err());
+        assert!(claim.exists());
+        assert!(claim_initialization(&directory.path().join("missing")).is_err());
     }
 
     #[tokio::test]

@@ -293,7 +293,11 @@ This package is community-maintained and is not an official Gitnado release chan
 
 #### Prerequisites
 
-- [Node.js](https://nodejs.org/) 20+
+- [Node.js](https://nodejs.org/) 22.13+ on the 22.x line or 24+ (CI uses 24)
+- Subtree operations require the optional `git-subtree` command. Check with
+  `git subtree -h`; some distributions package it separately. If a pull
+  conflicts, resolve and commit the merge or abort it before retrying.
+- Reftable repositories require Git 2.45+ and cannot be opened in Gitnado.
 - [Rust](https://rustup.rs/) 1.95+
 - Platform-specific dependencies (see below)
 

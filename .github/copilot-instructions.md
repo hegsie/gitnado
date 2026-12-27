@@ -53,7 +53,7 @@ gitnado/
 
 ### Prerequisites
 
-1. **Node.js** 20+ (for frontend development)
+1. **Node.js** 22.13+ on the 22.x line or 24+ (CI uses 24)
 2. **Rust** 1.70+ (install via [rustup](https://rustup.rs/))
 3. **System Git** 2.20+ (required for advanced Git operations)
 
