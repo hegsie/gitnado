@@ -1947,6 +1947,22 @@ export class GnBranchList extends LitElement {
     }));
   }
 
+  private handleCompareSeries(): void {
+    const branch = this.contextMenu.branch;
+    if (!branch) return;
+    const stackEntry = findStackBranch(this.stacks, branch.name);
+    this.contextMenu = { ...this.contextMenu, visible: false };
+    this.dispatchEvent(new CustomEvent('compare-branch', {
+      bubbles: true,
+      composed: true,
+      detail: {
+        compareRef: branch.name,
+        baseRef: stackEntry && !stackEntry.parentMissing ? stackEntry.parent : undefined,
+        rangeDiff: true,
+      },
+    }));
+  }
+
   private handleInteractiveRebase(): void {
     const branch = this.contextMenu.branch;
     // Only opens the dialog — it starts no git operation itself, so it checks
@@ -2865,6 +2881,16 @@ export class GnBranchList extends LitElement {
             ${linkedWorktree ? 'Switch to Worktree Tab' : 'Checkout'}
           </button>
         ` : ''}
+
+        <button class="context-menu-item" role="menuitem" @click=${this.handleCompareSeries}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="6" cy="6" r="3"></circle>
+            <circle cx="18" cy="18" r="3"></circle>
+            <line x1="6" y1="9" x2="6" y2="21"></line>
+            <line x1="18" y1="3" x2="18" y2="15"></line>
+          </svg>
+          Compare commit series
+        </button>
 
         ${isLocal && !isHead && !linkedWorktree ? html`
           <button

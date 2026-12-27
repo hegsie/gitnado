@@ -114,6 +114,32 @@ describe('gn-branch-list stacks', () => {
     document.querySelectorAll('gn-prompt-dialog').forEach((d) => d.remove());
   });
 
+  it('opens series comparison from stack and ordinary branch context menus', async () => {
+    const el = await createList();
+    const events: unknown[] = [];
+    el.addEventListener('compare-branch', (event) => events.push((event as CustomEvent).detail));
+    for (const name of ['feat-b', 'main']) {
+      if (name === 'feat-b') {
+        const row = el.shadowRoot!.querySelector(`[data-branch="${name}"]`) as HTMLElement;
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 }));
+      } else {
+        openMenuFor(el, name);
+      }
+      await el.updateComplete;
+      const button = [...el.shadowRoot!.querySelectorAll('.context-menu-item')]
+        .find((item) => item.textContent?.includes('Compare commit series')) as HTMLButtonElement;
+      button.click();
+      await el.updateComplete;
+    }
+    expect(events).to.deep.equal([
+      { compareRef: 'feat-b', baseRef: 'feat-a', rangeDiff: true },
+      { compareRef: 'main', baseRef: undefined, rangeDiff: true },
+    ]);
+    (el as unknown as Internals).contextMenu = { visible: false, x: 0, y: 0, branch: null };
+    (el as unknown as { handleCompareSeries: () => void }).handleCompareSeries();
+    expect(events).to.have.length(2);
+  });
+
   it('renders each stack bottom-to-top with depth, ahead count and restack badge', async () => {
     const el = await createList();
     const rows = Array.from(el.shadowRoot!.querySelectorAll('.stack-branch')) as HTMLElement[];

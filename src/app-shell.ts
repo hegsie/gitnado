@@ -6482,8 +6482,8 @@ export class AppShell extends LitElement {
                   const onto = e.detail?.onto;
                   if (onto) this.interactiveRebaseDialog?.open(onto);
                 }}
-                @compare-branch=${(e: CustomEvent<{ compareRef?: string }>) =>
-                  this.compareBranchesDialog?.open(e.detail?.compareRef)}
+                @compare-branch=${(e: CustomEvent<{ compareRef?: string; baseRef?: string; rangeDiff?: boolean }>) =>
+                  this.compareBranchesDialog?.open(e.detail?.rangeDiff ? e.detail : e.detail?.compareRef)}
                 @create-pull-request=${this.handleCreatePullRequest}
                 @open-provider-connection=${(e: CustomEvent<{ provider?: PullRequestProviderId }>) => {
                   const provider = e.detail?.provider;
