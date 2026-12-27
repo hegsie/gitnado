@@ -224,6 +224,21 @@ describe('gn-export-import-dialog', () => {
       expect(el.shadowRoot?.querySelector('[data-testid="dialog-error"]')).not.to.exist;
     });
 
+    it('reports unexpected export failures', async () => {
+      dialogSaveResult = '/out/series.mbox';
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'create', commitOid: OID_MID });
+      await selectMailbox(el);
+
+      overrides['export_mailbox'] = () => Promise.reject({ toJSON: () => { throw 'unexpected'; } });
+      await click(el, '[data-testid="patch-create"]');
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Failed to export mailbox');
+      overrides['export_mailbox'] = () => Promise.reject({
+        toJSON: () => { throw new Error('Export unavailable'); },
+      });
+      await click(el, '[data-testid="patch-create"]');
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Export unavailable');
+    });
+
     it('keeps conflict recovery available after a failed mailbox application', async () => {
       dialogOpenResult = '/out/series.mbox';
       let active = false;
@@ -291,6 +306,56 @@ describe('gn-export-import-dialog', () => {
       overrides['mailbox_in_progress'] = () => Promise.resolve(false);
       await click(el, '[data-testid="mailbox-retry"]');
       expect(calls('mailbox_in_progress')).to.have.length.greaterThan(1);
+      expect(el.shadowRoot?.querySelector('[data-testid="dialog-error"]')).not.to.exist;
+    });
+
+    it('reports unexpected mailbox status failures and permits retry', async () => {
+      overrides['mailbox_in_progress'] = () => Promise.reject({
+        toJSON: () => { throw new Error('Cannot read status'); },
+      });
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Cannot read status');
+      overrides['mailbox_in_progress'] = () => Promise.resolve(false);
+      await click(el, '[data-testid="mailbox-retry"]');
+      expect(el.shadowRoot?.querySelector('[data-testid="dialog-error"]')).not.to.exist;
+      overrides['mailbox_in_progress'] = () => Promise.reject({
+        toJSON: () => { throw 'unexpected'; },
+      });
+      await (el as unknown as { loadMailboxState: () => Promise<void> }).loadMailboxState();
+      await settle(el);
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Failed to check mailbox state');
+    });
+
+    it('refreshes mailbox status and unlocks after an unexpected action failure', async () => {
+      overrides['mailbox_in_progress'] = () => Promise.resolve(true);
+      overrides['apply_mailbox'] = () => Promise.reject({
+        toJSON: () => { throw 'unexpected'; },
+      });
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      await click(el, '[data-testid="mailbox-continue"]');
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Mailbox application failed');
+      expect(calls('mailbox_in_progress')).to.have.length(2);
+      expect(isRefOpRunning(REPO_PATH)).to.equal(false);
+      overrides['apply_mailbox'] = () => Promise.reject({
+        toJSON: () => { throw new Error('Operation unavailable'); },
+      });
+      await click(el, '[data-testid="mailbox-continue"]');
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Operation unavailable');
+      expect(isRefOpRunning(REPO_PATH)).to.equal(false);
+    });
+
+    it('ignores a stale unexpected mailbox status failure', async () => {
+      let rejectStatus!: (reason: unknown) => void;
+      overrides['mailbox_in_progress'] = () => new Promise((_, reject) => { rejectStatus = reject; });
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      const select = q<HTMLSelectElement>(el, '#patch-format');
+      select.value = 'diff';
+      select.dispatchEvent(new Event('change'));
+      rejectStatus({ toJSON: () => { throw new Error('Stale failure'); } });
+      await settle(el);
       expect(el.shadowRoot?.querySelector('[data-testid="dialog-error"]')).not.to.exist;
     });
 
