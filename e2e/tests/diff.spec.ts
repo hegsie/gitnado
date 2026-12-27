@@ -82,6 +82,32 @@ test.describe('Diff View Content', () => {
     const diffView = page.locator('gn-diff-view');
     await expect(diffView).toBeVisible();
   });
+
+  test('highlights moved blocks in unified and split views', async ({ page }) => {
+    await injectCommandMock(page, {
+      get_file_diff: {
+        path: 'src/main.ts', oldPath: null, status: 'modified',
+        isBinary: false, isImage: false, imageType: null, additions: 1, deletions: 1,
+        hunks: [{
+          header: '@@ -1,2 +10,2 @@', oldStart: 1, oldLines: 2, newStart: 10, newLines: 2,
+          lines: [
+            { content: 'a substantial piece of moved code', origin: 'deletion', oldLineNo: 2, newLineNo: null },
+            { content: 'a substantial piece of moved code', origin: 'addition', oldLineNo: null, newLineNo: 12 },
+          ],
+        }],
+      },
+    });
+    await rightPanel.openFileDiff('src/main.ts');
+    const diff = page.locator('gn-diff-view');
+    await diff.getByLabel('Moved code highlighting').selectOption('zebra');
+    await expect(diff.locator('.line.moved-from')).toHaveCount(1);
+    await expect(diff.locator('.line.moved-to')).toHaveCount(1);
+    await diff.getByTitle('Split view').click();
+    await expect(diff.locator('.split-line.moved-from')).toHaveCount(1);
+    await expect(diff.locator('.split-line.moved-to')).toHaveCount(1);
+    await diff.getByLabel('Moved code highlighting').selectOption('off');
+    await expect(diff.locator('.moved-from, .moved-to')).toHaveCount(0);
+  });
 });
 
 test.describe('Binary Files', () => {
