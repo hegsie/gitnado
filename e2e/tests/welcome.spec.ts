@@ -432,6 +432,16 @@ test.describe('Init Dialog - Command Verification', () => {
     expect(args.bare).toBe(true);
   });
 
+  test('initializes with the selected SHA-256 object format', async ({ page }) => {
+    await dialogs.init.fillPath('/home/user/sha256-project');
+    await page.getByRole('combobox', { name: 'Object format' }).selectOption('sha256');
+    await startCommandCapture(page);
+    await dialogs.init.init();
+    await waitForCommand(page, 'init_repository');
+    const [command] = await findCommand(page, 'init_repository');
+    expect(command.args).toMatchObject({ path: '/home/user/sha256-project', objectFormat: 'sha256' });
+  });
+
   test('should not call init_repository when path is empty', async () => {
     // Leave path empty - the Initialize button should be disabled
     await expect(dialogs.init.initButton).toBeDisabled();
