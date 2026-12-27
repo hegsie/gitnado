@@ -127,7 +127,7 @@ export type DialogId = keyof typeof DIALOG_REGISTRY;
  */
 export interface ConflictDialogContext {
   repoPath: string;
-  operationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash';
+  operationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' | 'mailbox';
   initialFilePath: string | null;
   stashSourceCertain: boolean;
   stashIndex: number;

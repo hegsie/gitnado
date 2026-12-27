@@ -156,6 +156,35 @@ test.describe('Export / Import dialog', () => {
     await expect(page.locator(`${dialog} gn-modal[open]`)).toBeHidden();
   });
 
+  test('applies a mailbox series and refreshes the repository', async ({ page }) => {
+    await setupMocks(page, {
+      mailbox_in_progress: false,
+      apply_mailbox: null,
+      'plugin:dialog|open': '/tmp/series.mbox',
+    });
+    await openViaCommandPalette(page, 'Apply patch file');
+    await page.locator(`${dialog} #patch-format`).selectOption('mailbox');
+    await page.locator(`${dialog} [data-testid="patch-choose-file"]`).click();
+    const refreshed = await waitForRepositoryChanged(page, async () => {
+      await page.locator(`${dialog} [data-testid="mailbox-start"]`).click();
+    });
+    expect(refreshed).toBe(true);
+    const [call] = await findCommand(page, 'apply_mailbox');
+    expect(call.args).toMatchObject({ action: 'start', patchPath: '/tmp/series.mbox' });
+  });
+
+  test('exports the right-clicked commit as a mailbox', async ({ page }) => {
+    await setupMocks(page, { export_mailbox: null, 'plugin:dialog|save': '/tmp/series.mbox' });
+    await rightClickOnCommitRow(page, 0);
+    const menu = page.locator('.context-menu');
+    await menu.getByText('Create patch…').click();
+    await page.locator(`${dialog} #patch-format`).selectOption('mailbox');
+    await page.locator(`${dialog} [data-testid="patch-create"]`).click();
+    await expect.poll(async () => (await findCommand(page, 'export_mailbox')).length).toBe(1);
+    const [call] = await findCommand(page, 'export_mailbox');
+    expect(call.args).toMatchObject({ outputPath: '/tmp/series.mbox' });
+  });
+
   test('imports a bundle and refreshes the repository', async ({ page }) => {
     await setupMocks(page, { 'plugin:dialog|open': '/tmp/x.bundle' });
     await openViaCommandPalette(page, 'Import bundle');

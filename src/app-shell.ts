@@ -826,7 +826,7 @@ export class AppShell extends LitElement {
   // in the dialog store as the `conflict` dialog's context — see
   // ConflictDialogContext there for why they are snapshotted rather than
   // live-bound to the loose staging fields below.
-  @state() private conflictOperationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' = 'merge';
+  @state() private conflictOperationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' | 'mailbox' = 'merge';
   // Stash-completion semantics for the conflict dialog (which entry to drop and
   // whether to drop it at all — pop drops, plain apply keeps).
   @state() private conflictStashIndex = 0;
@@ -1633,7 +1633,7 @@ export class AppShell extends LitElement {
   // Handle open-conflict-dialog events from child components (e.g., interactive rebase)
   private handleOpenConflictDialogEvent = (e: Event): void => {
     const customEvent = e as CustomEvent<{
-      operationType?: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash';
+      operationType?: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' | 'mailbox';
       stashIndex?: number;
       stashOid?: string | null;
       dropStashOnComplete?: boolean;
@@ -3383,7 +3383,7 @@ export class AppShell extends LitElement {
 
   private canResolveConflicts(state: string): boolean {
     // These operations can have conflicts that need resolution
-    return ['cherrypick', 'merge', 'rebase', 'rebase-interactive', 'rebase-merge', 'revert'].includes(state);
+    return ['cherrypick', 'merge', 'rebase', 'rebase-interactive', 'rebase-merge', 'revert', 'apply-mailbox'].includes(state);
   }
 
   /** True when the working tree has unmerged (conflicted) files. */
@@ -3396,7 +3396,8 @@ export class AppShell extends LitElement {
    * repository state. A CLEAN state with conflicted files means a stash
    * apply conflicted — the only conflict source that leaves no in-progress
    * state. Returns null for states this dialog cannot drive (an external
-   * `git am` / `git bisect`): its Complete does not run their --continue
+   * ambiguous `git am` / rebase state or `git bisect`): its Complete cannot
+   * safely choose their --continue
    * and its stash-flavored Abort would discard the conflicted files while
    * leaving the operation wedged mid-flight.
    */
@@ -3406,12 +3407,14 @@ export class AppShell extends LitElement {
     | 'cherry-pick'
     | 'revert'
     | 'stash'
+    | 'mailbox'
     | null {
     const state = this.activeRepository?.repository.state ?? 'clean';
     if (state === 'cherrypick') return 'cherry-pick';
     if (state === 'rebase' || state === 'rebase-interactive' || state === 'rebase-merge') return 'rebase';
     if (state === 'revert') return 'revert';
     if (state === 'merge') return 'merge';
+    if (state === 'apply-mailbox') return 'mailbox';
     if (state === 'clean') return 'stash';
     return null;
   }

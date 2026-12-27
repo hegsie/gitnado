@@ -2231,7 +2231,7 @@ describe('app-shell multi-repo behavior', () => {
   });
 
   describe('conflict operation derivation for external operations', () => {
-    for (const state of ['apply-mailbox', 'apply-mailbox-or-rebase', 'bisect'] as const) {
+    for (const state of ['apply-mailbox-or-rebase', 'bisect'] as const) {
       it(`refuses to open the dialog for an external ${state} operation`, async () => {
         const el = createAppShell();
         document.body.appendChild(el);
@@ -2240,9 +2240,8 @@ describe('app-shell multi-repo behavior', () => {
           repositoryStore.getState().addRepository(repo, { activate: true });
           await el.updateComplete;
 
-          // The dialog cannot drive am/bisect: Complete would not run their
-          // --continue and the inferred-stash Abort would discard the
-          // conflicted files while the operation stays wedged.
+          // The dialog cannot safely distinguish an ambiguous am/rebase state
+          // or drive bisect, so it must not infer a stash conflict.
           (el as any).openConflictDialogFromState();
           await el.updateComplete;
 
@@ -2256,6 +2255,25 @@ describe('app-shell multi-repo behavior', () => {
         }
       });
     }
+
+    it('opens mailbox conflict resolution for a definite am state', async () => {
+      const el = createAppShell();
+      document.body.appendChild(el);
+      try {
+        repositoryStore.getState().addRepository(
+          { ...mockRepo('/repo/a', 'a'), state: 'apply-mailbox' },
+          { activate: true },
+        );
+        await el.updateComplete;
+        (el as any).openConflictDialogFromState();
+        await el.updateComplete;
+        expect(dialogs.isOpen('conflict')).to.be.true;
+        expect((el as any).conflictOperationType).to.equal('mailbox');
+        expect((el as any).canResolveConflicts('apply-mailbox')).to.equal(true);
+      } finally {
+        el.remove();
+      }
+    });
 
     it('still infers a stash conflict for a clean state', async () => {
       const el = createAppShell();

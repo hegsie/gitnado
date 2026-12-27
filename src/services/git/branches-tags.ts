@@ -936,6 +936,26 @@ export async function gitFlowFinishHotfix(
 /**
  * Patch operations
  */
+export async function exportMailbox(
+  repoPath: string,
+  commitOids: string[],
+  outputPath: string,
+): Promise<CommandResult<void>> {
+  return invokeCommand<void>("export_mailbox", { path: repoPath, commitOids, outputPath });
+}
+
+export async function mailboxInProgress(repoPath: string): Promise<CommandResult<boolean>> {
+  return invokeCommand<boolean>("mailbox_in_progress", { path: repoPath });
+}
+
+export async function applyMailbox(
+  repoPath: string,
+  action: 'start' | 'continue' | 'skip' | 'abort',
+  patchPath?: string,
+): Promise<CommandResult<void>> {
+  return invokeCommand<void>("apply_mailbox", { path: repoPath, action, patchPath });
+}
+
 export async function createPatch(
   repoPath: string,
   commitOids: string[],
