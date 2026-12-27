@@ -675,6 +675,9 @@ export class GnFileStatus extends LitElement {
 
   @state() private stagedFiles: StatusEntry[] = [];
   @state() private unstagedFiles: StatusEntry[] = [];
+  @state() private flaggedFiles: gitService.TrackedFileFlags[] = [];
+  @state() private flagsError = "";
+  @state() private flagsBusy = false;
   @state() private loading = true;
   @state() private error: string | null = null;
   @state() private stagedExpanded = true;
@@ -1477,6 +1480,8 @@ export class GnFileStatus extends LitElement {
       this.hasInitiallyLoaded = false;
       this.stagedFiles = [];
       this.unstagedFiles = [];
+      this.flaggedFiles = [];
+      this.flagsError = "";
       this.error = null;
       if (previousPath) {
         this.dispatchEvent(
@@ -1569,7 +1574,10 @@ export class GnFileStatus extends LitElement {
     this.error = null;
 
     try {
-      const result = await gitService.getStatus(loadedPath);
+      const [result, flags] = await Promise.all([
+        gitService.getStatus(loadedPath),
+        gitService.listTrackedFlags(loadedPath),
+      ]);
       // A newer load for the SAME path supersedes this one entirely (its
       // result is fresher for both the store and the panel).
       const isLatestForPath = this.statusLoadSeq.get(loadedPath) === seq;
@@ -1580,6 +1588,11 @@ export class GnFileStatus extends LitElement {
       // overwritten with a stale result (showing repo A's files under repo
       // B's tab risks destructive actions on files the user never saw).
       const isCurrent = this.repositoryPath === loadedPath;
+
+      if (isCurrent) {
+        this.flaggedFiles = flags.success ? (flags.data ?? []) : [];
+        this.flagsError = flags.success ? "" : (flags.error?.message ?? "Could not load tracked file flags");
+      }
 
       if (!result.success) {
         repositoryStore.getState().updateRepoData(loadedPath, {
@@ -2928,6 +2941,21 @@ export class GnFileStatus extends LitElement {
                 Stage
               </button>
             `}
+        ${file.status !== "untracked" && file.status !== "ignored" && !file.isConflicted
+          && !(file.status === "new" && !isStaged)
+          && !(file.status === "deleted" && isStaged)
+          && !((file.status === "renamed" || file.status === "copied") && !isStaged)
+          ? html`
+              <button class="context-menu-item" role="menuitem" ?disabled=${this.flagsBusy}
+                @click=${() => this.changeTrackedFlag(file.path, "skipWorktree", true)}>
+                Mark skip-worktree
+              </button>
+              <button class="context-menu-item" role="menuitem" ?disabled=${this.flagsBusy}
+                @click=${() => this.changeTrackedFlag(file.path, "assumeUnchanged", true)}>
+                Mark assume-unchanged
+              </button>
+            `
+          : nothing}
         <button class="context-menu-item" role="menuitem" @click=${this.handleContextViewDiff}>
           <svg
             viewBox="0 0 24 24"
@@ -3180,6 +3208,62 @@ export class GnFileStatus extends LitElement {
     `;
   }
 
+  private async changeTrackedFlag(filePath: string, flag: gitService.TrackedFlag, enabled: boolean): Promise<void> {
+    const repoPath = this.repositoryPath;
+    const generation = this.statusDirtySeq;
+    this.contextMenu = { ...this.contextMenu, visible: false };
+    if (!repoPath || this.flagsBusy) return;
+    this.flagsBusy = true;
+    try {
+      if (enabled && !(await showConfirm(
+        "Hide tracked file changes?",
+        "Git may stop reporting changes to this tracked file. This does not ignore, protect, or unstage it. Review hidden tracked files here to restore normal tracking.",
+        "warning",
+      ))) return;
+      if (!this.isConnected || this.repositoryPath !== repoPath || this.statusDirtySeq !== generation) return;
+      if (!tryAcquireRefOp(repoPath)) {
+        showToast("Another operation is already running in this repository.", "warning");
+        return;
+      }
+      try {
+        const result = await gitService.setTrackedFlag(repoPath, filePath, flag, enabled);
+        if (!result.success) {
+          showToast(result.error?.message ?? "Could not update tracked file flags", "error");
+          return;
+        }
+        if (this.repositoryPath === repoPath) await this.loadStatus();
+      } finally {
+        releaseRefOp(repoPath);
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not update tracked file flags", "error");
+    } finally {
+      this.flagsBusy = false;
+    }
+  }
+
+  private renderTrackedFlags() {
+    if (!this.flagsError && this.flaggedFiles.length === 0) return nothing;
+    return html`
+      <div class="section" aria-label="Hidden tracked files">
+        <div class="section-header"><span class="section-title">Hidden tracked files</span>
+          <span class="section-count">${this.flaggedFiles.length}</span></div>
+        ${this.flagsError ? html`<p role="alert">Could not load tracked file flags: ${this.flagsError}</p>` : nothing}
+        ${this.flaggedFiles.map((file) => html`
+          <div class="file-item">
+            <span class="file-name">${file.path}</span>
+            ${file.skipWorktree ? html`<button ?disabled=${this.flagsBusy}
+              @click=${() => this.changeTrackedFlag(file.path, "skipWorktree", false)}
+              aria-label=${`Clear skip-worktree for ${file.path}`}>Clear skip-worktree</button>` : nothing}
+            ${file.assumeUnchanged ? html`<button ?disabled=${this.flagsBusy}
+              @click=${() => this.changeTrackedFlag(file.path, "assumeUnchanged", false)}
+              aria-label=${`Clear assume-unchanged for ${file.path}`}>Clear assume-unchanged</button>` : nothing}
+          </div>
+        `)}
+      </div>
+    `;
+  }
+
   render() {
     if (this.loading) {
       return html`<div class="loading">Loading changes...</div>`;
@@ -3204,6 +3288,7 @@ export class GnFileStatus extends LitElement {
           <div class="title">Working tree clean</div>
           <div class="subtitle">No changes to commit</div>
         </div>
+        ${this.renderTrackedFlags()}
       `;
     }
 
@@ -3408,6 +3493,7 @@ export class GnFileStatus extends LitElement {
       </div>
 
       ${this.renderContextMenu()}
+      ${this.renderTrackedFlags()}
     `;
   }
 }
