@@ -459,5 +459,65 @@ describe('gn-settings-dialog MCP settings', () => {
         el.shadowRoot?.querySelector<HTMLButtonElement>('button.mcp-token-reveal')?.disabled
       ).to.be.true;
     });
+
+    it('disables MCP controls until initial loadMcpStatus completes and serializes early saves behind hydration', async () => {
+      const prevInvoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } })
+        .__TAURI_INTERNALS__.invoke;
+      let resolveConfig!: (val: unknown) => void;
+      let blockConfig = true;
+      (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke =
+        async (command: string, args?: unknown) => {
+          if (command === 'get_mcp_config' && blockConfig) {
+            blockConfig = false;
+            return new Promise((resolve) => {
+              resolveConfig = resolve;
+            });
+          }
+          return prevInvoke(command, args);
+        };
+
+      try {
+        const el = await fixture<GnSettingsDialog>(
+          html`<gn-settings-dialog></gn-settings-dialog>`,
+        );
+        await el.updateComplete;
+
+        const toggleBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('button.mcp-toggle')!;
+        const portInput = el.shadowRoot!.querySelector<HTMLInputElement>('input[aria-label="Port"]')!;
+        expect(toggleBtn.disabled, 'toggle stays disabled while loading').to.be.true;
+        expect(portInput.disabled, 'port stays disabled while loading').to.be.true;
+
+        // Queue a port change before hydration resolves — it must wait for persisted allowedOrigins/enabled
+        const portChangePromise = (el as any).handleMcpPortChange({
+          target: { value: '4567' },
+        } as unknown as Event);
+
+        resolveConfig({
+          enabled: true,
+          port: 3001,
+          allowedOrigins: ['http://localhost:8080'],
+          authToken: 'token-hydrated',
+        });
+        await portChangePromise;
+        await el.updateComplete;
+
+        expect(toggleBtn.disabled).to.be.false;
+        const saves = invoked.filter((c) => c.command === 'set_mcp_config');
+        expect(saves[saves.length - 1].args).to.deep.equal({
+          config: {
+            enabled: true,
+            port: 4567,
+            allowedOrigins: ['http://localhost:8080'],
+          },
+        });
+
+        // Missing allowedOrigins field defaults cleanly to []
+        mcpConfig = { enabled: false, port: 3001, authToken: '' };
+        await (el as any).loadMcpStatus();
+        expect((el as any).mcpAllowedOrigins).to.deep.equal([]);
+      } finally {
+        (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: MockInvoke } }).__TAURI_INTERNALS__.invoke = prevInvoke;
+      }
+    });
   });
 });

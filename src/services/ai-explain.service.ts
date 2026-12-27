@@ -9,11 +9,12 @@
 import { invokeCommand } from './tauri-api.ts';
 import { checkOutboundHostAllowed, isNetworkPolicyActive } from './git.service.ts';
 import {
-  getActiveAiProvider,
   getAiProviders,
   getProviderDisplayName,
   isLocalAiProvider,
+  resolveProviderForTier,
   type AiProviderType,
+  type AiTaskTier,
 } from './ai.service.ts';
 import type { CommandResult } from '../types/api.types.ts';
 
@@ -46,7 +47,7 @@ const PROVIDER_DEFAULT_ENDPOINTS: Readonly<Record<AiProviderType, string>> = {
   lm_studio: 'http://localhost:1234/v1',
   open_ai: 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
-  github_copilot: 'https://models.inference.ai.azure.com',
+  github_copilot: 'https://api.githubcopilot.com',
   google_gemini: 'https://generativelanguage.googleapis.com',
   local_inference: '',
 };
@@ -113,22 +114,35 @@ function aiBlockedResult<T>(
   return { success: false, error: { code: 'BLOCKED', message } };
 }
 
+const COPILOT_TOKEN_EXCHANGE_URL = 'https://api.github.com/copilot_internal/v2/token';
+
 /**
  * Guard an AI request against offline mode and the remote host allowlist.
  */
-export async function guardAiRequest<T>(): Promise<CommandResult<T> | null> {
+export async function guardAiRequest<T>(tier?: AiTaskTier): Promise<CommandResult<T> | null> {
   if (!isNetworkPolicyActive()) return null;
 
-  const active = await getActiveAiProvider();
-  const provider = active.success ? (active.data ?? null) : null;
+  const provider = await resolveProviderForTier(tier);
   if (!provider) return null;
 
   const resolved = await resolveProviderEndpoint(provider);
   const endpoint = resolved ?? (PROVIDER_DEFAULT_ENDPOINTS[provider] ?? null);
   if (endpoint !== null && isLoopbackEndpoint(endpoint)) return null;
   const reason = await checkOutboundHostAllowed(endpoint);
-  if (!reason) return null;
-  return aiBlockedResult<T>(reason === 'allowlist' ? 'allowlist' : 'offline', provider, endpoint);
+  if (reason) {
+    return aiBlockedResult<T>(reason === 'allowlist' ? 'allowlist' : 'offline', provider, endpoint);
+  }
+  if (
+    provider === 'github_copilot' &&
+    endpoint !== null &&
+    endpointHost(endpoint) === 'api.githubcopilot.com'
+  ) {
+    const exchangeReason = await checkOutboundHostAllowed(COPILOT_TOKEN_EXCHANGE_URL);
+    if (exchangeReason) {
+      return aiBlockedResult<T>('allowlist', provider, COPILOT_TOKEN_EXCHANGE_URL);
+    }
+  }
+  return null;
 }
 
 /**
@@ -141,7 +155,7 @@ export async function explainGitTarget(
   baseRef?: string,
   filePath?: string,
 ): Promise<CommandResult<AiExplanation>> {
-  const blocked = await guardAiRequest<AiExplanation>();
+  const blocked = await guardAiRequest<AiExplanation>('code_review');
   if (blocked) return blocked;
   return invokeCommand<AiExplanation>('explain_git_target', {
     path,
@@ -162,7 +176,7 @@ export async function explainGitTargetStream(
   targetId: string,
   baseRef?: string,
 ): Promise<CommandResult<AiExplanation>> {
-  const blocked = await guardAiRequest<AiExplanation>();
+  const blocked = await guardAiRequest<AiExplanation>('code_review');
   if (blocked) return blocked;
   return invokeCommand<AiExplanation>('explain_git_target_stream', {
     path,
@@ -179,7 +193,7 @@ export async function suggestBranchName(
   path: string,
   issueContext?: string,
 ): Promise<CommandResult<BranchNameSuggestion>> {
-  const blocked = await guardAiRequest<BranchNameSuggestion>();
+  const blocked = await guardAiRequest<BranchNameSuggestion>('fast_text');
   if (blocked) return blocked;
   return invokeCommand<BranchNameSuggestion>('suggest_branch_name', {
     path,
@@ -194,7 +208,7 @@ export async function suggestStashMessage(
   path: string,
   includeUntracked?: boolean,
 ): Promise<CommandResult<string>> {
-  const blocked = await guardAiRequest<string>();
+  const blocked = await guardAiRequest<string>('fast_text');
   if (blocked) return blocked;
   return invokeCommand<string>('suggest_stash_message', {
     path,

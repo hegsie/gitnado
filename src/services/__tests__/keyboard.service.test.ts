@@ -441,6 +441,64 @@ describe('keyboard shortcuts must not hijack a <select>', () => {
       select.remove();
     }
   });
+
+  it('suppresses unmodified shortcuts inside gn-settings-dialog while allowing Escape and Ctrl/Meta combos', () => {
+    const settingsHost = document.createElement('gn-settings-dialog');
+    const btn = document.createElement('button');
+    settingsHost.appendChild(btn);
+    document.body.appendChild(settingsHost);
+
+    let plainFired = 0;
+    let escFired = 0;
+    let ctrlFired = 0;
+    let metaFired = 0;
+    keyboardService.register('test-settings-plain', {
+      key: 's',
+      description: 'plain',
+      category: 'Test',
+      action: () => { plainFired++; },
+    });
+    keyboardService.register('test-settings-esc', {
+      key: 'Escape',
+      description: 'esc',
+      category: 'Test',
+      action: () => { escFired++; },
+    });
+    keyboardService.register('test-settings-ctrl', {
+      key: 'k',
+      ctrl: true,
+      description: 'ctrl',
+      category: 'Test',
+      action: () => { ctrlFired++; },
+    });
+    keyboardService.register('test-settings-meta', {
+      key: 'j',
+      meta: true,
+      description: 'meta',
+      category: 'Test',
+      action: () => { metaFired++; },
+    });
+
+    try {
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, composed: true, cancelable: true }));
+      expect(plainFired).to.equal(0);
+
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }));
+      expect(escFired).to.equal(1);
+
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, composed: true, cancelable: true }));
+      expect(ctrlFired).to.equal(1);
+
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', metaKey: true, bubbles: true, composed: true, cancelable: true }));
+      expect(metaFired).to.equal(1);
+    } finally {
+      keyboardService.unregister('test-settings-plain');
+      keyboardService.unregister('test-settings-esc');
+      keyboardService.unregister('test-settings-ctrl');
+      keyboardService.unregister('test-settings-meta');
+      settingsHost.remove();
+    }
+  });
 });
 
 
@@ -679,6 +737,77 @@ describe('modal overlays own the keyboard', () => {
       expect(fired, 'modifier combos stay live behind an overlay').to.equal(1);
     } finally {
       keyboardService.unregister('test-overlay-mod');
+    }
+  });
+
+  it('allows Escape from form controls inside gn-settings-dialog and does not hijack Enter/Space on buttons or tabs', () => {
+    let escapeFired = 0;
+    let enterFired = 0;
+    let spaceFired = 0;
+    keyboardService.register('test-settings-escape', {
+      key: 'Escape',
+      description: 'Close settings',
+      category: 'Test',
+      action: () => {
+        escapeFired++;
+      },
+    });
+    keyboardService.register('test-global-enter', {
+      key: 'Enter',
+      description: 'Select commit',
+      category: 'Test',
+      action: () => {
+        enterFired++;
+      },
+    });
+    keyboardService.register('test-global-space', {
+      key: ' ',
+      description: 'Toggle preview',
+      category: 'Test',
+      action: () => {
+        spaceFired++;
+      },
+    });
+
+    const settingsHost = document.createElement('gn-settings-dialog');
+    const select = document.createElement('select');
+    settingsHost.appendChild(select);
+    const button = document.createElement('button');
+    const tab = document.createElement('div');
+    tab.setAttribute('role', 'tab');
+    document.body.append(settingsHost, button, tab);
+
+    try {
+      // Escape inside a <select> within Settings closes Settings
+      select.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      expect(escapeFired).to.equal(1);
+
+      // Composing Escape inside Settings does not fire
+      select.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, composed: true }),
+      );
+      expect(escapeFired).to.equal(1);
+
+      // Enter / Space on native buttons and tabs must not be hijacked by global shortcuts
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, composed: true }));
+      tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      tab.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, composed: true }));
+      expect(enterFired).to.equal(0);
+      expect(spaceFired).to.equal(0);
+
+      // Plain Enter and Space on document still fire
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+      expect(enterFired).to.equal(1);
+      expect(spaceFired).to.equal(1);
+    } finally {
+      settingsHost.remove();
+      button.remove();
+      tab.remove();
+      keyboardService.unregister('test-settings-escape');
+      keyboardService.unregister('test-global-enter');
+      keyboardService.unregister('test-global-space');
     }
   });
 });

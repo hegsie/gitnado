@@ -65,7 +65,6 @@ pub async fn download_model(
         })?
         .clone();
     let manager = local.model_manager.clone();
-    let model_path = local.model_manager.get_model_path(&model_id);
     drop(local);
 
     // Offline mode / the remote allowlist, checked BEFORE the download is
@@ -82,6 +81,9 @@ pub async fn download_model(
     tokio::spawn(async move {
         match manager.download_model(&entry, app_handle.clone()).await {
             Ok(()) => {
+                // Resolve canonical path AFTER download finishes so a pre-existing
+                // legacy alias directory cannot hijack auto-loading of the fresh file.
+                let model_path = manager.get_canonical_model_path(&entry.id);
                 // Auto-load the model into the inference engine
                 let meta = Some(LoadedModelMeta {
                     tier: entry.tier,
@@ -154,11 +156,16 @@ pub async fn cancel_model_download(
 }
 
 #[command]
-pub async fn delete_model(state: State<'_, SharedLocalAiState>, model_id: String) -> Result<()> {
-    let state = state.read().await;
-    state
-        .model_manager
-        .delete_model(&model_id)
+pub async fn delete_model(
+    local_state: State<'_, SharedLocalAiState>,
+    ai_state: State<'_, AiState>,
+    model_id: String,
+) -> Result<()> {
+    let service = ai_state.read().await;
+    let local = local_state.read().await;
+    service
+        .run_while_local_model_not_loading(|| local.model_manager.delete_model(&model_id))
+        .await
         .map_err(GitnadoError::OperationFailed)
 }
 

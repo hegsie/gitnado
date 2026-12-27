@@ -1,5 +1,5 @@
-import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
 import { localized, msg, str } from '@lit/localize';
 import {
   settingsStore,
@@ -31,7 +31,9 @@ import '../mcp/gn-mcp-write-settings.ts';
 import '../mcp/gn-mcp-clients.ts';
 import '../mcp/gn-mcp-external-servers.ts';
 import './gn-ai-routing-ledger.ts';
+import type { GnAiRoutingLedger } from './gn-ai-routing-ledger.ts';
 import * as gitService from '../../services/git.service.ts';
+import { isOverlayOpen } from '../../utils/overlay-stack.ts';
 import type { MergeToolInfo, AvailableDiffTool } from '../../services/git.service.ts';
 import { avatarBlockedExplanation, GRAVATAR_HOST } from '../../utils/avatar-policy.ts';
 import { showToast } from '../../services/notification.service.ts';
@@ -92,7 +94,7 @@ export function providerStatusLabel(
   // field (an older backend) keeps reading "(Unavailable)" instead of claiming
   // nothing was checked.
   if (provider.probed === false) {
-    switch (providerNetworkBlockReason(provider.endpoint, policy)) {
+    switch (providerNetworkBlockReason(provider.endpoint, policy, provider.providerType)) {
       case 'offline':
         return msg('(Not checked - offline)');
       case 'allowlist':
@@ -111,14 +113,157 @@ export class GnSettingsDialog extends LitElement {
     sharedStyles,
     css`
       :host {
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        container-type: inline-size;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      .settings-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 16px 24px;
+        border-bottom: 1px solid var(--border-color);
+        flex-shrink: 0;
+        flex-wrap: wrap;
+      }
+
+      h1 {
+        margin: 0;
+        color: var(--text-primary);
+        font-size: 20px;
+      }
+
+      .settings-search {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .settings-search input[type="search"] {
+        padding: 6px 10px;
+        border: 1px solid var(--border-color);
+        border-radius: 4px;
+        background: var(--input-background);
+        color: var(--text-primary);
+        font-size: 13px;
+        width: 240px;
+        max-width: 100%;
+      }
+
+      .search-clear-btn {
+        padding: 5px 10px;
+        font-size: 12px;
+      }
+
+      .settings-body {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      .settings-nav {
+        width: 210px;
+        flex-shrink: 0;
+        overflow-y: auto;
+        padding: 16px 12px;
+        border-right: 1px solid var(--border-color);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .nav-item {
         display: block;
-        width: 500px;
+        width: 100%;
+        text-align: left;
+        padding: 7px 10px;
+        border: none;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 13px;
+        cursor: pointer;
+      }
+
+      .nav-item:hover {
+        background: var(--button-hover-background, var(--color-bg-hover));
+        color: var(--text-primary);
+      }
+
+      .nav-item.active {
+        background: var(--color-bg-tertiary, var(--button-background));
+        color: var(--text-primary);
+        font-weight: 600;
+      }
+
+      .settings-main {
+        flex: 1;
+        min-width: 0;
+        overflow-y: auto;
+        padding: 24px 32px;
+      }
+
+      @container (max-width: 720px) {
+        .settings-body {
+          flex-direction: column;
+        }
+
+        .settings-nav {
+          width: 100%;
+          flex-direction: row;
+          overflow-x: auto;
+          overflow-y: hidden;
+          border-right: none;
+          border-bottom: 1px solid var(--border-color);
+          padding: 8px 12px;
+        }
+
+        .nav-item {
+          width: auto;
+          white-space: nowrap;
+        }
+
+        .settings-main {
+          padding: 16px;
+        }
+      }
+
+      @container (max-width: 600px) {
+        .setting-row {
+          flex-wrap: wrap;
+        }
       }
 
       .settings-content {
         display: flex;
         flex-direction: column;
-        gap: 24px;
+        gap: 28px;
+        max-width: 820px;
+      }
+
+      .search-empty {
+        padding: 32px 0;
+        text-align: center;
+        color: var(--text-secondary);
+        font-size: 13px;
+        max-width: 820px;
+      }
+
+      .repo-scope-path {
+        font-size: 11px;
+        color: var(--text-secondary);
+        font-family: var(--font-family-mono, monospace);
       }
 
       .settings-section {
@@ -195,6 +340,9 @@ export class GnSettingsDialog extends LitElement {
         justify-content: flex-end;
         gap: 8px;
         padding-top: 16px;
+        margin-top: 24px;
+        border-top: 1px solid var(--border-color);
+        max-width: 820px;
       }
 
       button {
@@ -274,15 +422,6 @@ export class GnSettingsDialog extends LitElement {
         font-size: 11px;
         color: var(--text-secondary);
         margin-top: 4px;
-      }
-
-      .model-status {
-        font-size: 11px;
-        color: var(--text-secondary);
-      }
-
-      .model-status.available {
-        color: var(--success-color, #22c55e);
       }
 
       button:disabled {
@@ -411,13 +550,6 @@ export class GnSettingsDialog extends LitElement {
         }
       }
 
-      .scheme-option {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        width: 100%;
-      }
-
       .path-input-group {
         display: flex;
         gap: 6px;
@@ -488,6 +620,7 @@ export class GnSettingsDialog extends LitElement {
   @state() private aiProviders: AiProviderInfo[] = [];
   @state() private activeProvider: AiProviderType | null = null;
   @state() private aiError: string | null = null;
+  @state() private localAiError: string | null = null;
   @state() private testingProvider: AiProviderType | null = null;
   @state() private providerTestStatus: Record<string, 'untested' | 'success' | 'failed'> = {};
   @state() private apiKeyInputs: Record<string, string> = {};
@@ -510,6 +643,7 @@ export class GnSettingsDialog extends LitElement {
     lastError: null,
   };
   @state() private mcpPort = 3001;
+  private persistedMcpPort = 3001;
   @state() private mcpEnabled = false;
   @state() private mcpToggling = false;
   @state() private mcpError: string | null = null;
@@ -529,6 +663,7 @@ export class GnSettingsDialog extends LitElement {
   private downloadErrorUnlisten: UnlistenFn | null = null;
 
   // External tools settings
+  @state() private externalToolsRepoPath = '';
   @state() private mergeToolName: string | null = null;
   @state() private mergeToolCmd: string | null = null;
   @state() private availableMergeTools: MergeToolInfo[] = [];
@@ -542,28 +677,54 @@ export class GnSettingsDialog extends LitElement {
   // already landed.
   private mergeToolWriteToken = 0;
   private diffToolWriteToken = 0;
+  private mcpSaveToken = 0;
+  @state() private mcpLoading = true;
+  private mcpSaveQueue: Promise<void> = Promise.resolve();
 
   /** Same guard for the provider listing, which the security settings can now
    * re-request while an earlier request is still in flight. */
   private aiProvidersLoadToken = 0;
+  private providerSelectionEpoch = 0;
+  private localLoadingPollTimer: ReturnType<typeof setInterval> | null = null;
+  private localLoadingRefreshInFlight = false;
+  private localAiLoadToken = 0;
+  private providerTestTokens: Partial<Record<AiProviderType, number>> = {};
+  @state() private savingProvider = false;
 
   private settingsUnsubscribe: (() => void) | null = null;
+  private repositoryUnsubscribe: (() => void) | null = null;
+  private externalToolsLoadToken = 0;
+
+  // Integrated center-pane navigation and search state
+  @property({ type: Boolean }) active = false;
+  @state() private searchQuery = '';
+  @state() private activeSection = 'appearance';
+  private wasSearchFiltering = false;
 
   connectedCallback(): void {
     super.connectedCallback();
     this.loadSettings();
-    // The graph colour scheme can change underneath an open dialog when the OS
-    // high-contrast setting flips, so mirror it from the store.
-    this.settingsUnsubscribe = settingsStore.subscribe((state) => {
-      this.graphColorScheme = state.graphColorScheme;
-      this.graphColorSchemeAuto = state.graphColorSchemeAuto;
-      this.systemHighContrast = state.systemHighContrast;
+    // Settings stays mounted in its own tab while the user works in repository
+    // tabs (e.g., toggling diff word wrap or OS high contrast), so mirror every
+    // store update rather than letting fields drift out of date.
+    this.settingsUnsubscribe = settingsStore.subscribe(() => {
+      this.loadSettings();
     });
     this.loadVersion();
     this.loadAiProviders();
     this.loadExternalToolsConfig();
+    let repoPath = repositoryStore.getState().getActiveRepository()?.repository.path;
+    this.repositoryUnsubscribe = repositoryStore.subscribe((state) => {
+      const nextPath = state.getActiveRepository()?.repository.path;
+      if (nextPath === repoPath) return;
+      repoPath = nextPath;
+      this.mergeToolWriteToken++;
+      this.diffToolWriteToken++;
+      void this.loadExternalToolsConfig();
+      this.requestUpdate();
+    });
     this.loadLocalAiData();
-    this.loadMcpStatus();
+    void this.enqueueMcpMutation(() => this.loadMcpStatus());
     this.setupDownloadListeners();
   }
 
@@ -571,6 +732,9 @@ export class GnSettingsDialog extends LitElement {
     super.disconnectedCallback();
     this.settingsUnsubscribe?.();
     this.settingsUnsubscribe = null;
+    this.repositoryUnsubscribe?.();
+    this.repositoryUnsubscribe = null;
+    this.externalToolsLoadToken++;
     // Raw Tauri unlisten closures reject where there is no event bridge, and
     // a teardown has no one to hand that rejection to.
     safeUnlisten(this.downloadProgressUnlisten);
@@ -579,9 +743,10 @@ export class GnSettingsDialog extends LitElement {
     this.downloadProgressUnlisten = null;
     this.downloadCompleteUnlisten = null;
     this.downloadErrorUnlisten = null;
+    this.stopLocalLoadingPoll();
   }
 
-  protected updated(): void {
+  protected updated(changedProperties: PropertyValues): void {
     // A <select>'s `.value` binding commits before the <option>s rendered inside
     // it in the same Lit update, so a value whose option only appears in that
     // update is dropped and the select falls back to "None". Re-apply both tool
@@ -596,6 +761,178 @@ export class GnSettingsDialog extends LitElement {
     // Same hazard again: the language select and its options render in the same
     // update, so a non-default locale would fall back to the first option.
     this.syncSelectValue('#language-select', this.language);
+    const activeProviderInfo = this.getActiveProviderInfo();
+    this.syncSelectValue('#ai-provider-select', this.activeProvider ?? '');
+    this.syncSelectValue('#ai-model-select', activeProviderInfo?.selectedModel ?? '');
+    this.applySearchFilter();
+    if (changedProperties.get('active') === false && this.active) {
+      void this.loadLocalAiData();
+      void this.loadAiProviders();
+      void this.shadowRoot
+        ?.querySelector<GnAiRoutingLedger>('gn-ai-routing-ledger')
+        ?.refreshAll();
+    }
+    this.syncLocalLoadingPoll();
+  }
+
+  public focusSearch(): void {
+    this.shadowRoot?.querySelector<HTMLInputElement>('#settings-search-input')?.focus();
+  }
+
+  private getSectionNavItems(): Array<{ id: string; label: string }> {
+    return [
+      { id: 'appearance', label: msg('Appearance') },
+      { id: 'graph', label: msg('Graph') },
+      { id: 'profiles', label: msg('Profiles & Accounts') },
+      { id: 'git-defaults', label: msg('Git Defaults') },
+      { id: 'diff', label: msg('Diff') },
+      { id: 'external-tools', label: msg('External Tools') },
+      { id: 'network-sync', label: msg('Network & Sync') },
+      { id: 'agent-guardrails', label: msg('Agent Guardrails') },
+      { id: 'security', label: msg('Security') },
+      { id: 'behavior', label: msg('Behavior') },
+      { id: 'ai-features', label: msg('AI Features') },
+      { id: 'local-ai', label: msg('Local AI Engine') },
+      { id: 'mcp-server', label: msg('MCP Server') },
+      { id: 'about', label: msg('About') },
+    ];
+  }
+
+  private handleSearchInput(e: Event): void {
+    this.searchQuery = (e.target as HTMLInputElement).value;
+  }
+
+  private handleSearchKeydown(e: KeyboardEvent): void {
+    if (e.isComposing || e.key !== 'Escape' || isOverlayOpen()) return;
+    e.stopPropagation();
+    if (this.searchQuery) {
+      this.searchQuery = '';
+    } else {
+      this.handleClose();
+    }
+  }
+
+  private handleClearSearch(): void {
+    this.searchQuery = '';
+  }
+
+  private handleNavigateSection(sectionId: string): void {
+    this.activeSection = sectionId;
+    const target = this.shadowRoot?.querySelector<HTMLElement>(`#${sectionId}`);
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  private syncActiveSectionFromScroll(container: HTMLElement): void {
+    const sections = Array.from(container.querySelectorAll<HTMLElement>('.settings-section'))
+      .filter((section) => !section.hidden && Boolean(section.id));
+    if (sections.length === 0) return;
+
+    const atBottom =
+      container.scrollHeight > container.clientHeight &&
+      container.scrollTop + container.clientHeight >= container.scrollHeight - 2;
+    let current = atBottom ? sections[sections.length - 1].id : sections[0].id;
+    if (!atBottom) {
+      const containerTop = container.getBoundingClientRect().top + 32;
+      for (const section of sections) {
+        if (section.getBoundingClientRect().top <= containerTop) {
+          current = section.id;
+        }
+      }
+    }
+    if (current !== this.activeSection) {
+      this.activeSection = current;
+    }
+  }
+
+  private handleMainScroll(e: Event): void {
+    this.syncActiveSectionFromScroll(e.currentTarget as HTMLElement);
+  }
+
+  private collectSearchText(element: Element): string {
+    let text = element.textContent!;
+    const keywords = element.getAttribute('data-search-keywords');
+    if (keywords) {
+      text += ` ${keywords}`;
+    }
+    if (element.shadowRoot) {
+      text += ` ${element.shadowRoot.textContent!}`;
+    }
+    return text.toLowerCase();
+  }
+
+  private applySearchFilter(): void {
+    const root = this.shadowRoot!;
+    const query = this.searchQuery.trim().toLowerCase();
+    const sections = Array.from(root.querySelectorAll<HTMLElement>('.settings-section'));
+    const navItems = Array.from(root.querySelectorAll<HTMLElement>('.nav-item[data-section-id]'));
+    const emptyState = root.querySelector<HTMLElement>('.search-empty')!;
+    if (!query) {
+      for (const section of sections) {
+        section.hidden = false;
+        for (const item of Array.from(section.children) as HTMLElement[]) {
+          if (!item.classList.contains('section-title')) item.hidden = false;
+        }
+      }
+      for (const nav of navItems) {
+        nav.hidden = false;
+      }
+      emptyState.hidden = true;
+      if (this.wasSearchFiltering) {
+        this.wasSearchFiltering = false;
+        this.syncActiveSectionFromScroll(root.querySelector<HTMLElement>('.settings-main')!);
+      }
+      return;
+    }
+    this.wasSearchFiltering = true;
+
+    const matchedIds = new Set<string>();
+    let firstVisibleId: string | null = null;
+    for (const section of sections) {
+      const title = section.querySelector('.section-title')!.textContent!.toLowerCase();
+      const titleMatches = title.includes(query);
+      const items = (Array.from(section.children) as HTMLElement[]).filter(
+        (child) => !child.classList.contains('section-title'),
+      );
+      let anyItemMatches = false;
+      const statusItems: HTMLElement[] = [];
+      const matchedGroups = new Set<string>();
+      const groupedItems: Array<{ item: HTMLElement; group: string }> = [];
+      for (const item of items) {
+        if (item.hasAttribute('data-search-status')) {
+          statusItems.push(item);
+          continue;
+        }
+        const matches = titleMatches || this.collectSearchText(item).includes(query);
+        item.hidden = !matches;
+        const group = item.getAttribute('data-search-group');
+        if (group) {
+          groupedItems.push({ item, group });
+          if (matches) matchedGroups.add(group);
+        }
+        if (matches) anyItemMatches = true;
+      }
+      for (const { item, group } of groupedItems) {
+        if (matchedGroups.has(group)) {
+          item.hidden = false;
+        }
+      }
+      const sectionVisible = titleMatches || anyItemMatches;
+      for (const statusItem of statusItems) {
+        statusItem.hidden = !sectionVisible;
+      }
+      section.hidden = !sectionVisible;
+      if (sectionVisible && section.id) {
+        matchedIds.add(section.id);
+        firstVisibleId ??= section.id;
+      }
+    }
+    for (const nav of navItems) {
+      nav.hidden = !matchedIds.has(nav.dataset.sectionId!);
+    }
+    emptyState.hidden = matchedIds.size > 0;
+    if (firstVisibleId && !matchedIds.has(this.activeSection)) {
+      this.activeSection = firstVisibleId;
+    }
   }
 
   private syncSelectValue(selector: string, value: string | null): void {
@@ -611,6 +948,7 @@ export class GnSettingsDialog extends LitElement {
 
   private async loadAiProviders(): Promise<void> {
     const token = ++this.aiProvidersLoadToken;
+    const selectionEpoch = this.providerSelectionEpoch;
     const [providersResult, activeResult] = await Promise.all([
       aiService.getAiProviders(),
       aiService.getActiveAiProvider(),
@@ -628,7 +966,11 @@ export class GnSettingsDialog extends LitElement {
       if (keyError) this.aiError = keyError;
     }
 
-    if (activeResult.success && activeResult.data !== undefined) {
+    if (
+      selectionEpoch === this.providerSelectionEpoch &&
+      activeResult.success &&
+      activeResult.data !== undefined
+    ) {
       this.activeProvider = activeResult.data;
     }
   }
@@ -662,12 +1004,38 @@ export class GnSettingsDialog extends LitElement {
 
   private async handleProviderSelect(providerType: AiProviderType): Promise<void> {
     this.aiError = null;
-    const result = await aiService.setAiProvider(providerType);
+    this.savingProvider = true;
+    this.providerSelectionEpoch++;
+    try {
+      const result = await aiService.setAiProvider(providerType);
+      if (result.success) {
+        this.activeProvider = providerType;
+        window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+      } else {
+        this.aiError = result.error?.message || msg('Failed to set provider');
+        this.syncSelectValue('#ai-provider-select', this.activeProvider ?? '');
+      }
+    } finally {
+      this.savingProvider = false;
+    }
+  }
+
+  private getActiveProviderInfo(): AiProviderInfo | null {
+    if (!this.activeProvider) return null;
+    return this.aiProviders.find((p) => p.providerType === this.activeProvider) ?? null;
+  }
+
+  private async handleAiModelChange(e: Event): Promise<void> {
+    if (!this.activeProvider || this.savingProvider) return;
+    const select = e.target as HTMLSelectElement;
+    const model = select.value.trim() || null;
+    this.aiError = null;
+    const result = await aiService.setAiModel(this.activeProvider, model);
     if (result.success) {
-      this.activeProvider = providerType;
+      await this.loadAiProviders();
       window.dispatchEvent(new CustomEvent('ai-settings-changed'));
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to set provider');
+      this.aiError = result.error?.message || msg('Failed to set model');
     }
   }
 
@@ -675,15 +1043,41 @@ export class GnSettingsDialog extends LitElement {
     this.apiKeyInputs = { ...this.apiKeyInputs, [providerType]: apiKey };
   }
 
+  private nextProviderTestToken(providerType: AiProviderType): number {
+    const next = (this.providerTestTokens[providerType] ?? 0) + 1;
+    this.providerTestTokens[providerType] = next;
+    return next;
+  }
+
   private async handleSaveApiKey(providerType: AiProviderType): Promise<void> {
     this.aiError = null;
-    const apiKey = this.apiKeyInputs[providerType] || '';
-    const result = await aiService.setAiApiKey(providerType, apiKey || null);
+    const apiKey = (this.apiKeyInputs[providerType] || '').trim();
+    if (!apiKey) return;
+    this.nextProviderTestToken(providerType);
+    const result = await aiService.setAiApiKey(providerType, apiKey);
     if (result.success) {
+      this.aiError = null;
+      this.apiKeyInputs = { ...this.apiKeyInputs, [providerType]: '' };
+      this.providerTestStatus = { ...this.providerTestStatus, [providerType]: 'untested' };
       await this.loadAiProviders();
       window.dispatchEvent(new CustomEvent('ai-settings-changed'));
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to save API key');
+      this.aiError = result.error?.message || msg('Failed to save API key');
+    }
+  }
+
+  private async handleRemoveApiKey(providerType: AiProviderType): Promise<void> {
+    this.aiError = null;
+    this.nextProviderTestToken(providerType);
+    const result = await aiService.setAiApiKey(providerType, null);
+    if (result.success) {
+      this.aiError = null;
+      this.apiKeyInputs = { ...this.apiKeyInputs, [providerType]: '' };
+      this.providerTestStatus = { ...this.providerTestStatus, [providerType]: 'untested' };
+      await this.loadAiProviders();
+      window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+    } else {
+      this.aiError = result.error?.message || msg('Failed to remove API key');
     }
   }
 
@@ -694,16 +1088,20 @@ export class GnSettingsDialog extends LitElement {
       await this.loadAiProviders();
       window.dispatchEvent(new CustomEvent('ai-settings-changed'));
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to set model');
+      this.aiError = result.error?.message || msg('Failed to set model');
     }
   }
 
   private async handleTestProvider(providerType: AiProviderType): Promise<void> {
+    const token = this.nextProviderTestToken(providerType);
     this.testingProvider = providerType;
     this.aiError = null;
 
     const result = await aiService.testAiProvider(providerType);
-    this.testingProvider = null;
+    if (this.testingProvider === providerType) {
+      this.testingProvider = null;
+    }
+    if (this.providerTestTokens[providerType] !== token) return;
 
     if (result.success && result.data) {
       this.providerTestStatus = { ...this.providerTestStatus, [providerType]: 'success' };
@@ -713,7 +1111,7 @@ export class GnSettingsDialog extends LitElement {
       // it. Overwriting that with "check your API key" sent the user to fix a
       // key that was never the problem.
       this.aiError = gitService.isNetworkGateRefusal(result.error)
-        ? (result.error?.message ?? msg('Blocked by security settings'))
+        ? (result.error?.message || msg('Blocked by security settings'))
         : msg(
             str`${aiService.getProviderDisplayName(providerType)} is not available. Check your API key and try again.`,
           );
@@ -728,7 +1126,6 @@ export class GnSettingsDialog extends LitElement {
       if (result.data.updateAvailable) {
         this.updateStatus = 'available';
         this.latestVersion = result.data.latestVersion ?? '';
-        await this.handleInstallUpdate();
       } else {
         this.updateStatus = 'up-to-date';
       }
@@ -844,7 +1241,8 @@ export class GnSettingsDialog extends LitElement {
 
   private handleBranchNameChange(e: Event): void {
     const input = e.target as HTMLInputElement;
-    this.defaultBranchName = input.value;
+    this.defaultBranchName = input.value.trim() || 'main';
+    input.value = this.defaultBranchName;
     settingsStore.getState().setDefaultBranchName(this.defaultBranchName);
     window.dispatchEvent(new CustomEvent('settings-changed'));
   }
@@ -865,9 +1263,28 @@ export class GnSettingsDialog extends LitElement {
     }
   }
 
+  private normalizeToolName(name: string | null): string | null {
+    return name === 'custom' ? '__custom__' : name;
+  }
+
+  private parseBoundedInteger(raw: string, min: number, max: number, fallback: number): number {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return fallback;
+    return Math.max(min, Math.min(max, Number(trimmed)));
+  }
+
   private async loadExternalToolsConfig(): Promise<void> {
+    const token = ++this.externalToolsLoadToken;
     const repo = repositoryStore.getState().getActiveRepository();
-    if (!repo) return;
+    this.externalToolsRepoPath = repo?.repository.path ?? '';
+    this.mergeToolName = null;
+    this.mergeToolCmd = null;
+    this.diffToolName = null;
+    this.diffToolCmd = null;
+    if (!repo) {
+      this.loadingTools = false;
+      return;
+    }
 
     this.loadingTools = true;
     try {
@@ -879,12 +1296,13 @@ export class GnSettingsDialog extends LitElement {
         gitService.listDiffTools(path),
       ]);
 
+      if (token !== this.externalToolsLoadToken) return;
       if (mergeConfig.success && mergeConfig.data) {
-        this.mergeToolName = mergeConfig.data.toolName;
+        this.mergeToolName = this.normalizeToolName(mergeConfig.data.toolName);
         this.mergeToolCmd = mergeConfig.data.toolCmd;
       }
       if (diffConfig.success && diffConfig.data) {
-        this.diffToolName = diffConfig.data.tool;
+        this.diffToolName = this.normalizeToolName(diffConfig.data.tool);
         this.diffToolCmd = diffConfig.data.cmd;
       }
       if (mergeTools.success && mergeTools.data) {
@@ -900,7 +1318,7 @@ export class GnSettingsDialog extends LitElement {
         'error',
       );
     } finally {
-      this.loadingTools = false;
+      if (token === this.externalToolsLoadToken) this.loadingTools = false;
     }
   }
 
@@ -935,9 +1353,10 @@ export class GnSettingsDialog extends LitElement {
       const remaining = await gitService.getMergeToolConfig(repo.repository.path);
       if (token !== this.mergeToolWriteToken) return;
       if (remaining.success && remaining.data?.toolName) {
-        this.mergeToolName = remaining.data.toolName;
+        const normalized = this.normalizeToolName(remaining.data.toolName)!;
+        this.mergeToolName = normalized;
         this.mergeToolCmd = remaining.data.toolCmd;
-        select.value = remaining.data.toolName;
+        select.value = normalized;
         showToast(
           `merge.tool is still set to "${remaining.data.toolName}" outside this repository ` +
             `(global or system git config); clear it there to use no merge tool.`,
@@ -982,11 +1401,12 @@ export class GnSettingsDialog extends LitElement {
 
   private async handleMergeToolCmdChange(e: Event): Promise<void> {
     const input = e.target as HTMLInputElement;
+    const repo = repositoryStore.getState().getActiveRepository();
+    if (!repo || input.dataset.repoPath !== repo.repository.path) return;
     const token = ++this.mergeToolWriteToken;
     const previousCmd = this.mergeToolCmd;
     this.mergeToolCmd = input.value;
-    const repo = repositoryStore.getState().getActiveRepository();
-    if (!repo || !this.mergeToolCmd) return;
+    if (!this.mergeToolCmd) return;
 
     const result = await gitService.setMergeToolConfig(
       repo.repository.path,
@@ -1040,9 +1460,10 @@ export class GnSettingsDialog extends LitElement {
       const remaining = await gitService.getDiffToolConfig(repo.repository.path);
       if (token !== this.diffToolWriteToken) return;
       if (remaining.success && remaining.data?.tool) {
-        this.diffToolName = remaining.data.tool;
+        const normalized = this.normalizeToolName(remaining.data.tool)!;
+        this.diffToolName = normalized;
         this.diffToolCmd = remaining.data.cmd;
-        select.value = remaining.data.tool;
+        select.value = normalized;
         showToast(
           `diff.tool is still set to "${remaining.data.tool}" outside this repository ` +
             `(global or system git config); clear it there to use no diff tool.`,
@@ -1087,11 +1508,12 @@ export class GnSettingsDialog extends LitElement {
 
   private async handleDiffToolCmdChange(e: Event): Promise<void> {
     const input = e.target as HTMLInputElement;
+    const repo = repositoryStore.getState().getActiveRepository();
+    if (!repo || input.dataset.repoPath !== repo.repository.path) return;
     const token = ++this.diffToolWriteToken;
     const previousCmd = this.diffToolCmd;
     this.diffToolCmd = input.value;
-    const repo = repositoryStore.getState().getActiveRepository();
-    if (!repo || !this.diffToolCmd) return;
+    if (!this.diffToolCmd) return;
 
     const result = await gitService.setDiffTool(
       repo.repository.path,
@@ -1128,9 +1550,15 @@ export class GnSettingsDialog extends LitElement {
   }
 
   private handleAgentBranchPatternChange(e: Event): void {
-    // An emptied field falls back to the default rather than matching nothing,
-    // which would silently turn the agent-only guardrail off.
-    const value = (e.target as HTMLInputElement).value.trim() || 'agent/*';
+    // An emptied or comma-only field falls back to the default rather than matching
+    // nothing, which would silently turn the agent-only guardrail off.
+    const input = e.target as HTMLInputElement;
+    const patterns = input.value
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const value = patterns.length > 0 ? patterns.join(', ') : 'agent/*';
+    input.value = value;
     this.agentBranchPattern = value;
     settingsStore.getState().setAgentBranchPattern(value);
     window.dispatchEvent(new CustomEvent('settings-changed'));
@@ -1138,7 +1566,8 @@ export class GnSettingsDialog extends LitElement {
 
   private handleStaleBranchDaysChange(e: Event): void {
     const input = e.target as HTMLInputElement;
-    const value = Math.max(0, parseInt(input.value, 10) || 0);
+    const value = this.parseBoundedInteger(input.value, 0, 36500, 0);
+    input.value = String(value);
     this.staleBranchDays = value;
     settingsStore.getState().setStaleBranchDays(value);
     window.dispatchEvent(new CustomEvent('settings-changed'));
@@ -1146,7 +1575,8 @@ export class GnSettingsDialog extends LitElement {
 
   private handleNetworkOperationTimeoutChange(e: Event): void {
     const input = e.target as HTMLInputElement;
-    const value = Math.max(0, parseInt(input.value, 10) || 0);
+    const value = this.parseBoundedInteger(input.value, 0, 3600, 0);
+    input.value = String(value);
     this.networkOperationTimeout = value;
     settingsStore.getState().setNetworkOperationTimeout(value);
     window.dispatchEvent(new CustomEvent('settings-changed'));
@@ -1178,7 +1608,8 @@ export class GnSettingsDialog extends LitElement {
 
   private handleAutoFetchIntervalChange(e: Event): void {
     const input = e.target as HTMLInputElement;
-    const value = Math.max(0, parseInt(input.value, 10) || 0);
+    const value = this.parseBoundedInteger(input.value, 0, 1440, 0);
+    input.value = String(value);
     this.autoFetchInterval = value;
     settingsStore.getState().setAutoFetchInterval(value);
     window.dispatchEvent(new CustomEvent('settings-changed'));
@@ -1274,6 +1705,7 @@ export class GnSettingsDialog extends LitElement {
   // =====================================================
 
   private async loadLocalAiData(): Promise<void> {
+    const token = ++this.localAiLoadToken;
     const [capsResult, modelsResult, downloadedResult, recommendedResult, statusResult, nameResult] = await Promise.all([
       localAiService.getSystemCapabilities(),
       localAiService.getAvailableModels(),
@@ -1282,6 +1714,7 @@ export class GnSettingsDialog extends LitElement {
       localAiService.getModelStatus(),
       localAiService.getLoadedModelName(),
     ]);
+    if (token !== this.localAiLoadToken) return;
 
     if (capsResult.success && capsResult.data) {
       this.systemCapabilities = capsResult.data;
@@ -1342,12 +1775,12 @@ export class GnSettingsDialog extends LitElement {
         // The download succeeded but the engine refused the model - the user
         // still has no AI, so say so instead of silently refreshing the list.
         const reason = event.payload.loadError ?? msg('unknown error');
-        this.aiError = msg(str`Loading failed for ${event.payload.modelId}: ${reason}`);
+        this.localAiError = msg(str`Loading failed for ${event.payload.modelId}: ${reason}`);
       }
     });
 
     this.downloadErrorUnlisten = await this.listenOrNull<{ modelId: string; error: string }>('model-download-error', (event) => {
-      this.aiError = msg(str`Download failed for ${event.payload.modelId}: ${event.payload.error}`);
+      this.localAiError = msg(str`Download failed for ${event.payload.modelId}: ${event.payload.error}`);
       // Remove from progress tracking and refresh downloaded models list
       const nextProgress = { ...this.downloadProgress };
       delete nextProgress[event.payload.modelId];
@@ -1357,20 +1790,20 @@ export class GnSettingsDialog extends LitElement {
   }
 
   private async handleDownloadModel(modelId: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     const result = await localAiService.downloadModel(modelId);
     if (!result.success) {
-      this.aiError = result.error?.message ?? msg('Failed to start download');
+      this.localAiError = result.error?.message || msg('Failed to start download');
     }
   }
 
   private async handleCancelDownload(modelId: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     const result = await localAiService.cancelModelDownload(modelId);
     // If the cancel failed, keep the progress entry (the download is still
     // running) and surface the error instead of silently dropping the UI row.
     if (!result.success) {
-      this.aiError = result.error?.message ?? msg('Failed to cancel download');
+      this.localAiError = result.error?.message || msg('Failed to cancel download');
       return;
     }
     const nextProgress = { ...this.downloadProgress };
@@ -1379,11 +1812,43 @@ export class GnSettingsDialog extends LitElement {
     await this.loadLocalAiData();
   }
 
+  private isModelLoaded(modelId: string, loadedName: string | null = this.loadedModelName): boolean {
+    if (!loadedName) return false;
+    const downloaded = this.downloadedModels.find((m) => m.id === modelId);
+    const available = this.availableModels.find((m) => m.id === modelId);
+    return loadedName === downloaded?.displayName || loadedName === available?.displayName;
+  }
+
   private async handleDeleteModel(modelId: string): Promise<void> {
-    this.aiError = null;
-    // Unload first if this model is currently loaded
-    if (this.localModelStatus === 'ready') {
-      await localAiService.unloadModel();
+    this.localAiError = null;
+    let unloaded = false;
+    // Query live engine state so a model lazily loaded while Settings was hidden
+    // (or migrated from a legacy display name) is still unloaded before deletion.
+    const [statusRes, loadedRes] = await Promise.all([
+      localAiService.getModelStatus(),
+      localAiService.getLoadedModelName(),
+    ]);
+    const liveStatus = statusRes.success ? statusRes.data : this.localModelStatus;
+    if (liveStatus === 'loading') {
+      this.localAiError = msg('Cannot delete a model while a model is loading');
+      return;
+    }
+    const isReady = liveStatus === 'ready';
+    const liveLoadedName = loadedRes.success
+      ? (loadedRes.data ?? null)
+      : this.loadedModelName;
+    const knownModel =
+      this.availableModels.some((m) => m.id === modelId) ||
+      this.downloadedModels.some((m) => m.id === modelId);
+    if (isReady && (!knownModel || this.isModelLoaded(modelId, liveLoadedName))) {
+      // Suppress intermediate `ai-settings-changed` so listeners like commit-panel
+      // do not probe `is_ai_available` and lazily reload the file before delete finishes.
+      const unloadResult = await localAiService.unloadModel({ notify: false });
+      if (!unloadResult.success) {
+        this.localAiError = unloadResult.error?.message || msg('Failed to unload model');
+        return;
+      }
+      unloaded = true;
     }
     const result = await localAiService.deleteModel(modelId);
     if (result.success) {
@@ -1393,12 +1858,57 @@ export class GnSettingsDialog extends LitElement {
       // The AI surfaces cache availability and listen only to this event.
       window.dispatchEvent(new CustomEvent('ai-settings-changed'));
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to delete model');
+      this.localAiError = result.error?.message || msg('Failed to delete model');
+      if (unloaded) {
+        await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
+        window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+      }
+    }
+  }
+
+  private stopLocalLoadingPoll(): void {
+    if (this.localLoadingPollTimer !== null) {
+      clearInterval(this.localLoadingPollTimer);
+      this.localLoadingPollTimer = null;
+    }
+  }
+
+  private syncLocalLoadingPoll(): void {
+    const shouldPoll =
+      this.isConnected &&
+      this.active &&
+      this.localModelStatus === 'loading' &&
+      this.loadingModelId === null &&
+      !this.localLoadingRefreshInFlight;
+    if (!shouldPoll) {
+      this.stopLocalLoadingPoll();
+      return;
+    }
+    if (this.localLoadingPollTimer !== null) return;
+    this.localLoadingPollTimer = setInterval(() => {
+      void this.pollLocalModelLoadingStatus();
+    }, 1000);
+  }
+
+  private async pollLocalModelLoadingStatus(): Promise<void> {
+    if (this.localLoadingRefreshInFlight) return;
+    const statusResult = await localAiService.getModelStatus();
+    if (!this.isConnected || !statusResult.success || this.localLoadingRefreshInFlight) return;
+    if (statusResult.data !== 'loading') {
+      this.localLoadingRefreshInFlight = true;
+      this.stopLocalLoadingPoll();
+      try {
+        await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
+      } finally {
+        this.localLoadingRefreshInFlight = false;
+        this.syncLocalLoadingPoll();
+      }
     }
   }
 
   private async handleLoadModel(modelId: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
+    this.localAiLoadToken++;
     this.localModelStatus = 'loading';
     this.loadingModelId = modelId;
     const result = await localAiService.loadModel(modelId);
@@ -1407,24 +1917,24 @@ export class GnSettingsDialog extends LitElement {
       // localAiService.loadModel already announces `ai-settings-changed`.
       await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to load model');
+      this.localAiError = result.error?.message || msg('Failed to load model');
       await this.loadLocalAiData();
     }
   }
 
   private async handleUnloadModel(): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     const result = await localAiService.unloadModel();
     if (result.success) {
       // localAiService.unloadModel already announces `ai-settings-changed`.
       await Promise.all([this.loadLocalAiData(), this.loadAiProviders()]);
     } else {
-      this.aiError = result.error?.message ?? msg('Failed to unload model');
+      this.localAiError = result.error?.message || msg('Failed to unload model');
     }
   }
 
   private async handleImportCustomModel(customPath?: string): Promise<void> {
-    this.aiError = null;
+    this.localAiError = null;
     let selectedPath = customPath;
     if (!selectedPath) {
       const picked = await openDialog({
@@ -1443,14 +1953,19 @@ export class GnSettingsDialog extends LitElement {
       window.dispatchEvent(new CustomEvent('ai-settings-changed'));
       showToast(msg(str`Imported model ${result.data.displayName}`), 'success');
     } else {
-      const errMsg = result.error?.message ?? msg('Failed to import model');
-      this.aiError = errMsg;
+      const errMsg = result.error?.message || msg('Failed to import model');
+      this.localAiError = errMsg;
       showToast(errMsg, 'error');
     }
   }
 
+  private getDownloadedModel(modelId: string): DownloadedModel | undefined {
+    return this.downloadedModels.find(m => m.id === modelId);
+  }
+
   private isModelDownloaded(modelId: string): boolean {
-    return this.downloadedModels.some(m => m.id === modelId);
+    const model = this.getDownloadedModel(modelId);
+    return Boolean(model && model.status !== 'error');
   }
 
   private isModelDownloading(modelId: string): boolean {
@@ -1462,52 +1977,68 @@ export class GnSettingsDialog extends LitElement {
   // =====================================================
 
   private async loadMcpStatus(): Promise<void> {
-    const [statusResult, configResult] = await Promise.all([
-      mcpService.getMcpStatus(),
-      mcpService.getMcpConfig(),
-    ]);
+    try {
+      const [statusResult, configResult] = await Promise.all([
+        mcpService.getMcpStatus(),
+        mcpService.getMcpConfig(),
+      ]);
 
-    if (statusResult.success && statusResult.data) {
-      this.mcpStatus = statusResult.data;
-    }
-    if (configResult.success && configResult.data) {
-      this.mcpPort = configResult.data.port;
-      this.mcpEnabled = configResult.data.enabled;
-      this.mcpToken = configResult.data.authToken ?? '';
-      this.mcpAllowedOrigins = configResult.data.allowedOrigins ?? [];
+      if (statusResult.success && statusResult.data) {
+        this.mcpStatus = statusResult.data;
+      }
+      if (configResult.success && configResult.data) {
+        this.mcpPort = configResult.data.port;
+        this.persistedMcpPort = configResult.data.port;
+        this.mcpEnabled = configResult.data.enabled;
+        this.mcpToken = configResult.data.authToken ?? '';
+        this.mcpAllowedOrigins = configResult.data.allowedOrigins ?? [];
+      }
+    } finally {
+      this.mcpLoading = false;
     }
   }
 
-  private async handleMcpToggle(): Promise<void> {
+  private enqueueMcpMutation(work: () => Promise<void>): Promise<void> {
+    const task = this.mcpSaveQueue.then(work);
+    this.mcpSaveQueue = task.catch(() => {});
+    return task;
+  }
+
+  private handleMcpToggle(): Promise<void> {
     this.mcpToggling = true;
     this.mcpError = null;
+    return this.enqueueMcpMutation(async () => {
+      try {
+        if (this.mcpStatus.running) {
+          const result = await mcpService.stopMcpServer();
+          if (!result.success) {
+            this.mcpError = result.error?.message || msg('Failed to stop MCP server');
+          }
+        } else {
+          // Persist the config first so the server comes back on the next launch
+          const saved = await mcpService.setMcpConfig({
+            enabled: true,
+            port: this.mcpPort,
+            allowedOrigins: this.mcpAllowedOrigins,
+          });
+          if (!saved.success) {
+            this.mcpPort = this.persistedMcpPort;
+            this.mcpError = saved.error?.message || msg('Failed to save MCP settings');
+            return;
+          }
+          this.persistedMcpPort = this.mcpPort;
+          this.mcpEnabled = true;
+          const result = await mcpService.startMcpServer();
+          if (!result.success) {
+            this.mcpError = result.error?.message || msg('Failed to start MCP server');
+          }
+        }
 
-    if (this.mcpStatus.running) {
-      const result = await mcpService.stopMcpServer();
-      if (!result.success) {
-        this.mcpError = result.error?.message ?? msg('Failed to stop MCP server');
-      }
-    } else {
-      // Persist the config first so the server comes back on the next launch
-      const saved = await mcpService.setMcpConfig({
-        enabled: true,
-        port: this.mcpPort,
-        allowedOrigins: this.mcpAllowedOrigins,
-      });
-      if (!saved.success) {
-        this.mcpError = saved.error?.message ?? msg('Failed to save MCP settings');
+        await this.loadMcpStatus();
+      } finally {
         this.mcpToggling = false;
-        return;
       }
-      this.mcpEnabled = true;
-      const result = await mcpService.startMcpServer();
-      if (!result.success) {
-        this.mcpError = result.error?.message ?? msg('Failed to start MCP server');
-      }
-    }
-
-    await this.loadMcpStatus();
-    this.mcpToggling = false;
+    });
   }
 
   /**
@@ -1515,38 +2046,55 @@ export class GnSettingsDialog extends LitElement {
    * `stopMcpServer` rejects when nothing is running, so persisting `enabled: false`
    * is the only way out of a start that keeps failing on every launch.
    */
-  private async handleMcpDisable(): Promise<void> {
+  private handleMcpDisable(): Promise<void> {
     this.mcpToggling = true;
     this.mcpError = null;
+    return this.enqueueMcpMutation(async () => {
+      try {
+        const result = await mcpService.setMcpConfig({
+          enabled: false,
+          port: this.mcpPort,
+          allowedOrigins: this.mcpAllowedOrigins,
+        });
+        if (!result.success) {
+          this.mcpError = result.error?.message || msg('Failed to disable the MCP server');
+        }
 
-    const result = await mcpService.setMcpConfig({
-      enabled: false,
-      port: this.mcpPort,
-      allowedOrigins: this.mcpAllowedOrigins,
+        await this.loadMcpStatus();
+      } finally {
+        this.mcpToggling = false;
+      }
     });
-    if (!result.success) {
-      this.mcpError = result.error?.message ?? msg('Failed to disable the MCP server');
-    }
-
-    await this.loadMcpStatus();
-    this.mcpToggling = false;
   }
 
-  private async handleMcpPortChange(e: Event): Promise<void> {
+  private handleMcpPortChange(e: Event): Promise<void> {
     const input = e.target as HTMLInputElement;
-    this.mcpPort = Math.max(1024, Math.min(65535, parseInt(input.value, 10) || 3001));
+    const nextPort = this.parseBoundedInteger(input.value, 1024, 65535, this.mcpPort);
+    input.value = String(nextPort);
+    this.mcpPort = nextPort;
+    const token = ++this.mcpSaveToken;
 
-    // Persist the port so it survives a restart even while the server is stopped.
-    // Keep the saved enabled flag: a server that failed to bind is still enabled,
-    // and changing its port must not silently turn off the launch-time restart.
-    const result = await mcpService.setMcpConfig({
-      enabled: this.mcpEnabled,
-      port: this.mcpPort,
-      allowedOrigins: this.mcpAllowedOrigins,
+    // Serialize port writes so overlapping edits cannot persist out of order or
+    // let a stale failure roll back a newer successful save, and roll back to
+    // the last persisted port rather than an unsaved optimistic value.
+    return this.enqueueMcpMutation(async () => {
+      const result = await mcpService.setMcpConfig({
+        enabled: this.mcpEnabled,
+        port: nextPort,
+        allowedOrigins: this.mcpAllowedOrigins,
+      });
+      if (result.success) {
+        this.persistedMcpPort = nextPort;
+        if (token === this.mcpSaveToken) {
+          this.mcpError = null;
+        }
+        return;
+      }
+      if (token !== this.mcpSaveToken) return;
+      this.mcpPort = this.persistedMcpPort;
+      input.value = String(this.persistedMcpPort);
+      this.mcpError = result.error?.message || msg('Failed to save MCP port');
     });
-    this.mcpError = result.success
-      ? null
-      : (result.error?.message ?? msg('Failed to save MCP port'));
   }
 
   /**
@@ -1645,7 +2193,7 @@ export class GnSettingsDialog extends LitElement {
       // the same bar as every other destructive action in the app.
       const confirmed = await showConfirm(
         'Reset Settings',
-        'Reset all settings to their defaults? This clears the remote allowlist, offline mode, the default clone path and every other preference on this screen.',
+        'Reset application preferences to their defaults? This resets Appearance, Graph, Git Defaults, Diff, Network & Sync, Agent Guardrails, Security (including Offline Mode and Remote Allowlist), and Behavior. Saved AI API keys, MCP server configuration, downloaded models, and repository external tools are kept.',
         'warning'
       );
       if (!confirmed) return;
@@ -1737,17 +2285,21 @@ export class GnSettingsDialog extends LitElement {
     name: string,
     description: string,
     checked: boolean,
-    setting: string
+    setting: string,
+    note?: string
   ): unknown {
     return html`
       <div class="setting-row">
         <div class="setting-label">
           <span class="setting-name">${name}</span>
           <span class="setting-description">${description}</span>
+          ${note
+            ? html`<span class="setting-unavailable-reason" role="note">${note}</span>`
+            : nothing}
         </div>
         <gn-toggle
           .label=${name}
-          .description=${description}
+          .description=${note ? `${description} ${note}` : description}
           .checked=${checked}
           @change=${(e: CustomEvent<{ checked: boolean }>) =>
             this.handleToggle(setting, e.detail.checked)}
@@ -1757,9 +2309,54 @@ export class GnSettingsDialog extends LitElement {
   }
 
   render() {
+    const navItems = this.getSectionNavItems();
+
     return html`
-      <div class="settings-content">
-        <div class="settings-section">
+      <div class="settings-header">
+        <h1>${msg('Settings')}</h1>
+        <div class="settings-search">
+          <input
+            id="settings-search-input"
+            type="search"
+            aria-label=${msg('Search settings')}
+            placeholder=${msg('Search settings...')}
+            .value=${this.searchQuery}
+            @input=${this.handleSearchInput}
+            @keydown=${this.handleSearchKeydown}
+          />
+          ${this.searchQuery ? html`
+            <button
+              class="search-clear-btn"
+              type="button"
+              @click=${this.handleClearSearch}
+            >
+              ${msg('Clear search')}
+            </button>
+          ` : nothing}
+        </div>
+      </div>
+
+      <div class="settings-body">
+        <nav class="settings-nav" aria-label=${msg('Settings sections')}>
+          ${navItems.map(
+            (item) => html`
+              <button
+                type="button"
+                data-section-id=${item.id}
+                class="nav-item ${this.activeSection === item.id ? 'active' : ''}"
+                aria-current=${this.activeSection === item.id ? 'location' : nothing}
+                @click=${() => this.handleNavigateSection(item.id)}
+              >
+                ${item.label}
+              </button>
+            `
+          )}
+        </nav>
+
+        <div class="settings-main" @scroll=${this.handleMainScroll}>
+          <div class="search-empty" role="status" hidden>${msg('No settings match your search.')}</div>
+          <div class="settings-content">
+        <div class="settings-section" id="appearance">
           <div class="section-title">${msg('Appearance')}</div>
 
           <div class="setting-row">
@@ -1784,7 +2381,7 @@ export class GnSettingsDialog extends LitElement {
               <span class="setting-name">${msg('Theme')}</span>
               <span class="setting-description">${msg('Choose your preferred color scheme')}</span>
             </div>
-            <select id="theme-select" .value=${this.theme} @change=${this.handleThemeChange}>
+            <select id="theme-select" aria-label=${msg('Theme')} .value=${this.theme} @change=${this.handleThemeChange}>
               <option value="dark">${msg('Dark')}</option>
               <option value="light">${msg('Light')}</option>
               <option value="system">${msg('System')}</option>
@@ -1796,7 +2393,7 @@ export class GnSettingsDialog extends LitElement {
               <span class="setting-name">${msg('Font Size')}</span>
               <span class="setting-description">${msg('Adjust the base font size')}</span>
             </div>
-            <select id="font-size-select" .value=${this.fontSize} @change=${this.handleFontSizeChange}>
+            <select id="font-size-select" aria-label=${msg('Font Size')} .value=${this.fontSize} @change=${this.handleFontSizeChange}>
               <option value="small">${msg('Small')}</option>
               <option value="medium">${msg('Medium')}</option>
               <option value="large">${msg('Large')}</option>
@@ -1808,7 +2405,7 @@ export class GnSettingsDialog extends LitElement {
               <span class="setting-name">${msg('UI Density')}</span>
               <span class="setting-description">${msg('Adjust spacing and row heights')}</span>
             </div>
-            <select id="density-select" .value=${this.density} @change=${this.handleDensityChange}>
+            <select id="density-select" aria-label=${msg('UI Density')} .value=${this.density} @change=${this.handleDensityChange}>
               <option value="compact">${msg('Compact')}</option>
               <option value="comfortable">${msg('Comfortable')}</option>
               <option value="spacious">${msg('Spacious')}</option>
@@ -1816,7 +2413,7 @@ export class GnSettingsDialog extends LitElement {
           </div>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="graph">
           <div class="section-title">${msg('Graph')}</div>
 
           ${this.renderShowAvatarsRow()}
@@ -1860,7 +2457,7 @@ export class GnSettingsDialog extends LitElement {
           </div>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="profiles">
           <div class="section-title">${msg('Profiles & Accounts')}</div>
 
           <div class="setting-row">
@@ -1879,7 +2476,7 @@ export class GnSettingsDialog extends LitElement {
           </div>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="git-defaults">
           <div class="section-title">${msg('Git Defaults')}</div>
 
           <div class="setting-row">
@@ -1889,6 +2486,7 @@ export class GnSettingsDialog extends LitElement {
             </div>
             <input
               type="text"
+              aria-label=${msg('Default Branch Name')}
               .value=${this.defaultBranchName}
               @change=${this.handleBranchNameChange}
             />
@@ -1902,6 +2500,7 @@ export class GnSettingsDialog extends LitElement {
             <div class="path-input-group">
               <input
                 type="text"
+                aria-label=${msg('Default Clone Folder')}
                 placeholder=${msg('No default set')}
                 .value=${this.defaultClonePath}
                 @change=${this.handleDefaultClonePathChange}
@@ -1916,7 +2515,7 @@ export class GnSettingsDialog extends LitElement {
           </div>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="diff">
           <div class="section-title">${msg('Diff')}</div>
 
           ${this.renderToggleRow(
@@ -1970,18 +2569,20 @@ export class GnSettingsDialog extends LitElement {
           </div>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="external-tools">
           <div class="section-title">${msg('External Tools')}</div>
 
           ${repositoryStore.getState().getActiveRepository()
             ? html`
-              <div class="setting-row">
+              <div class="repo-scope-path" data-search-status="true">${repositoryStore.getState().getActiveRepository()?.repository.path}</div>
+              <div class="setting-row" data-search-group="merge-tool">
                 <div class="setting-label">
                   <span class="setting-name">${msg('Merge Tool')}</span>
                   <span class="setting-description">${msg('External tool for resolving merge conflicts')}</span>
                 </div>
                 <select
                   id="merge-tool-select"
+                  aria-label=${msg('Merge Tool')}
                   .value=${this.mergeToolName ?? ''}
                   @change=${this.handleMergeToolChange}
                   ?disabled=${this.loadingTools}
@@ -1995,13 +2596,15 @@ export class GnSettingsDialog extends LitElement {
               </div>
 
               ${this.mergeToolName === '__custom__' ? html`
-                <div class="setting-row">
+                <div class="setting-row" data-search-group="merge-tool">
                   <div class="setting-label">
                     <span class="setting-name">${msg('Merge Tool Command')}</span>
                     <span class="setting-description">${msg('Custom command to launch merge tool')}</span>
                   </div>
                   <input
                     type="text"
+                    aria-label=${msg('Merge Tool Command')}
+                    data-repo-path=${this.externalToolsRepoPath}
                     .value=${this.mergeToolCmd ?? ''}
                     @change=${this.handleMergeToolCmdChange}
                     placeholder=${msg('e.g., /usr/bin/meld $LOCAL $REMOTE $MERGED')}
@@ -2009,13 +2612,14 @@ export class GnSettingsDialog extends LitElement {
                 </div>
               ` : nothing}
 
-              <div class="setting-row">
+              <div class="setting-row" data-search-group="diff-tool">
                 <div class="setting-label">
                   <span class="setting-name">${msg('Diff Tool')}</span>
                   <span class="setting-description">${msg('External tool for viewing diffs')}</span>
                 </div>
                 <select
                   id="diff-tool-select"
+                  aria-label=${msg('Diff Tool')}
                   .value=${this.diffToolName ?? ''}
                   @change=${this.handleDiffToolChange}
                   ?disabled=${this.loadingTools}
@@ -2031,13 +2635,15 @@ export class GnSettingsDialog extends LitElement {
               </div>
 
               ${this.diffToolName === '__custom__' ? html`
-                <div class="setting-row">
+                <div class="setting-row" data-search-group="diff-tool">
                   <div class="setting-label">
                     <span class="setting-name">${msg('Diff Tool Command')}</span>
                     <span class="setting-description">${msg('Custom command to launch diff tool')}</span>
                   </div>
                   <input
                     type="text"
+                    aria-label=${msg('Diff Tool Command')}
+                    data-repo-path=${this.externalToolsRepoPath}
                     .value=${this.diffToolCmd ?? ''}
                     @change=${this.handleDiffToolCmdChange}
                     placeholder=${msg('e.g., /usr/bin/meld $LOCAL $REMOTE')}
@@ -2055,16 +2661,20 @@ export class GnSettingsDialog extends LitElement {
           }
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="network-sync">
           <div class="section-title">${msg('Network & Sync')}</div>
 
           <div class="setting-row">
             <div class="setting-label">
               <span class="setting-name">${msg('Auto-Fetch Interval')}</span>
               <span class="setting-description">${msg('Minutes between automatic fetches (0 to disable)')}</span>
+              ${this.offlineMode
+                ? html`<span class="setting-unavailable-reason" role="note">${msg('Paused while Offline Mode is enabled.')}</span>`
+                : nothing}
             </div>
             <input
               type="number"
+              aria-label=${msg('Auto-Fetch Interval')}
               min="0"
               .value=${String(this.autoFetchInterval)}
               @change=${this.handleAutoFetchIntervalChange}
@@ -2076,8 +2686,24 @@ export class GnSettingsDialog extends LitElement {
             msg('Fetch on Window Focus'),
             msg('Automatically fetch when the app window regains focus'),
             this.fetchOnFocus,
-            'fetchOnFocus'
+            'fetchOnFocus',
+            this.offlineMode ? msg('Paused while Offline Mode is enabled.') : undefined
           )}
+
+          <div class="setting-row">
+            <div class="setting-label">
+              <span class="setting-name">${msg('Network Operation Timeout')}</span>
+              <span class="setting-description">${msg('Seconds to wait before clone, fetch, pull, or push operations time out (0 to disable)')}</span>
+            </div>
+            <input
+              type="number"
+              aria-label=${msg('Network Operation Timeout')}
+              min="0"
+              .value=${String(this.networkOperationTimeout)}
+              @change=${this.handleNetworkOperationTimeoutChange}
+              style="width: 80px;"
+            />
+          </div>
         </div>
 
         <div class="settings-section" id="agent-guardrails">
@@ -2088,7 +2714,7 @@ export class GnSettingsDialog extends LitElement {
               <span class="setting-name">${msg('Scan Before Push')}</span>
               <span class="setting-description">${msg('Scan the commits a push would publish for secrets (local scan, no AI). Warn asks before pushing; Block refuses the push.')}</span>
             </div>
-            <select id="push-guardrail-select" .value=${this.pushGuardrail} @change=${this.handlePushGuardrailChange}>
+            <select id="push-guardrail-select" aria-label=${msg('Scan Before Push')} .value=${this.pushGuardrail} @change=${this.handlePushGuardrailChange}>
               <option value="off">${msg('Off')}</option>
               <option value="warn">${msg('Warn')}</option>
               <option value="block">${msg('Block')}</option>
@@ -2102,6 +2728,7 @@ export class GnSettingsDialog extends LitElement {
             </div>
             <select
               id="push-guardrail-scope-select"
+              aria-label=${msg('Branches to Scan')}
               .value=${this.pushGuardrailScope}
               ?disabled=${this.pushGuardrail === 'off'}
               @change=${this.handlePushGuardrailScopeChange}
@@ -2118,6 +2745,7 @@ export class GnSettingsDialog extends LitElement {
             </div>
             <input
               id="agent-branch-pattern-input"
+              aria-label=${msg('Agent Branch Pattern')}
               type="text"
               .value=${this.agentBranchPattern}
               ?disabled=${this.pushGuardrail === 'off' || this.pushGuardrailScope === 'all'}
@@ -2127,13 +2755,13 @@ export class GnSettingsDialog extends LitElement {
           </div>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="security">
           <div class="section-title">${msg('Security')}</div>
 
           ${this.renderToggleRow(
             msg('Offline Mode'),
             msg(
-              'Block every operation that leaves this machine — fetch, pull, push, clone, tag push, remote prune, LFS, submodules, auto-fetch, provider APIs (pull requests, issues, releases, CI), and cloud AI providers (OpenAI, Anthropic, Google Gemini, GitHub Models). Local AI — Ollama, LM Studio and the embedded model — keeps working.'
+              'Block every operation that leaves this machine — fetch, pull, push, clone, tag push, remote prune, LFS, submodules, auto-fetch, provider APIs (pull requests, issues, releases, CI), and cloud AI providers (OpenAI, Anthropic, Google Gemini, GitHub Copilot). Local AI — Ollama, LM Studio and the embedded model — keeps working.'
             ),
             this.offlineMode,
             'offlineMode'
@@ -2141,9 +2769,10 @@ export class GnSettingsDialog extends LitElement {
 
           ${this.renderToggleRow(
             msg('Confirm Network Operations'),
-            msg('Ask before each git operation that contacts a remote. Background provider lookups are blocked or allowed silently — they are never prompted.'),
+            msg('Ask before each manual git operation that contacts a remote. Automatic fetches, focus fetches, and provider lookups are checked silently without prompting.'),
             this.confirmNetworkOps,
-            'confirmNetworkOps'
+            'confirmNetworkOps',
+            this.offlineMode ? msg('All remote operations are blocked while Offline Mode is enabled.') : undefined
           )}
 
           <div class="setting-row">
@@ -2153,6 +2782,7 @@ export class GnSettingsDialog extends LitElement {
             </div>
             <input
               type="text"
+              aria-label=${msg('Remote Allowlist')}
               .value=${this.remoteAllowlist.join(', ')}
               @change=${this.handleRemoteAllowlistChange}
               placeholder="github.com, gitlab.com"
@@ -2161,7 +2791,7 @@ export class GnSettingsDialog extends LitElement {
           </div>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="behavior">
           <div class="section-title">${msg('Behavior')}</div>
 
           ${this.renderToggleRow(
@@ -2201,23 +2831,10 @@ export class GnSettingsDialog extends LitElement {
             </div>
             <input
               type="number"
+              aria-label=${msg('Stale Branch Threshold')}
               min="0"
               .value=${String(this.staleBranchDays)}
               @change=${this.handleStaleBranchDaysChange}
-              style="width: 80px;"
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-label">
-              <span class="setting-name">${msg('Network Operation Timeout')}</span>
-              <span class="setting-description">${msg('Seconds before fetch/pull/push operations time out (0 to disable)')}</span>
-            </div>
-            <input
-              type="number"
-              min="0"
-              .value=${String(this.networkOperationTimeout)}
-              @change=${this.handleNetworkOperationTimeoutChange}
               style="width: 80px;"
             />
           </div>
@@ -2231,24 +2848,27 @@ export class GnSettingsDialog extends LitElement {
 
           ${this.renderToggleRow(
             msg('Native Notifications'),
-            msg('Show system notifications for background events'),
+            msg('Show system notifications for merge, rebase, cherry-pick, and revert conflicts'),
             this.showNativeNotifications,
             'showNativeNotifications'
           )}
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="ai-features">
           <div class="section-title">${msg('AI Features')}</div>
 
           <div class="setting-row">
             <div class="setting-label">
               <span class="setting-name">${msg('AI Provider')}</span>
               <span class="setting-description">
-                ${msg('Select an AI provider for commit message generation')}
+                ${msg('Select the default AI provider for commit messages, PR descriptions, reviews, and conflict assistance')}
               </span>
             </div>
             <select
+              id="ai-provider-select"
+              aria-label=${msg('AI Provider')}
               .value=${this.activeProvider || ''}
+              ?disabled=${this.savingProvider}
               @change=${(e: Event) => {
                 const value = (e.target as HTMLSelectElement).value;
                 if (value) this.handleProviderSelect(value as AiProviderType);
@@ -2277,8 +2897,37 @@ export class GnSettingsDialog extends LitElement {
             </select>
           </div>
 
+          ${(() => {
+            const activeInfo = this.getActiveProviderInfo();
+            if (!activeInfo || activeInfo.providerType === 'local_inference') return nothing;
+            const modelChoices = activeInfo.selectedModel && !activeInfo.models.includes(activeInfo.selectedModel)
+              ? [activeInfo.selectedModel, ...activeInfo.models]
+              : activeInfo.models;
+            if (modelChoices.length === 0) return nothing;
+            return html`
+              <div class="setting-row">
+                <div class="setting-label">
+                  <span class="setting-name">${msg('Default Model')}</span>
+                  <span class="setting-description">
+                    ${msg(str`Model used by ${activeInfo.name} unless overridden per task`)}
+                  </span>
+                </div>
+                <select
+                  id="ai-model-select"
+                  aria-label=${msg('Default Model')}
+                  .value=${activeInfo.selectedModel ?? ''}
+                  ?disabled=${this.savingProvider}
+                  @change=${this.handleAiModelChange}
+                >
+                  <option value="">${msg('Provider default')}</option>
+                  ${modelChoices.map((modelId) => html`<option value=${modelId}>${modelId}</option>`)}
+                </select>
+              </div>
+            `;
+          })()}
+
           ${this.aiError ? html`
-            <div class="setting-row">
+            <div class="setting-row" data-search-status="true">
               <span class="error-text">${this.aiError}</span>
             </div>
           ` : nothing}
@@ -2316,6 +2965,7 @@ export class GnSettingsDialog extends LitElement {
                 <div style="display: flex; gap: 8px; align-items: center;">
                   <input
                     type="password"
+                    aria-label=${msg(str`${provider.name} API Key`)}
                     placeholder=${provider.hasApiKey ? '••••••••' : msg('Enter API key...')}
                     .value=${this.apiKeyInputs[provider.providerType] || ''}
                     @input=${(e: Event) =>
@@ -2327,10 +2977,17 @@ export class GnSettingsDialog extends LitElement {
                   />
                   <button
                     @click=${() => this.handleSaveApiKey(provider.providerType)}
-                    ?disabled=${!this.apiKeyInputs[provider.providerType]}
+                    ?disabled=${!(this.apiKeyInputs[provider.providerType] || '').trim()}
                   >
                     ${msg('Save')}
                   </button>
+                  ${provider.hasApiKey ? html`
+                    <button
+                      @click=${() => this.handleRemoveApiKey(provider.providerType)}
+                    >
+                      ${msg('Remove')}
+                    </button>
+                  ` : nothing}
                   <button
                     @click=${() => this.handleTestProvider(provider.providerType)}
                     ?disabled=${isTesting || !provider.hasApiKey}
@@ -2359,8 +3016,14 @@ export class GnSettingsDialog extends LitElement {
           <gn-ai-routing-ledger></gn-ai-routing-ledger>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="local-ai">
           <div class="section-title">${msg('Local AI Engine')}</div>
+
+          ${this.localAiError ? html`
+            <div class="setting-row" data-search-status="true">
+              <span class="error-text">${this.localAiError}</span>
+            </div>
+          ` : nothing}
 
           ${this.systemCapabilities ? html`
             <div class="setting-row">
@@ -2408,6 +3071,15 @@ export class GnSettingsDialog extends LitElement {
               </div>
               <span class="status-indicator testing">${msg('Loading model...')}</span>
             </div>
+          ` : this.localModelStatus === 'error' ? html`
+            <div class="setting-row">
+              <div class="setting-label">
+                <span class="setting-name">${msg('Engine Status')}</span>
+              </div>
+              <span class="status-indicator" style="color: var(--error-color); background: rgba(239, 68, 68, 0.1);">
+                ${msg('Engine error')}
+              </span>
+            </div>
           ` : nothing}
 
           ${this.recommendedModel && !this.isModelDownloaded(this.recommendedModel.id) ? html`
@@ -2429,7 +3101,9 @@ export class GnSettingsDialog extends LitElement {
           ` : nothing}
 
           ${this.availableModels.map(model => {
-            const downloaded = this.isModelDownloaded(model.id);
+            const downloadedEntry = this.getDownloadedModel(model.id);
+            const hasDownloadError = downloadedEntry?.status === 'error';
+            const downloaded = Boolean(downloadedEntry && !hasDownloadError);
             const downloading = this.isModelDownloading(model.id);
             const progress = this.downloadProgress[model.id];
             return html`
@@ -2445,7 +3119,7 @@ export class GnSettingsDialog extends LitElement {
                   </div>
                   <div style="display: flex; gap: 4px;">
                     ${downloaded ? html`
-                      ${this.localModelStatus === 'ready' && this.loadedModelName === model.displayName ? html`
+                      ${this.localModelStatus === 'ready' && this.isModelLoaded(model.id) ? html`
                         <span class="status-indicator configured">${msg('Loaded')}</span>
                         <button @click=${() => this.handleUnloadModel()}>${msg('Unload')}</button>
                       ` : this.loadingModelId === model.id ? html`
@@ -2454,12 +3128,20 @@ export class GnSettingsDialog extends LitElement {
                         <span class="status-indicator">${msg('Downloaded')}</span>
                         <button
                           @click=${() => this.handleLoadModel(model.id)}
-                          ?disabled=${this.localModelStatus === 'loading'}
+                          ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId !== null}
                         >${msg('Load')}</button>
                       `}
-                      <button class="danger" @click=${() => this.handleDeleteModel(model.id)}>${msg('Delete')}</button>
+                      <button
+                        class="danger"
+                        ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId !== null}
+                        @click=${() => this.handleDeleteModel(model.id)}
+                      >${msg('Delete')}</button>
                     ` : downloading ? html`
                       <button @click=${() => this.handleCancelDownload(model.id)}>${msg('Cancel')}</button>
+                    ` : hasDownloadError ? html`
+                      <span class="status-indicator" style="color: var(--error-color); background: rgba(239, 68, 68, 0.1);">${msg('Missing file')}</span>
+                      <button @click=${() => this.handleDownloadModel(model.id)}>${msg('Redownload')}</button>
+                      <button class="danger" @click=${() => this.handleDeleteModel(model.id)}>${msg('Delete')}</button>
                     ` : html`
                       <button @click=${() => this.handleDownloadModel(model.id)}>${msg('Download')}</button>
                     `}
@@ -2490,7 +3172,11 @@ export class GnSettingsDialog extends LitElement {
                     </span>
                   </div>
                   <div style="display: flex; gap: 4px;">
-                    ${this.localModelStatus === 'ready' && this.loadedModelName === model.displayName ? html`
+                    ${model.status === 'error' ? html`
+                      <span class="status-indicator" style="color: var(--error-color); background: rgba(239, 68, 68, 0.1);">
+                        ${msg('Missing file')}
+                      </span>
+                    ` : this.localModelStatus === 'ready' && this.loadedModelName === model.displayName ? html`
                       <span class="status-indicator configured">${msg('Loaded')}</span>
                       <button @click=${() => this.handleUnloadModel()}>${msg('Unload')}</button>
                     ` : this.loadingModelId === model.id ? html`
@@ -2499,10 +3185,14 @@ export class GnSettingsDialog extends LitElement {
                       <span class="status-indicator">${msg('Downloaded')}</span>
                       <button
                         @click=${() => this.handleLoadModel(model.id)}
-                        ?disabled=${this.localModelStatus === 'loading'}
+                        ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId !== null}
                       >${msg('Load')}</button>
                     `}
-                    <button class="danger" @click=${() => this.handleDeleteModel(model.id)}>${msg('Delete')}</button>
+                    <button
+                      class="danger"
+                      ?disabled=${this.localModelStatus === 'loading' || this.loadingModelId !== null}
+                      @click=${() => this.handleDeleteModel(model.id)}
+                    >${msg('Delete')}</button>
                   </div>
                 </div>
               </div>
@@ -2521,7 +3211,7 @@ export class GnSettingsDialog extends LitElement {
           </div>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="mcp-server">
           <div class="section-title">${msg('MCP Server')}</div>
           <div class="setting-row">
             <div class="setting-label">
@@ -2539,7 +3229,7 @@ export class GnSettingsDialog extends LitElement {
                 <button
                   class="mcp-disable"
                   @click=${this.handleMcpDisable}
-                  ?disabled=${this.mcpToggling}
+                  ?disabled=${this.mcpLoading || this.mcpToggling}
                 >
                   ${msg('Disable')}
                 </button>
@@ -2547,7 +3237,7 @@ export class GnSettingsDialog extends LitElement {
               <button
                 class="mcp-toggle"
                 @click=${this.handleMcpToggle}
-                ?disabled=${this.mcpToggling}
+                ?disabled=${this.mcpLoading || this.mcpToggling}
               >
                 ${this.mcpToggling
                   ? '...'
@@ -2563,7 +3253,7 @@ export class GnSettingsDialog extends LitElement {
           ${this.mcpError ??
           (!this.mcpStatus.running && this.mcpEnabled ? this.mcpStatus.lastError : null)
             ? html`
-                <div class="setting-row">
+                <div class="setting-row" data-search-status="true">
                   <span class="error-text">
                     ${this.mcpError ?? this.mcpStatus.lastError}
                   </span>
@@ -2580,11 +3270,12 @@ export class GnSettingsDialog extends LitElement {
             </div>
             <input
               type="number"
+              aria-label=${msg('Port')}
               min="1024"
               max="65535"
               .value=${String(this.mcpPort)}
               @change=${this.handleMcpPortChange}
-              ?disabled=${this.mcpStatus.running}
+              ?disabled=${this.mcpLoading || this.mcpStatus.running || this.mcpToggling}
               style="width: 80px;"
             />
           </div>
@@ -2602,9 +3293,9 @@ export class GnSettingsDialog extends LitElement {
 
           <div class="setting-row">
             <div class="setting-label">
-              <span class="setting-name">${msg('Access Token')}</span>
+              <span class="setting-name">${msg('Shared Access Token')}</span>
               <span class="setting-description">
-                ${msg('Every MCP request must send this token. Keep it secret: anyone who has it can read the history and contents of your open repositories.')}
+                ${msg('Shared token accepted by MCP requests alongside individually issued named client tokens. Keep it secret: anyone who has it can read the history and contents of your open repositories.')}
               </span>
             </div>
             <div class="mcp-token-controls">
@@ -2665,10 +3356,10 @@ export class GnSettingsDialog extends LitElement {
           <gn-mcp-external-servers></gn-mcp-external-servers>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" id="about">
           <div class="section-title">${msg('About')}</div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-search-keywords="check for updates update version">
             <div class="version-info">
               <span class="version-text">
                 ${msg('Version:')} <span class="version-number">${this.appVersion || msg('Loading...')}</span>
@@ -2700,11 +3391,13 @@ export class GnSettingsDialog extends LitElement {
             </button>
           </div>
         </div>
-      </div>
+          </div>
 
-      <div class="footer">
-        <button class="danger" @click=${this.handleReset} ?disabled=${this.resetting}>${msg('Reset to Defaults')}</button>
-        <button class="primary" @click=${this.handleClose}>${msg('Done')}</button>
+          <div class="footer">
+            <button class="danger" @click=${this.handleReset} ?disabled=${this.resetting}>${msg('Reset to Defaults')}</button>
+            <button class="primary" @click=${this.handleClose}>${msg('Done')}</button>
+          </div>
+        </div>
       </div>
     `;
   }

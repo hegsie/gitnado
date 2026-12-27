@@ -39,6 +39,7 @@ async function panelWithVibeResult(result: Record<string, unknown>): Promise<Pan
   await el.updateComplete;
   // The whole AI section is gated on a configured provider.
   (el as any).aiAvailable = true;
+  (el as any).codeReviewAiAvailable = true;
   (el as any).vibeCheckResult = result;
   await el.updateComplete;
   return el;

@@ -57,6 +57,8 @@ export interface PaletteCommandHost {
   handleUnstageAll(): void;
   handleCreateStash(): Promise<void>;
   handleToggleSearch(): void;
+  openSettings(): void;
+  jumpToHeadInGraph(): void;
   handleRunGc(aggressive?: boolean): Promise<void>;
   handleRunFsck(): Promise<void>;
   handleRunPrune(): Promise<void>;
@@ -69,7 +71,9 @@ export interface PaletteCommandHost {
   openIntegrationStandalone(type: IntegrationType): void;
   refreshConflictDialogRepo(pinnedPath: string | null): void;
   revealCommitInGraph(oid: string): void;
+  activateRepositoryCenterPane(): void;
   toggleLeftPanel(): void;
+  toggleOutputPanel(): void;
   toggleTerminalPanel(): void;
   openNewTerminal(): void;
 }
@@ -129,7 +133,10 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
         },
         category: 'navigation',
         icon: 'commit',
-        action: shell.requiresRepository(() => shell.graphCanvas?.historyCommand(command)),
+        action: shell.requiresRepository(() => {
+          shell.activateRepositoryCenterPane();
+          shell.graphCanvas?.historyCommand(command);
+        }),
       };
     }),
     {
@@ -138,17 +145,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       category: 'navigation',
       icon: 'commit',
       action: shell.requiresRepository(() => {
-        if (shell.graphCanvas?.jumpToHead()) {
-          return;
-        }
-        // Route the miss through the shared reveal helper so the toast
-        // distinguishes loaded-but-filtered from not-loaded
-        const headOid = shell.graphCanvas?.getHeadOid();
-        if (headOid !== undefined) {
-          shell.revealCommitInGraph(headOid);
-        } else {
-          showToast('HEAD commit is not loaded in the graph', 'info', 4000);
-        }
+        shell.jumpToHeadInGraph();
       }),
     },
     {
@@ -159,9 +156,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       // The panel is rendered only inside the active-repository layout, so
       // toggling it with nothing open would flip a flag no one can see — and
       // pop the panel open on the next repository the user opened.
-      action: shell.requiresRepository(() => {
-        dialogs.setOpen('outputPanel', !dialogs.isOpen('outputPanel'));
-      }),
+      action: shell.requiresRepository(() => shell.toggleOutputPanel()),
     },
     {
       id: 'toggle-terminal',
@@ -266,7 +261,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       category: 'action',
       icon: 'settings',
       shortcut: `${mod},`,
-      action: () => { dialogs.open('settings'); },
+      action: () => shell.openSettings(),
     },
     {
       id: 'remotes',

@@ -624,18 +624,23 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
   };
 
   private async refreshAiAvailability(): Promise<void> {
-    this.aiAvailable = await aiService.isAiAvailable();
+    this.aiAvailable = await aiService.isAiAvailable('reasoning_merge');
     if (this.aiAvailable) {
       this.aiBlockedReason = '';
       return;
     }
-    const unavailable = await aiService.getAiUnavailableReason();
+    const unavailable = await aiService.getAiUnavailableReason('reasoning_merge');
     this.aiBlockedReason = unavailable?.providerSelected ? unavailable.reason : '';
   }
+
+  private readonly boundHandleSettingsChanged = (): void => {
+    void this.checkMergeToolAvailability();
+  };
 
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener('ai-settings-changed', this.boundHandleAiSettingsChanged);
+    window.addEventListener('settings-changed', this.boundHandleSettingsChanged);
     this.addEventListener('keydown', this.handleKeydown);
     if (!this.hasAttribute('tabindex')) {
       this.setAttribute('tabindex', '0');
@@ -645,6 +650,7 @@ export class GnMergeEditor extends CodeRenderMixin(LitElement) {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('ai-settings-changed', this.boundHandleAiSettingsChanged);
+    window.removeEventListener('settings-changed', this.boundHandleSettingsChanged);
     this.removeEventListener('keydown', this.handleKeydown);
   }
 

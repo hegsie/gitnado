@@ -13,11 +13,12 @@
 import { invokeCommand } from './tauri-api.ts';
 import { checkOutboundHostAllowed, isNetworkPolicyActive } from './git.service.ts';
 import {
-  getActiveAiProvider,
   getAiProviders,
   getProviderDisplayName,
   isLocalAiProvider,
+  resolveProviderForTier,
   type AiProviderType,
+  type AiTaskTier,
 } from './ai.service.ts';
 import type { CommandResult } from '../types/api.types.ts';
 
@@ -62,7 +63,7 @@ const PROVIDER_DEFAULT_ENDPOINTS: Readonly<Record<AiProviderType, string>> = {
   lm_studio: 'http://localhost:1234/v1',
   open_ai: 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
-  github_copilot: 'https://models.inference.ai.azure.com',
+  github_copilot: 'https://api.githubcopilot.com',
   google_gemini: 'https://generativelanguage.googleapis.com',
   local_inference: '',
 };
@@ -129,11 +130,12 @@ function aiBlockedResult<T>(
   return { success: false, error: { code: 'BLOCKED', message } };
 }
 
-async function checkAiNetworkAllowed<T>(): Promise<CommandResult<T> | null> {
+const COPILOT_TOKEN_EXCHANGE_URL = 'https://api.github.com/copilot_internal/v2/token';
+
+async function checkAiNetworkAllowed<T>(tier: AiTaskTier): Promise<CommandResult<T> | null> {
   if (!isNetworkPolicyActive()) return null;
 
-  const active = await getActiveAiProvider();
-  const provider = active.success ? (active.data ?? null) : null;
+  const provider = await resolveProviderForTier(tier);
   if (!provider) return null;
 
   const resolved = await resolveProviderEndpoint(provider);
@@ -141,13 +143,24 @@ async function checkAiNetworkAllowed<T>(): Promise<CommandResult<T> | null> {
   if (endpoint !== null && isLoopbackEndpoint(endpoint)) return null;
 
   const reason = await checkOutboundHostAllowed(endpoint);
-  if (!reason) return null;
-
-  return aiBlockedResult<T>(
-    reason === 'allowlist' ? 'allowlist' : 'offline',
-    provider,
-    endpoint,
-  );
+  if (reason) {
+    return aiBlockedResult<T>(
+      reason === 'allowlist' ? 'allowlist' : 'offline',
+      provider,
+      endpoint,
+    );
+  }
+  if (
+    provider === 'github_copilot' &&
+    endpoint !== null &&
+    endpointHost(endpoint) === 'api.githubcopilot.com'
+  ) {
+    const exchangeReason = await checkOutboundHostAllowed(COPILOT_TOKEN_EXCHANGE_URL);
+    if (exchangeReason) {
+      return aiBlockedResult<T>('allowlist', provider, COPILOT_TOKEN_EXCHANGE_URL);
+    }
+  }
+  return null;
 }
 
 /**
@@ -158,7 +171,7 @@ export async function reviewBranchDiff(
   baseRef: string,
   headRef?: string | null,
 ): Promise<CommandResult<AiBranchReviewResult>> {
-  const blocked = await checkAiNetworkAllowed<AiBranchReviewResult>();
+  const blocked = await checkAiNetworkAllowed<AiBranchReviewResult>('code_review');
   if (blocked) return blocked;
   return invokeCommand<AiBranchReviewResult>('review_branch_diff', {
     path,
@@ -176,7 +189,7 @@ export async function suggestCommentResolutionPatch(
   line: number | null | undefined,
   commentBody: string,
 ): Promise<CommandResult<CommentResolutionPatch>> {
-  const blocked = await checkAiNetworkAllowed<CommentResolutionPatch>();
+  const blocked = await checkAiNetworkAllowed<CommentResolutionPatch>('code_review');
   if (blocked) return blocked;
   return invokeCommand<CommentResolutionPatch>('suggest_comment_resolution_patch', {
     path,
@@ -208,7 +221,7 @@ export async function explainCiFailure(
   failureLogOrSummary: string,
   path?: string | null,
 ): Promise<CommandResult<CiFailureExplanation>> {
-  const blocked = await checkAiNetworkAllowed<CiFailureExplanation>();
+  const blocked = await checkAiNetworkAllowed<CiFailureExplanation>('code_review');
   if (blocked) return blocked;
   return invokeCommand<CiFailureExplanation>('explain_ci_failure', {
     path: path ?? null,

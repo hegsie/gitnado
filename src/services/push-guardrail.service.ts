@@ -67,23 +67,39 @@ export async function checkPushGuardrail(repoPath: string, branchOverride?: stri
 
   const scan = result.data;
   if (scan.findings.length === 0) {
-    if (scan.truncated) showToast(`${branch}: the push was too large to scan completely`, 'warning');
+    if (scan.truncated) {
+      if (blocking) {
+        showToast(
+          `Push blocked: ${branch} was too large to scan completely for secrets`,
+          'error',
+        );
+        return false;
+      }
+      return showConfirm(
+        'Push guardrail',
+        `${branch} was too large to scan completely for secrets.\n\nPush anyway?`,
+        'warning',
+      );
+    }
     return true;
   }
 
   const count = scan.findings.length;
   const what = `${count} possible secret${count === 1 ? '' : 's'}`;
   const lines = describeFindings(scan).join('\n');
+  const truncatedNote = scan.truncated
+    ? ' (scan was truncated; additional secrets may be present)'
+    : '';
   if (blocking) {
     showToast(
-      `Push blocked: ${what} in ${branch}. ${describeFindings(scan).join(' ')} Remove them (or change Settings → Agent Guardrails) and push again.`,
+      `Push blocked: ${what} in ${branch}${truncatedNote}. ${describeFindings(scan).join(' ')} Remove them (or change Settings → Agent Guardrails) and push again.`,
       'error',
     );
     return false;
   }
   return showConfirm(
     'Possible secrets in this push',
-    `${branch} would publish ${what}:\n\n${lines}\n\nPush anyway?`,
+    `${branch} would publish ${what}${truncatedNote}:\n\n${lines}\n\nPush anyway?`,
     'warning',
   );
 }

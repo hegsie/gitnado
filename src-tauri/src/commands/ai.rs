@@ -16,18 +16,14 @@ use crate::services::ai::{
 use std::collections::HashMap;
 use tauri::{command, State};
 
-/// Refuse an AI request that would leave the machine.
+/// Refuse an AI request for `tier` that would leave the machine.
 ///
-/// Only the provider CHOSEN in Settings is decided here. When nothing is
-/// chosen the request falls back to whatever is reachable, and
-/// `AiService::resolve_provider` already skips every provider the security
-/// settings forbid — so there is nothing to refuse up front, and refusing
-/// anyway would break a perfectly local fallback.
-fn guard_ai_request(service: &AiService) -> Result<()> {
-    match service.active_provider_endpoint() {
-        Some(endpoint) => crate::services::security::guard_endpoint(&endpoint),
-        None => Ok(()),
-    }
+/// Checks the explicit per-task route for `tier` when configured, falling back
+/// to the globally chosen active provider. When neither is chosen the request
+/// falls back to whatever is reachable, and `AiService::resolve_provider`
+/// already skips every provider the security settings forbid.
+fn guard_ai_request_for_tier(service: &AiService, tier: AiTaskTier) -> Result<()> {
+    service.guard_tier_network(tier)
 }
 
 /// Get list of all AI providers with their status
@@ -82,18 +78,35 @@ pub async fn set_ai_model(
         .map_err(GitnadoError::OperationFailed)
 }
 
+/// Core implementation for [`test_ai_provider`]: clones the provider handle
+/// under a short read lock, drops the lock before network policy checks and
+/// outbound verification so concurrent `AiState` writers are never blocked.
+pub(crate) async fn test_ai_provider_in(
+    state: &AiState,
+    provider_type: AiProviderType,
+) -> Result<bool> {
+    let (endpoint, provider) = {
+        let service = state.read().await;
+        let endpoint = service.endpoint_for(provider_type);
+        let provider = service
+            .provider_handle(provider_type)
+            .map_err(GitnadoError::OperationFailed)?;
+        (endpoint, provider)
+    };
+    AiService::guard_provider_endpoints(provider_type, &endpoint)?;
+    provider
+        .verify_connection()
+        .await
+        .map_err(GitnadoError::OperationFailed)
+}
+
 /// Test if a provider is available
 #[command]
 pub async fn test_ai_provider(
     state: State<'_, AiState>,
     provider_type: AiProviderType,
 ) -> Result<bool> {
-    let service = state.read().await;
-    crate::services::security::guard_endpoint(&service.endpoint_for(provider_type))?;
-    service
-        .test_provider(provider_type)
-        .await
-        .map_err(GitnadoError::OperationFailed)
+    test_ai_provider_in(&state, provider_type).await
 }
 
 /// Auto-detect available local AI providers (Ollama, LM Studio)
@@ -176,7 +189,7 @@ pub async fn generate_commit_message(
 
     // Generate message using the active provider
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, AiTaskTier::FastText)?;
     service
         .generate_commit_message(diff)
         .await
@@ -186,10 +199,13 @@ pub async fn generate_commit_message(
 /// Check if AI is available (a provider is configured and reachable, or a
 /// local model is downloaded and will be loaded on the first request)
 #[command]
-pub async fn is_ai_available(state: State<'_, AiState>) -> Result<bool> {
+pub async fn is_ai_available(state: State<'_, AiState>, tier: Option<AiTaskTier>) -> Result<bool> {
     let service = state.read().await;
-    let result = service.has_available_provider().await;
-    tracing::debug!("is_ai_available check: {}", result);
+    let result = match tier {
+        Some(t) => service.has_available_provider_for_tier(t).await,
+        None => service.has_available_provider().await,
+    };
+    tracing::debug!("is_ai_available check (tier={:?}): {}", tier, result);
     Ok(result)
 }
 
@@ -199,15 +215,25 @@ pub async fn is_ai_available(state: State<'_, AiState>) -> Result<bool> {
 /// say which provider is unavailable, because a provider chosen in Settings is
 /// never substituted with another one.
 #[command]
-pub async fn ai_unavailable_reason(state: State<'_, AiState>) -> Result<Option<AiUnavailable>> {
+pub async fn ai_unavailable_reason(
+    state: State<'_, AiState>,
+    tier: Option<AiTaskTier>,
+) -> Result<Option<AiUnavailable>> {
     let service = state.read().await;
-    Ok(service
-        .unavailable_reason()
-        .await
-        .map(|reason| AiUnavailable {
-            reason,
-            provider_selected: service.get_config().active_provider.is_some(),
-        }))
+    let (reason, provider_selected) = match tier {
+        Some(t) => (
+            service.unavailable_reason_for_tier(t).await,
+            service.has_provider_selected_for_tier(t),
+        ),
+        None => (
+            service.unavailable_reason().await,
+            service.get_config().active_provider.is_some(),
+        ),
+    };
+    Ok(reason.map(|reason| AiUnavailable {
+        reason,
+        provider_selected,
+    }))
 }
 
 /// Suggest a conflict resolution using AI
@@ -222,7 +248,7 @@ pub async fn suggest_conflict_resolution(
     context_after: Option<String>,
 ) -> Result<ConflictResolutionSuggestion> {
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, AiTaskTier::ReasoningMerge)?;
 
     // Build the user prompt with file context
     let mut user_prompt = String::new();
@@ -317,7 +343,7 @@ pub async fn generate_changelog(
     let truncated = truncate_content(&commits_text, MAX_CHANGELOG_BYTES);
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, AiTaskTier::FastText)?;
     let response = service
         .generate_text_for_feature(
             "changelog",
@@ -381,7 +407,7 @@ pub async fn explain_conflict(
     ));
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, AiTaskTier::CodeReview)?;
     let response = service
         .generate_text_for_feature(
             "conflict_explain",
@@ -431,7 +457,7 @@ pub async fn find_reflog_entry(
     let system_prompt = REFLOG_MATCH_PROMPT.replace("{query}", &query);
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, AiTaskTier::FastText)?;
     let response = service
         .generate_text_for_feature(
             "reflog_match",
@@ -537,7 +563,9 @@ pub async fn analyze_staged_changes(
     // failure is, NOT as a command error: the regex secret scan above is local
     // and already ran, and throwing its findings away because the AI half was
     // blocked would be a worse answer than saying which half ran.
-    let blocked = guard_ai_request(&service).err().map(|e| e.to_string());
+    let blocked = guard_ai_request_for_tier(&service, AiTaskTier::CodeReview)
+        .err()
+        .map(|e| e.to_string());
 
     // Both failure arms used to be dropped on the floor. A provider that had
     // stopped since the availability check, a missing model, a dead network or
@@ -651,7 +679,7 @@ pub async fn generate_pr_description(
     let system_prompt = PR_DESCRIPTION_PROMPT.replace("{title}", &title);
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, AiTaskTier::FastText)?;
     let response = service
         .generate_text_for_feature(
             "pr_description",
@@ -697,7 +725,7 @@ pub async fn suggest_commit_splits(
     let truncated = truncate_content(&diff, MAX_DIFF_BYTES);
 
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, AiTaskTier::CodeReview)?;
     let response = service
         .generate_text_for_feature(
             "commit_split",
@@ -727,7 +755,7 @@ pub async fn suggest_recompose(
     .await?;
     let truncated = truncate_content(&text, MAX_DIFF_BYTES);
     let service = state.read().await;
-    guard_ai_request(&service)?;
+    guard_ai_request_for_tier(&service, AiTaskTier::ReasoningMerge)?;
     let response = service
         .generate_text_for_feature(
             "recompose",
@@ -1102,6 +1130,33 @@ mod tests {
             serde_json::from_str::<AiProviderType>("\"openai\"").is_err(),
             "\"openai\" must not deserialize"
         );
+    }
+
+    #[test]
+    fn test_guard_ai_request_for_tier_respects_per_task_route() {
+        let _offline = crate::services::security::test_support::offline();
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = AiService::new(dir.path().to_path_buf());
+
+        // No active provider and no route -> None -> Ok(())
+        assert!(guard_ai_request_for_tier(&service, AiTaskTier::FastText).is_ok());
+
+        // Active provider is cloud (blocked offline), but FastText is routed locally -> allowed!
+        service
+            .set_active_provider(AiProviderType::Anthropic)
+            .unwrap();
+        service
+            .set_task_route(
+                AiTaskTier::FastText,
+                Some(crate::services::ai::AiTaskRoute {
+                    provider: AiProviderType::LocalInference,
+                    model: None,
+                }),
+            )
+            .unwrap();
+        assert!(guard_ai_request_for_tier(&service, AiTaskTier::FastText).is_ok());
+        // Unrouted CodeReview falls back to cloud Anthropic -> blocked offline!
+        assert!(guard_ai_request_for_tier(&service, AiTaskTier::CodeReview).is_err());
     }
 
     #[test]

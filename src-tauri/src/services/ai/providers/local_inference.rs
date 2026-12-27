@@ -55,10 +55,20 @@ fn format_prompt(arch: &str, system: &str, user: &str) -> String {
             "<start_of_turn>user\n{system}\n\n{user}<end_of_turn>\n\
              <start_of_turn>model\n"
         ),
+        "gemma4" => format!(
+            "<|turn>system\n{system}<turn|>\n\
+             <|turn>user\n{user}<turn|>\n\
+             <|turn>model\n"
+        ),
         "phi" => format!(
             "<|system|>\n{system}<|end|>\n\
              <|user|>\n{user}<|end|>\n\
              <|assistant|>\n"
+        ),
+        "qwen35" => format!(
+            "<|im_start|>system\n{system}<|im_end|>\n\
+             <|im_start|>user\n{user}<|im_end|>\n\
+             <|im_start|>assistant\n<think>\n\n</think>\n\n"
         ),
         "qwen2" | "qwen3" | "qwen" => format!(
             "<|im_start|>system\n{system}<|im_end|>\n\
@@ -188,6 +198,20 @@ impl LocalInferenceProvider {
         true
     }
 
+    /// Execute `op` while holding the status write lock so a concurrent load
+    /// cannot start while files are being removed, rejecting if a load is
+    /// currently in progress.
+    pub async fn run_while_not_loading<T, F>(&self, op: F) -> Result<T, String>
+    where
+        F: FnOnce() -> Result<T, String>,
+    {
+        let status = self.status.write().await;
+        if *status == LocalModelStatus::Loading {
+            return Err("Cannot delete a model while a model is loading".to_string());
+        }
+        op()
+    }
+
     /// Set status to error
     pub async fn set_error(&self) {
         *self.status.write().await = LocalModelStatus::Error;
@@ -304,20 +328,7 @@ impl AiProvider for LocalInferenceProvider {
 
             match engine.generate(&prompt, config.condensing_tokens).await {
                 Ok(response) => {
-                    let condensed: Vec<String> = response
-                        .lines()
-                        .map(|l| l.trim())
-                        .filter(|l| l.starts_with('-') || l.starts_with('*'))
-                        .map(|l| {
-                            let s = l
-                                .strip_prefix("- ")
-                                .or_else(|| l.strip_prefix("* "))
-                                .unwrap_or(l)
-                                .trim();
-                            format!("- {s}")
-                        })
-                        .filter(|l| l.len() > 2)
-                        .collect();
+                    let condensed = parse_condensed_bullets(&response);
 
                     // Require at least 3 bullets to accept condensing, otherwise keep originals
                     if condensed.len() >= 3 {
@@ -392,8 +403,48 @@ impl AiProvider for LocalInferenceProvider {
             .map(|m| m.architecture.as_str())
             .unwrap_or("llama");
         let prompt = format_prompt(arch, system_prompt, user_prompt);
-        engine.generate(&prompt, max_tokens.unwrap_or(512)).await
+        let raw = engine.generate(&prompt, max_tokens.unwrap_or(512)).await?;
+        Ok(strip_think_blocks(&raw))
     }
+}
+
+/// Strip `<think>...</think>` reasoning blocks (and any unclosed leading `<think>`)
+/// emitted by hybrid-reasoning models such as Qwen 3.5 before downstream parsing.
+fn strip_think_blocks(text: &str) -> String {
+    let mut remaining = text;
+    let mut out = String::with_capacity(text.len());
+    while let Some(start) = remaining.find("<think>") {
+        out.push_str(&remaining[..start]);
+        let after_open = &remaining[start + "<think>".len()..];
+        if let Some(end) = after_open.find("</think>") {
+            remaining = &after_open[end + "</think>".len()..];
+        } else {
+            // Unclosed <think> block consumed the token budget; drop it
+            return out.trim().to_string();
+        }
+    }
+    out.push_str(remaining);
+    out.trim().to_string()
+}
+
+/// Extract normalized markdown bullets from a Pass 2 condensing response after
+/// stripping any `<think>...</think>` reasoning blocks emitted by thinking models.
+fn parse_condensed_bullets(response: &str) -> Vec<String> {
+    let cleaned = strip_think_blocks(response);
+    cleaned
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| l.starts_with('-') || l.starts_with('*'))
+        .map(|l| {
+            let s = l
+                .strip_prefix("- ")
+                .or_else(|| l.strip_prefix("* "))
+                .unwrap_or(l)
+                .trim();
+            format!("- {s}")
+        })
+        .filter(|l| l.len() > 2)
+        .collect()
 }
 
 /// Extract per-file diffs from a unified diff string.
@@ -485,7 +536,8 @@ struct FileDiff {
 /// Strips preamble like "Here is the description:", bullet markers, quotes,
 /// and takes only the first meaningful line.
 fn clean_bullet_text(text: &str) -> String {
-    let text = text.trim();
+    let stripped = strip_think_blocks(text);
+    let text = stripped.trim();
 
     // Take only the first non-empty, meaningful line
     let line = text
@@ -534,7 +586,8 @@ fn clean_bullet_text(text: &str) -> String {
 /// Strips leading bullet markers, quotes, backticks, and preamble so we get
 /// a clean conventional-commit summary line.
 fn clean_summary_line(response: &str) -> String {
-    let line = response
+    let stripped = strip_think_blocks(response);
+    let line = stripped
         .lines()
         .map(|l| l.trim())
         .find(|l| !l.is_empty())
@@ -892,6 +945,70 @@ mod tests {
         fn model_meta(&self) -> Option<&LoadedModelMeta> {
             self.meta.as_ref()
         }
+    }
+
+    #[test]
+    fn test_format_prompt_architectures() {
+        let gemma4 = format_prompt("gemma4", "sys", "usr");
+        assert_eq!(
+            gemma4,
+            "<|turn>system\nsys<turn|>\n<|turn>user\nusr<turn|>\n<|turn>model\n"
+        );
+
+        let qwen35 = format_prompt("qwen35", "sys", "usr");
+        assert_eq!(
+            qwen35,
+            "<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nusr<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        );
+
+        let qwen3 = format_prompt("qwen3", "sys", "usr");
+        assert_eq!(
+            qwen3,
+            "<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nusr<|im_end|>\n<|im_start|>assistant\n"
+        );
+
+        assert!(format_prompt("gemma3", "sys", "usr").contains("<start_of_turn>model\n"));
+        assert!(format_prompt("llama", "sys", "usr").contains("<|start_header_id|>assistant"));
+        assert!(format_prompt("phi", "sys", "usr").contains("<|assistant|>"));
+        assert_eq!(
+            format_prompt("mistral", "sys", "usr"),
+            "[INST] sys\n\nusr [/INST]"
+        );
+        assert_eq!(format_prompt("other", "sys", "usr"), "sys\n\nusr");
+    }
+
+    #[test]
+    fn test_strip_think_blocks_and_cleaning() {
+        assert_eq!(
+            strip_think_blocks("<think>\nstep 1\n</think>\nAdds validation"),
+            "Adds validation"
+        );
+        assert_eq!(strip_think_blocks("<think>unclosed reasoning"), "");
+        assert_eq!(
+            clean_bullet_text("<think>\nreasoning\n</think>\nAdds validation"),
+            "Adds validation"
+        );
+        assert_eq!(
+            clean_summary_line("<think>\nreasoning\n</think>\nfeat: add validation"),
+            "feat: add validation"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_generate_commit_message_strips_qwen35_think_block() {
+        let provider = LocalInferenceProvider::new();
+        let engine =
+            MockEngine::new("<think>\nAnalyzing diff...\n</think>\nAdds request validation")
+                .with_meta(LoadedModelMeta {
+                    tier: ModelTier::Pro,
+                    architecture: "qwen35".to_string(),
+                    context_length: 8192,
+                });
+        provider.set_engine(Box::new(engine)).await;
+
+        let diff = "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,1 +1,2 @@\n+validate();";
+        let msg = provider.generate_commit_message(diff, None).await.unwrap();
+        assert_eq!(msg.summary, "Adds request validation");
     }
 
     #[tokio::test]
@@ -1500,5 +1617,19 @@ Binary files a/assets/icon.png and b/assets/icon.png differ";
     #[test]
     fn test_clean_bullet_rejects_diff_artifacts() {
         assert_eq!(clean_bullet_text("@@ -668,7 +668,51 @@ struct Foo"), "");
+    }
+
+    #[test]
+    fn test_parse_condensed_bullets_strips_think_blocks() {
+        let raw = "<think>\n- internal thought 1\n- internal thought 2\n</think>\n- Add user authentication\n* Update API routes\n- Add regression tests";
+        let bullets = parse_condensed_bullets(raw);
+        assert_eq!(
+            bullets,
+            vec![
+                "- Add user authentication",
+                "- Update API routes",
+                "- Add regression tests",
+            ]
+        );
     }
 }

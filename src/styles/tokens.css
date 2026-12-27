@@ -128,12 +128,13 @@
   --font-family-base: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
   --font-family-mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', 'Fira Code', 'Consolas', 'Monaco', monospace;
 
-  --font-size-xs: 11px;
-  --font-size-sm: 12.5px;
-  --font-size-md: 13.5px;
-  --font-size-lg: 15px;
-  --font-size-xl: 18px;
-  --font-size-2xl: 24px;
+  --base-font-size: 14px;
+  --font-size-xs: calc(var(--base-font-size, 14px) - 3px);
+  --font-size-sm: calc(var(--base-font-size, 14px) - 1.5px);
+  --font-size-md: calc(var(--base-font-size, 14px) - 0.5px);
+  --font-size-lg: calc(var(--base-font-size, 14px) + 1px);
+  --font-size-xl: calc(var(--base-font-size, 14px) + 4px);
+  --font-size-2xl: calc(var(--base-font-size, 14px) + 10px);
 
   --font-weight-normal: 400;
   --font-weight-medium: 500;

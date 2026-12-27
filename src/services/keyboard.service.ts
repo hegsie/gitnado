@@ -539,9 +539,41 @@ class KeyboardService {
       return false;
     });
 
+    const isInSettings = path.some(
+      (el) => el instanceof HTMLElement && el.tagName.toLowerCase() === 'gn-settings-dialog',
+    );
+
     if (isInInput) {
-      // Allow some shortcuts even in inputs (ones with ctrl/meta)
-      if (!e.ctrlKey && !e.metaKey) return;
+      // Allow Ctrl/Cmd shortcuts everywhere, plus Escape inside Settings form
+      // controls (search input stops propagation when clearing non-empty text).
+      if (!e.ctrlKey && !e.metaKey && !(isInSettings && e.key === 'Escape' && !e.isComposing)) {
+        return;
+      }
+    }
+
+    // Never hijack native button/tab/link activation keys (e.g. Enter on toolbar
+    // tabs or the Settings gear button) for global graph shortcuts like Enter.
+    const isInteractiveControl = path.some((el) => {
+      if (el instanceof HTMLElement) {
+        const role = el.getAttribute('role');
+        return (
+          el.tagName === 'BUTTON' ||
+          el.tagName === 'A' ||
+          el.tagName === 'SUMMARY' ||
+          role === 'tab' ||
+          role === 'button'
+        );
+      }
+      return false;
+    });
+    if (
+      isInteractiveControl &&
+      (e.key === 'Enter' || e.key === ' ') &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
+      return;
     }
 
     // Check if event originated from a component with its own keyboard handling
@@ -564,6 +596,14 @@ class KeyboardService {
     const isNavigationKey = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ', 'j', 'k', 's', 'u'].includes(e.key);
     if (isInLocalKeyboardHandler && isNavigationKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       return; // Let the local component handle it
+    }
+
+    // Settings lives as an inline center-pane tab rather than a modal overlay,
+    // so unmodified repo shortcuts (s, u, Enter, arrows, vim keys) must not
+    // steal native control activation or act on the hidden repository behind it.
+    // Escape and Ctrl/Cmd combos still pass through so closing or switching tabs works.
+    if (isInSettings && !e.ctrlKey && !e.metaKey && e.key !== 'Escape') {
+      return;
     }
 
     // The embedded terminal owns the keyboard. Ctrl+R (history search),

@@ -942,6 +942,9 @@ export class GnCommitPanel extends LitElement {
 
   // AI state
   @state() private aiAvailable: boolean = false;
+  @state() private codeReviewAiAvailable: boolean = false;
+  private aiAvailabilityToken = 0;
+  private inFlightAvailabilityCheck: Promise<void> | null = null;
   /** Why AI is unavailable — names the selected provider when it is the one at fault. */
   @state() private aiUnavailableReason: string = '';
   @state() private isGenerating: boolean = false;
@@ -994,9 +997,11 @@ export class GnCommitPanel extends LitElement {
   private unsubscribeStore?: () => void;
   private aiRetryTimer?: ReturnType<typeof setTimeout>;
   private modelCompleteUnlisten?: UnlistenFn;
+  private connectionEpoch = 0;
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
+    const epoch = ++this.connectionEpoch;
     this.loadCommitHistory();
     await this.loadTemplates();
     await this.loadConventionalTypes();
@@ -1004,6 +1009,7 @@ export class GnCommitPanel extends LitElement {
     await this.loadCommitRules();
     await this.checkAiAvailability();
     await this.loadAuthorName();
+    if (epoch !== this.connectionEpoch) return;
     // "Always sign off" seeds a fresh draft; it never overrides a choice the
     // user made on the draft in front of them, and it cannot arm a sign-off
     // this repository has no identity to write (the identity load above has
@@ -1049,15 +1055,16 @@ export class GnCommitPanel extends LitElement {
         // availability poll below still notices a model that loads later.
       });
 
-    // If AI isn't available yet, poll periodically to catch backend auto-loading
-    // a model on startup (which can take 10-30 seconds)
-    if (!this.aiAvailable && this.isConnected) {
+    // If AI isn't available yet for either tier, poll periodically to catch
+    // backend auto-loading or an external local provider coming online
+    if ((!this.aiAvailable || !this.codeReviewAiAvailable) && this.isConnected) {
       this.startAiAvailabilityPolling();
     }
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.connectionEpoch++;
     document.removeEventListener('click', this._onDocumentClick);
     window.removeEventListener('trigger-amend', this.boundHandleTriggerAmend);
     window.removeEventListener('ai-settings-changed', this.boundHandleAiSettingsChanged);
@@ -1065,7 +1072,10 @@ export class GnCommitPanel extends LitElement {
     window.removeEventListener('git-identity-changed', this.boundHandleIdentityChanged);
     safeUnlisten(this.modelCompleteUnlisten);
     this.modelCompleteUnlisten = undefined;
-    if (this.aiRetryTimer) clearTimeout(this.aiRetryTimer);
+    if (this.aiRetryTimer) {
+      clearTimeout(this.aiRetryTimer);
+      this.aiRetryTimer = undefined;
+    }
     this.unsubscribeStore?.();
   }
 
@@ -1144,14 +1154,22 @@ export class GnCommitPanel extends LitElement {
 
   /** Poll for AI availability until it becomes available or we give up. */
   private startAiAvailabilityPolling(): void {
+    if (this.aiRetryTimer) {
+      clearTimeout(this.aiRetryTimer);
+      this.aiRetryTimer = undefined;
+    }
+    const epoch = this.connectionEpoch;
     let attempts = 0;
     const maxAttempts = 12; // ~60 seconds total (5s × 12)
     console.log('[gn-commit-panel] Starting AI availability polling');
     const poll = async () => {
+      this.aiRetryTimer = undefined;
+      if (epoch !== this.connectionEpoch) return;
       attempts++;
       console.log(`[gn-commit-panel] Poll attempt ${attempts}/${maxAttempts}`);
       await this.checkAiAvailability();
-      if (this.aiAvailable) {
+      if (epoch !== this.connectionEpoch) return;
+      if (this.aiAvailable && this.codeReviewAiAvailable) {
         console.log('[gn-commit-panel] AI became available!');
         return;
       }
@@ -1205,20 +1223,34 @@ export class GnCommitPanel extends LitElement {
     }
   }
 
-  private async checkAiAvailability(): Promise<void> {
-    try {
-      this.aiAvailable = await aiService.isAiAvailable();
+  private checkAiAvailability(): Promise<void> {
+    const token = ++this.aiAvailabilityToken;
+    const run = (async () => {
+      const [fastAvailable, reviewAvailable] = await Promise.all([
+        aiService.isAiAvailable('fast_text'),
+        aiService.isAiAvailable('code_review'),
+      ]);
+      if (token !== this.aiAvailabilityToken) {
+        await this.inFlightAvailabilityCheck;
+        return;
+      }
+      this.aiAvailable = fastAvailable;
+      this.codeReviewAiAvailable = reviewAvailable;
       // A selected provider is never substituted, so "unavailable" usually means
       // that one provider is unreachable rather than nothing being configured.
       // Carry the reason so the tooltip can say which provider needs attention.
-      this.aiUnavailableReason = this.aiAvailable
+      const unavailableReason = fastAvailable
         ? ''
-        : ((await aiService.getAiUnavailableReason())?.reason ?? '');
+        : ((await aiService.getAiUnavailableReason('fast_text'))?.reason ?? '');
+      if (token !== this.aiAvailabilityToken) {
+        await this.inFlightAvailabilityCheck;
+        return;
+      }
+      this.aiUnavailableReason = unavailableReason;
       console.log('[gn-commit-panel] checkAiAvailability:', this.aiAvailable);
-    } catch {
-      this.aiAvailable = false;
-      this.aiUnavailableReason = '';
-    }
+    })();
+    this.inFlightAvailabilityCheck = run;
+    return run;
   }
 
   private loadCommitHistory(): void {
@@ -2199,7 +2231,7 @@ export class GnCommitPanel extends LitElement {
 
       <div class="ai-checks">
         <div class="check-buttons">
-          ${this.aiAvailable && this.stagedCount > 0 ? html`
+          ${this.codeReviewAiAvailable && this.stagedCount > 0 ? html`
             <button
               class="check-btn"
               @click=${this.handleVibeCheck}
@@ -2235,7 +2267,7 @@ export class GnCommitPanel extends LitElement {
           </button>
         </div>
 
-        ${this.aiAvailable && this.stagedCount > 0 && this.vibeCheckResult ? html`
+        ${this.codeReviewAiAvailable && this.stagedCount > 0 && this.vibeCheckResult ? html`
             <div class="vibe-result ${this.vibeCheckResult.riskLevel}">
               <div class="vibe-summary" @click=${() => { this.showVibeDetails = !this.showVibeDetails; }}>
                 <span class="risk-badge ${this.vibeCheckResult.riskLevel}">${this.vibeCheckResult.riskLevel}</span>
@@ -2261,7 +2293,7 @@ export class GnCommitPanel extends LitElement {
             </div>
           ` : nothing}
 
-        ${this.aiAvailable && this.stagedCount > 0 && this.splitSuggestion?.shouldSplit ? html`
+        ${this.codeReviewAiAvailable && this.stagedCount > 0 && this.splitSuggestion?.shouldSplit ? html`
             <div class="split-result">
               <div class="split-header" @click=${() => { this.showSplitDetails = !this.showSplitDetails; }}>
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.25a.25.25 0 0 1 .25-.25h5.5a.25.25 0 0 1 .25.25v5.5a.25.25 0 0 1-.25.25h-5.5a.25.25 0 0 1-.25-.25v-5.5z"/></svg>
