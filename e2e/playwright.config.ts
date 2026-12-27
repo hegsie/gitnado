@@ -38,7 +38,9 @@ export default defineConfig({
   ],
 
   webServer: {
-    command: 'npm run dev',
+    // CI tests a prebuilt bundle (see e2e/vite.config.ts); locally the dev
+    // server gives live reload and can be reused between runs.
+    command: process.env.CI ? 'npm run serve:e2e' : 'npm run dev',
     url: 'http://localhost:1420',
     reuseExistingServer: !process.env.CI,
     timeout: 120000,

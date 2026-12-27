@@ -7,7 +7,7 @@ export default tseslint.config(
     // src/i18n/generated/ is written by `npm run localize:build`; it is
     // committed so the app builds without the localization toolchain, but it is
     // machine output and nobody edits it, so it is not linted.
-    ignores: ['node_modules/', 'dist/', 'src-tauri/', 'src/i18n/generated/'],
+    ignores: ['node_modules/', 'dist/', 'e2e/dist/', 'src-tauri/', 'src/i18n/generated/'],
   },
   {
     files: ['src/**/*.ts'],
