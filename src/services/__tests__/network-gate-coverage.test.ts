@@ -335,7 +335,7 @@ const LOCAL_COMMANDS = new Set([
   'get_custom_actions', 'get_diff', 'get_diff_tool', 'get_diff_with_options',
   'get_editor_config', 'get_fetch_remote', 'get_fetch_status', 'get_file_at_commit',
   'get_file_blame', 'get_file_blame_ignoring_revisions', 'add_blame_ignored_revision',
-  'get_file_diff', 'get_file_history', 'get_file_hunks', 'get_file_log',
+  'get_file_diff', 'get_file_history', 'get_file_hunks', 'get_file_log', 'get_line_history',
   'get_file_path_for_copy', 'get_git_config', 'get_gitattributes', 'get_gitflow_config',
   'get_gitignore', 'get_gitignore_templates', 'get_global_account', 'get_global_accounts',
   'get_global_accounts_by_type', 'get_gpg_config', 'get_gpg_keys', 'get_hook', 'get_hooks',

@@ -146,6 +146,8 @@ function setupDefaultMocks(opts: {
         return diff;
       case 'get_commit_file_diff':
         return diff;
+      case 'get_line_history':
+        return [];
       case 'read_file_content':
         if (opts.readFails) throw opts.readFails;
         return opts.fileContent ?? 'file content here';
@@ -164,7 +166,7 @@ function setupDefaultMocks(opts: {
 
 async function renderDiffView(props: {
   file?: StatusEntry | null;
-  commitFile?: { commitOid: string; filePath: string } | null;
+  commitFile?: { commitOid: string; filePath: string; parentOid?: string } | null;
   hasPartialStaging?: boolean;
 } = {}): Promise<GnDiffView> {
   const file = props.file !== undefined ? props.file : makeStatusEntry();
@@ -223,6 +225,50 @@ describe('gn-diff-view', () => {
     settingsStore.getState().setDiffIgnoreWhitespace('none');
     settingsStore.getState().setDiffContextLines(3);
     localStorage.removeItem('gitnado-diff-word-wrap');
+  });
+
+  it('opens line history with the correct working and historical sides', async () => {
+    const working = await renderDiffView();
+    (working as unknown as { selectedLines: Set<string> }).selectedLines = new Set(['0-0', '0-1', '0-2']);
+    const added = working.shadowRoot!.querySelector('.line.code-addition') as HTMLElement;
+    added.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    await working.updateComplete;
+    [...working.shadowRoot!.querySelectorAll<HTMLButtonElement>('.context-menu-item')]
+      .find((button) => button.textContent?.includes('Show line history'))!.click();
+    await working.updateComplete;
+    const dialog = working.shadowRoot!.querySelector('gn-line-history-dialog')!;
+    expect(dialog.target).to.deep.equal({
+      path: REPO_PATH, filePath: 'src/main.ts', revision: null, source: 'worktree', startLine: 1, endLine: 2,
+    });
+
+    setupDefaultMocks({ diff: makeDiffFile({ oldPath: 'src/old.ts' }) });
+    const committed = await renderDiffView({ file: null, commitFile: { commitOid: 'abc', filePath: 'src/main.ts', parentOid: 'parent' } });
+    (committed as unknown as { selectedLines: Set<string> }).selectedLines = new Set(['0-1', '0-2', '0-3', '9-9']);
+    const deleted = committed.shadowRoot!.querySelector('.line.code-deletion') as HTMLElement;
+    deleted.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    await committed.updateComplete;
+    [...committed.shadowRoot!.querySelectorAll<HTMLButtonElement>('.context-menu-item')]
+      .find((button) => button.textContent?.includes('Show line history'))!.click();
+    await committed.updateComplete;
+    expect(committed.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.deep.equal({
+      path: REPO_PATH, filePath: 'src/old.ts', revision: 'parent', source: 'commit', startLine: 2, endLine: 3,
+    });
+    committed.shadowRoot!.querySelector('gn-line-history-dialog')!.dispatchEvent(new CustomEvent('close'));
+    await committed.updateComplete;
+    expect(committed.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
+    const view = committed as unknown as {
+      contextMenu: { line: DiffLine | null; hunk: DiffHunk | null };
+      handleLineHistory: () => void;
+    };
+    view.contextMenu = { ...view.contextMenu, line: null };
+    view.handleLineHistory();
+    view.contextMenu = {
+      ...view.contextMenu,
+      line: makeDiffLine({ oldLineNo: null, newLineNo: null }),
+      hunk: makeDiffHunk(),
+    };
+    view.handleLineHistory();
+    expect(committed.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
   });
 
   describe('async diff context pinning', () => {
@@ -3019,6 +3065,53 @@ describe('gn-diff-view', () => {
       const patch = (el as unknown as { buildSelectedLinesPatch: () => string }).buildSelectedLinesPatch();
       // No change selected → empty patch, and certainly no stray marker.
       expect(patch).to.not.contain('No newline at end of file');
+    });
+  });
+
+  describe('moved code highlighting', () => {
+    function movedDiff(extra: DiffLine[] = []): DiffFile {
+      return makeDiffFile({
+        hunks: [makeDiffHunk({ lines: [
+          makeDiffLine({ content: 'a substantial piece of moved code', origin: 'deletion', oldLineNo: 2, newLineNo: null }),
+          makeDiffLine({ content: 'a substantial piece of moved code', origin: 'addition', oldLineNo: null, newLineNo: 12 }),
+          ...extra,
+        ] })],
+      });
+    }
+
+    async function setMovedMode(el: GnDiffView, value: string): Promise<void> {
+      const select = el.shadowRoot!.querySelector<HTMLSelectElement>('select[aria-label="Moved code highlighting"]')!;
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+    }
+
+    it('highlights moved lines in unified and split views and can be disabled', async () => {
+      setupDefaultMocks({ diff: movedDiff() });
+      const el = await renderDiffView();
+      expect(el.shadowRoot!.querySelector('.moved-from')).to.be.null;
+      await setMovedMode(el, 'zebra');
+      expect(el.shadowRoot!.querySelectorAll('.line.moved-from')).to.have.length(1);
+      expect(el.shadowRoot!.querySelectorAll('.line.moved-to')).to.have.length(1);
+      (el.shadowRoot!.querySelector('[title="Split view"]') as HTMLButtonElement).click();
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelectorAll('.split-line.moved-from')).to.have.length(1);
+      expect(el.shadowRoot!.querySelectorAll('.split-line.moved-to')).to.have.length(1);
+      await setMovedMode(el, 'dimmed-zebra');
+      expect(el.shadowRoot!.querySelectorAll('.moved-dimmed')).to.have.length(2);
+      await setMovedMode(el, 'off');
+      expect(el.shadowRoot!.querySelector('.moved-from')).to.be.null;
+    });
+
+    it('highlights visible moved lines in virtualized diffs', async () => {
+      const padding = Array.from({ length: 5100 }, (_, i) =>
+        makeDiffLine({ content: `context ${i}`, origin: 'context', oldLineNo: 100 + i, newLineNo: 100 + i }));
+      setupDefaultMocks({ diff: movedDiff(padding) });
+      const el = await renderDiffView();
+      await setMovedMode(el, 'zebra');
+      expect(el.shadowRoot!.querySelector('.diff-virtualized-container')).to.not.be.null;
+      expect(el.shadowRoot!.querySelector('.line.moved-from')).to.not.be.null;
+      expect(el.shadowRoot!.querySelector('.line.moved-to')).to.not.be.null;
     });
   });
 

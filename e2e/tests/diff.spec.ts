@@ -82,6 +82,32 @@ test.describe('Diff View Content', () => {
     const diffView = page.locator('gn-diff-view');
     await expect(diffView).toBeVisible();
   });
+
+  test('highlights moved blocks in unified and split views', async ({ page }) => {
+    await injectCommandMock(page, {
+      get_file_diff: {
+        path: 'src/main.ts', oldPath: null, status: 'modified',
+        isBinary: false, isImage: false, imageType: null, additions: 1, deletions: 1,
+        hunks: [{
+          header: '@@ -1,2 +10,2 @@', oldStart: 1, oldLines: 2, newStart: 10, newLines: 2,
+          lines: [
+            { content: 'a substantial piece of moved code', origin: 'deletion', oldLineNo: 2, newLineNo: null },
+            { content: 'a substantial piece of moved code', origin: 'addition', oldLineNo: null, newLineNo: 12 },
+          ],
+        }],
+      },
+    });
+    await rightPanel.openFileDiff('src/main.ts');
+    const diff = page.locator('gn-diff-view');
+    await diff.getByLabel('Moved code highlighting').selectOption('zebra');
+    await expect(diff.locator('.line.moved-from')).toHaveCount(1);
+    await expect(diff.locator('.line.moved-to')).toHaveCount(1);
+    await diff.getByTitle('Split view').click();
+    await expect(diff.locator('.split-line.moved-from')).toHaveCount(1);
+    await expect(diff.locator('.split-line.moved-to')).toHaveCount(1);
+    await diff.getByLabel('Moved code highlighting').selectOption('off');
+    await expect(diff.locator('.moved-from, .moved-to')).toHaveCount(0);
+  });
 });
 
 test.describe('Binary Files', () => {
@@ -440,6 +466,21 @@ test.describe('Diff View - Text Content Verification', () => {
     const deletionLines = page.locator('gn-diff-view .line.code-deletion');
     const delCount = await deletionLines.count();
     expect(delCount).toBeGreaterThan(0);
+  });
+
+  test('opens history for a selected diff line', async ({ page }) => {
+    await injectCommandMock(page, {
+      get_line_history: [{ oid: 'abc123456', author: 'Alice', date: '2025-01-01', subject: 'Earlier change', patch: '+line' }],
+    });
+    await startCommandCapture(page);
+    await rightPanel.getUnstagedFile('src/app.ts').click();
+    await page.locator('gn-diff-view .line.code-addition').first().click({ button: 'right' });
+    await page.locator('gn-diff-view .context-menu-item', { hasText: 'Show line history' }).click();
+    await expect(page.locator('gn-line-history-dialog')).toContainText('Earlier change');
+    const calls = await findCommand(page, 'get_line_history');
+    expect(calls.at(-1)?.args).toMatchObject({
+      filePath: 'src/app.ts', source: 'worktree', revision: null, startLine: 2, endLine: 2,
+    });
   });
 
   test('should show hunk header in diff view', async ({ page }) => {

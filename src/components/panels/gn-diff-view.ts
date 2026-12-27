@@ -3,6 +3,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import { codeStyles } from '../../styles/code-styles.ts';
 import * as gitService from '../../services/git.service.ts';
+import type { LineHistoryTarget } from '../../services/git.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import { showConfirm } from '../../services/dialog.service.ts';
 import {
@@ -22,10 +23,13 @@ import {
   isWhitespaceOnlyChange,
   type InlineDiffSegment,
 } from '../../utils/diff-utils.ts';
+import { findMovedLines, type MovedLine } from '../../utils/moved-lines.ts';
 import './gn-image-diff.ts';
+import '../dialogs/gn-line-history-dialog.ts';
 import { DiffVirtualScrollManager, DIFF_LINE_HEIGHT, type VisibleRange } from './diff-virtual-scroll.ts';
 
 type DiffViewMode = 'unified' | 'split';
+type MovedMode = 'off' | 'zebra' | 'dimmed-zebra';
 
 export interface CommitDiffTarget {
   commitOid: string;
@@ -189,6 +193,17 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
         overflow: hidden;
         font-family: var(--font-family-mono);
         font-size: var(--font-size-xs);
+      }
+
+      .moved-from, .moved-to { --moved-strength: 27%; }
+      .moved-odd { --moved-strength: 40%; }
+      .moved-dimmed { --moved-strength: 12%; }
+      .moved-dimmed.moved-odd { --moved-strength: 20%; }
+      .moved-from, .moved-from .line-content, .moved-from .split-line-content {
+        background: color-mix(in srgb, var(--color-error) var(--moved-strength), var(--color-bg-primary));
+      }
+      .moved-to, .moved-to .line-content, .moved-to .split-line-content {
+        background: color-mix(in srgb, var(--color-info) var(--moved-strength), var(--color-bg-primary));
       }
 
       .header {
@@ -1067,6 +1082,9 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   @state() private loading = false;
   @state() private error: string | null = null;
   @state() private viewMode: DiffViewMode = 'unified';
+  @state() private movedMode: MovedMode = 'off';
+  private movedDiff: DiffFile | null = null;
+  private movedLines = new Map<DiffLine, MovedLine>();
   // Word wrap is an app setting (Settings > Diff); the toolbar button below is
   // the same preference, not a second one.
   @state() private wordWrap: boolean = settingsStore.getState().wordWrap;
@@ -1092,6 +1110,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
   private saveContextChanged = false;
   @state() private contextMenu: DiffContextMenuState = { visible: false, x: 0, y: 0, line: null, hunk: null };
   @state() private selectedLines: Set<LineKey> = new Set();
+  @state() private lineHistoryTarget: LineHistoryTarget | null = null;
   @state() private lineSelectionMode = false;
   @state() private currentHunkIndex = 0;
   @state() private activeLineIndex: number | null = null;
@@ -1344,7 +1363,10 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
           (previousCommitFile?.commitOid !== this.commitFile?.commitOid ||
             previousCommitFile?.parentOid !== this.commitFile?.parentOid ||
             previousCommitFile?.filePath !== this.commitFile?.filePath));
-      if (editContextChanged) this.editRequestId++;
+      if (editContextChanged) {
+        this.editRequestId++;
+        this.lineHistoryTarget = null;
+      }
 
       const replacedExistingContext =
         (changedProperties.has('file') && changedProperties.get('file') !== null) ||
@@ -2633,6 +2655,38 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     this.contextMenu = { visible: true, x, y, line, hunk };
   }
 
+  private handleLineHistory(): void {
+    const { line, hunk } = this.contextMenu;
+    if (!line || !hunk || !this.diff || !this.repositoryPath) return;
+    const isOld = line.newLineNo == null;
+    const number = isOld ? line.oldLineNo : line.newLineNo;
+    if (number == null) return;
+    const hunkIndex = this.diff.hunks.indexOf(hunk);
+    const lineIndex = hunk.lines.indexOf(line);
+    const selected = this.selectedLines.has(this.getLineKey(hunkIndex, lineIndex));
+    const numbers = [number];
+    if (selected) {
+      for (const key of this.selectedLines) {
+        const [hunkId, lineId] = key.split('-').map(Number);
+        const candidate = this.diff.hunks[hunkId]?.lines[lineId];
+        const value = isOld ? candidate?.oldLineNo : candidate?.newLineNo;
+        if (value != null) numbers.push(value);
+      }
+    }
+    const commit = this.commitFile;
+    const staged = this.file?.isStaged ?? false;
+    const source = commit ? 'commit' : isOld ? (staged ? 'commit' : 'index') : (staged ? 'index' : 'worktree');
+    this.lineHistoryTarget = {
+      path: this.repositoryPath,
+      filePath: isOld ? (this.diff.oldPath ?? this.diff.path) : this.diff.path,
+      revision: commit ? (isOld ? (commit.parentOid ?? `${commit.commitOid}^`) : commit.commitOid) : null,
+      source,
+      startLine: Math.min(...numbers),
+      endLine: Math.max(...numbers),
+    };
+    this.contextMenu = { ...this.contextMenu, visible: false };
+  }
+
   private async handleContextCopyLine(): Promise<void> {
     const line = this.contextMenu.line;
     if (!line) return;
@@ -2878,6 +2932,18 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
     `;
   }
 
+  private getMovedClass(line: DiffLine): string {
+    if (this.movedMode === 'off' || !this.diff) return '';
+    if (this.movedDiff !== this.diff) {
+      this.movedDiff = this.diff;
+      this.movedLines = findMovedLines(this.diff.hunks);
+    }
+    const moved = this.movedLines.get(line);
+    return moved
+      ? `moved-${moved.direction} moved-${moved.stripe} ${this.movedMode === 'dimmed-zebra' ? 'moved-dimmed' : ''}`
+      : '';
+  }
+
   /**
    * Render one row of the virtualized diff. Rows carry the same staging
    * affordances as the hunk view (per-hunk Stage/Unstage buttons, line
@@ -2918,7 +2984,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
     return html`
       <div
-        class="line ${lineClass} ${isSelected ? 'selected' : ''}"
+        class="line ${lineClass} ${this.getMovedClass(line)} ${isSelected ? 'selected' : ''}"
         style="min-height: ${DIFF_LINE_HEIGHT}px; line-height: ${DIFF_LINE_HEIGHT}px;"
         @contextmenu=${(e: MouseEvent) => {
           if (hunk) this.handleLineContextMenu(e, line, hunk);
@@ -2994,7 +3060,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
     return html`
       <div
-        class="line ${lineClass} ${isSelected ? 'selected' : ''} ${isActiveLine ? 'active-line' : ''}"
+        class="line ${lineClass} ${this.getMovedClass(line)} ${isSelected ? 'selected' : ''} ${isActiveLine ? 'active-line' : ''}"
         @contextmenu=${(e: MouseEvent) => this.handleLineContextMenu(e, line, hunk)}
         @click=${handleClick}
       >
@@ -3156,6 +3222,11 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
     // Find whitespace-only pairs for this hunk
     const wsPairs = findWhitespaceOnlyPairs(hunk.lines);
+    for (const [from, to] of wsPairs) {
+      if (this.getMovedClass(hunk.lines[from]) || this.getMovedClass(hunk.lines[to])) {
+        wsPairs.delete(from);
+      }
+    }
     const skipIndices = new Set(wsPairs.values());
 
     return html`
@@ -3215,7 +3286,8 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
           const del = deletions.shift() ?? null;
           const add = additions.shift() ?? null;
 
-          if (del && add && isWhitespaceOnlyChange(del.line.content, add.line.content)) {
+          if (del && add && !this.getMovedClass(del.line) && !this.getMovedClass(add.line)
+            && isWhitespaceOnlyChange(del.line.content, add.line.content)) {
             const segments = computeInlineWhitespaceDiff(del.line.content, add.line.content);
             splitLines.push({
               left: del.line,
@@ -3367,7 +3439,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
     return html`
       <div
-        class="split-line ${lineClass} ${isSelected ? 'selected' : ''}"
+        class="split-line ${lineClass} ${this.getMovedClass(line)} ${isSelected ? 'selected' : ''}"
         @contextmenu=${(e: MouseEvent) => this.handleLineContextMenu(e, line, sl.hunk)}
         @click=${handleClick}
       >
@@ -3480,6 +3552,7 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
 
     return html`
       <div class="context-menu" style="left: ${x}px; top: ${y}px">
+        <button class="context-menu-item" @click=${this.handleLineHistory}>Show line history</button>
         <button class="context-menu-item" @click=${this.handleContextCopySelection}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -3738,6 +3811,20 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
             : nothing}
           <div class="diff-option">
             <select
+              aria-label="Moved code highlighting"
+              title="Highlight exact moved code blocks"
+              .value=${this.movedMode}
+              @change=${(event: Event) => {
+                this.movedMode = (event.target as HTMLSelectElement).value as MovedMode;
+              }}
+            >
+              <option value="off">Moved: Off</option>
+              <option value="zebra">Moved: Zebra</option>
+              <option value="dimmed-zebra">Moved: Dimmed zebra</option>
+            </select>
+          </div>
+          <div class="diff-option">
+            <select
               id="diff-ignore-whitespace"
               class="diff-whitespace-select"
               aria-label="Whitespace handling"
@@ -3843,6 +3930,8 @@ export class GnDiffView extends CodeRenderMixin(LitElement) {
       ${this.renderSelectionActions()}
       ${this.viewMode === 'split' ? this.renderSplitView() : this.renderUnifiedView()}
       ${this.renderContextMenu()}
+      <gn-line-history-dialog .target=${this.lineHistoryTarget}
+        @close=${() => { this.lineHistoryTarget = null; }}></gn-line-history-dialog>
     `;
   }
 
