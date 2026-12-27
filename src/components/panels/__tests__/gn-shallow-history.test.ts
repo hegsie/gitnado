@@ -127,6 +127,8 @@ describe('shallow history actions', () => {
   for (const [target, provider, config, token] of [
     ['/backup', 'github', { type: 'github' }, undefined],
     ['http://github.com/org/project', 'github', { type: 'github' }, undefined],
+    ['https://bitbucket.org/team/project', 'bitbucket', { type: 'bitbucket' }, 'account-token'],
+    ['https://api.bitbucket.org/team/project', 'bitbucket', { type: 'bitbucket' }, 'account-token'],
     ['https://gitlab.example/org/project', 'github', { type: 'github' }, undefined],
     ['https://gitlab.example/org/project', 'gitlab', { type: 'github' }, undefined],
     ['https://gitlab.example/org/project', 'gitlab', { type: 'gitlab', instanceUrl: 'https://else.example' }, undefined],

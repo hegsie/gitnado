@@ -1080,14 +1080,14 @@ pub async fn list_tracked_files(path: String) -> Result<Vec<String>> {
     .await
 }
 
-fn supports_sha256_git(version: &str) -> bool {
+pub(super) fn git_at_least_2(version: &str, required_minor: u32) -> bool {
     let Some(version) = version.strip_prefix("git version ") else {
         return false;
     };
     let mut parts = version.split('.');
     let major = parts.next().and_then(|part| part.parse::<u32>().ok());
     let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
-    matches!((major, minor), (Some(major), Some(minor)) if major > 2 || (major == 2 && minor >= 29))
+    matches!((major, minor), (Some(major), Some(minor)) if major > 2 || (major == 2 && minor >= required_minor))
 }
 
 fn require_sha256_git(version: std::io::Result<std::process::Output>) -> Result<()> {
@@ -1097,8 +1097,7 @@ fn require_sha256_git(version: std::io::Result<std::process::Output>) -> Result<
         )
     };
     let version = version.map_err(|_| unavailable())?;
-    if !version.status.success() || !supports_sha256_git(&String::from_utf8_lossy(&version.stdout))
-    {
+    if !version.status.success() || !git_at_least_2(&String::from_utf8_lossy(&version.stdout), 29) {
         return Err(unavailable());
     }
     Ok(())
@@ -1353,7 +1352,7 @@ mod tests {
             "git version 2.50.1.windows.1",
             "git version 3.0.0",
         ] {
-            assert!(supports_sha256_git(version));
+            assert!(git_at_least_2(version, 29));
         }
         for version in [
             "git version 2.28.0",
@@ -1363,7 +1362,7 @@ mod tests {
             "git version bad.1",
             "unknown",
         ] {
-            assert!(!supports_sha256_git(version));
+            assert!(!git_at_least_2(version, 29));
         }
     }
 

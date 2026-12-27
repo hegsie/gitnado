@@ -220,6 +220,8 @@ the selected commit or changing branches. Classic is the default.
   
 - **Software**:
   - Git 2.20+ (automatically uses system Git installation)
+  - Deepen and Fetch Full History require Git 2.31+. SHA-256 initialization
+    requires Git 2.29+ and pushing SHA-256 branches requires Git 2.32+.
   - Starting a mailbox import requires `git am --empty=keep` support to preserve empty commits.
     If a patch stops without unmerged files, inspect `git am --show-current-patch`, apply and stage
     the changes manually, then choose **Review mailbox → Continue Mailbox**. Skip and Abort can

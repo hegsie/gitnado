@@ -154,6 +154,7 @@ async function historyToken(path: string, remote: string, url: string): Promise<
   const host = cloneUrlHost(url);
   if (!host || !cloneUrlIsCredentialSafe(url)) return undefined;
   const provider = host === 'github.com' ? 'github'
+    : host === 'bitbucket.org' || host.endsWith('.bitbucket.org') ? 'bitbucket'
     : host === 'dev.azure.com' || host === 'ssh.dev.azure.com' || host.endsWith('.visualstudio.com')
       ? 'azure-devops' : 'gitlab';
   const { account, repoSpecific } = await resolveRepoAccount(path, provider, remote, url);

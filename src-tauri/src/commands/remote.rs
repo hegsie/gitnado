@@ -620,6 +620,27 @@ fn history_config_value<'a>(entry: &'a git2::ConfigEntry<'_>, field: &str) -> Re
     }
 }
 
+fn require_transport_git(minor: u32, operation: &str) -> Result<()> {
+    let output = crate::utils::create_command("git")
+        .arg("--version")
+        .output()?;
+    check_transport_git(
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        minor,
+        operation,
+    )
+}
+
+fn check_transport_git(success: bool, version: &str, minor: u32, operation: &str) -> Result<()> {
+    if success && super::repository::git_at_least_2(version, minor) {
+        return Ok(());
+    }
+    Err(GitnadoError::OperationFailed(format!(
+        "{operation} requires Git 2.{minor} or newer. Update Git and retry."
+    )))
+}
+
 fn shallow_command(
     path: &str,
     depth: Option<u32>,
@@ -648,6 +669,8 @@ fn shallow_command(
             "Repository is already unshallow".to_string(),
         ));
     }
+    // Git 2.31 introduced the command-scoped GIT_CONFIG_COUNT entries below.
+    require_transport_git(31, "Fetching shallow history")?;
     let flag = depth.map_or_else(|| "--unshallow".to_string(), |n| format!("--deepen={n}"));
     let mut command = crate::utils::create_command("git");
     if let (Some(token), Some(_)) = (fetch.token, fetch.remote_url) {
@@ -1223,6 +1246,17 @@ mod tests {
         fetch(None);
         assert_eq!(repo.refname_to_id(upstream).unwrap(), tip);
         assert_eq!(repo.refname_to_id(local).unwrap(), tip);
+    }
+
+    #[test]
+    fn transport_versions_gate_command_config_and_global_isolation() {
+        for minor in [31, 32] {
+            let old = format!("git version 2.{}.0", minor - 1);
+            let current = format!("git version 2.{minor}.0.windows.1");
+            assert!(check_transport_git(true, &old, minor, "Operation").is_err());
+            assert!(check_transport_git(false, &current, minor, "Operation").is_err());
+            check_transport_git(true, &current, minor, "Operation").unwrap();
+        }
     }
 
     #[test]

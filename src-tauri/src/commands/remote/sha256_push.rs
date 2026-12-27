@@ -93,7 +93,7 @@ fn forward_pre_push(
         &bridge,
         r#"#!/bin/sh
 unset GIT_DIR GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_INDEX_FILE GIT_COMMON_DIR
-unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GITNADO_GIT_TOKEN
+unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GITNADO_GIT_TOKEN GITNADO_GIT_USERNAME
 cd "$GITNADO_PUSH_ROOT" || exit 1
 test -x "$GITNADO_PUSH_HOOK" || exit 0
 exec "$GITNADO_PUSH_HOOK" "$GITNADO_PUSH_REMOTE" "$2"
@@ -118,6 +118,8 @@ pub(super) fn publish(
     credential: Option<super::PushCredential>,
     monitor: &TransferMonitor,
 ) -> Result<()> {
+    // Older Git silently ignores GIT_CONFIG_GLOBAL and could rewrite the URL.
+    super::super::require_transport_git(32, "Pushing SHA-256 branches")?;
     let root = repo.workdir().unwrap_or(repo.path());
     let remote = repo.find_remote(name)?;
     let reference = format!("refs/heads/{branch}");
@@ -242,7 +244,24 @@ mod tests {
     fn scoped_helper_preserves_other_hosts_and_transport_policy() {
         let settings = b"credential.helper\n!f() { echo username=other; echo password=other; }; f\0protocol.file.allow\nnever\0core.askpass\nask\0http.sslverify\0http.followredirects\ntrue\0remote.destination.url\nignored\0";
         let directory = tempfile::tempdir().unwrap();
-        for (host, expected) in [("example.test", "fixture"), ("other.test", "other")] {
+        for (destination, host, token, user, expected) in [
+            ("example.test", "example.test", "fixture", "git", "fixture"),
+            ("example.test", "other.test", "fixture", "other", "other"),
+            (
+                "bitbucket.org",
+                "bitbucket.org",
+                "oauth",
+                "x-token-auth",
+                "oauth",
+            ),
+            (
+                "bitbucket.org",
+                "bitbucket.org",
+                "bbapp:alice:app:pass",
+                "alice",
+                "app:pass",
+            ),
+        ] {
             let mut cmd = create_command("git");
             cmd.env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "")
@@ -254,14 +273,15 @@ mod tests {
             apply_settings(
                 settings,
                 &mut cmd,
-                "https://example.test/project",
-                Some("fixture"),
+                &format!("https://{destination}/project"),
+                Some(token),
             )
             .unwrap();
             let mut child = cmd.spawn().unwrap();
             writeln!(child.stdin.take().unwrap(), "protocol=https\nhost={host}\n").unwrap();
             let out = child.wait_with_output().unwrap();
             assert!(out.status.success());
+            assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("username={user}")));
             assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("password={expected}")));
         }
         let mut cmd = create_command("git");

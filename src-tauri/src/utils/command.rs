@@ -779,18 +779,19 @@ pub(crate) fn append_token_credential_helper(
         return;
     };
 
-    cmd.env("GITNADO_GIT_TOKEN", token);
+    let (username, password) =
+        crate::services::credentials_service::token_credential_for(remote_url, None, token);
+    cmd.env("GITNADO_GIT_USERNAME", username);
+    cmd.env("GITNADO_GIT_TOKEN", password);
     cmd.env("GIT_CONFIG_COUNT", (offset + 2).to_string());
     cmd.env(format!("GIT_CONFIG_KEY_{offset}"), &key);
     cmd.env(format!("GIT_CONFIG_VALUE_{offset}"), "");
     cmd.env(format!("GIT_CONFIG_KEY_{}", offset + 1), &key);
-    // `git` as the username matches the git2 path's fallback; every provider we
-    // support authenticates a token as the password and ignores the username.
     // The token stays in the environment and never enters the URL, so it cannot
     // leak into .git/config, the reflog, or a git error message.
     cmd.env(
         format!("GIT_CONFIG_VALUE_{}", offset + 1),
-        "!f() { echo username=git; echo \"password=$GITNADO_GIT_TOKEN\"; }; f",
+        "!f() { printf 'username=%s\\npassword=%s\\n' \"$GITNADO_GIT_USERNAME\" \"$GITNADO_GIT_TOKEN\"; }; f",
     );
 }
 
