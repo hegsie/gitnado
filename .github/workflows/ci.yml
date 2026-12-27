@@ -17,8 +17,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
+  native:
+    uses: ./.github/workflows/native-changes.yml
+
   lint-frontend:
     name: Lint Frontend
     runs-on: ubuntu-latest
@@ -51,6 +55,8 @@ jobs:
         run: npm run test:contract
 
   lint-backend:
+    needs: native
+    if: needs.native.outputs.required != 'false'
     name: Lint Backend
     runs-on: ubuntu-22.04
 
@@ -115,6 +121,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
   test-backend:
+    needs: native
+    if: needs.native.outputs.required != 'false'
     name: Test Backend
     runs-on: ubuntu-22.04
 
@@ -156,7 +164,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           prefix-key: ubuntu-22.04
-          env-vars: ImageOS CMAKE_VERSION
+          env-vars: ImageOS CMAKE_VERSION CARGO_PROFILE_TEST_DEBUG
 
       - name: Install npm dependencies
         run: npm ci
@@ -176,6 +184,8 @@ jobs:
   # verified by hand. This job is what makes "it works on macOS" a claim CI
   # can check.
   test-backend-macos:
+    needs: native
+    if: needs.native.outputs.required != 'false'
     name: Test Backend (macOS)
     runs-on: macos-latest
 
@@ -203,7 +213,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           prefix-key: macos-latest
-          env-vars: ImageOS CMAKE_VERSION
+          env-vars: ImageOS CMAKE_VERSION CARGO_PROFILE_TEST_DEBUG
 
       - name: Install npm dependencies
         run: npm ci
@@ -221,6 +231,8 @@ jobs:
   # behaviour was only ever verified by hand. This job is what makes
   # "it works on Windows" a claim CI can check.
   test-backend-windows:
+    needs: native
+    if: needs.native.outputs.required != 'false'
     name: Test Backend (Windows)
     runs-on: windows-latest
 
@@ -248,7 +260,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           prefix-key: windows-latest
-          env-vars: ImageOS CMAKE_VERSION
+          env-vars: ImageOS CMAKE_VERSION CARGO_PROFILE_TEST_DEBUG
+
+      - name: Set up compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.23.0
 
       - name: Install npm dependencies
         run: npm ci
@@ -258,6 +275,11 @@ jobs:
 
       - name: Run tests
         working-directory: src-tauri
+        env:
+          CARGO_INCREMENTAL: '0'
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: 'on'
+          SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
         run: cargo test
 
   test-frontend:

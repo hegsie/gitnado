@@ -1,0 +1,5 @@
+{
+  "build": {
+    "beforeBundleCommand": "node .github/scripts/release-gate.mjs"
+  }
+}
