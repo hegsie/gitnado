@@ -94,6 +94,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # Restore on PRs, but reserve the cache budget for reusable main builds.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           prefix-key: ubuntu-22.04
           env-vars: ImageOS CMAKE_VERSION
@@ -151,6 +153,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           prefix-key: ubuntu-22.04
           env-vars: ImageOS CMAKE_VERSION
@@ -197,6 +200,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           prefix-key: macos-latest
           env-vars: ImageOS CMAKE_VERSION
@@ -241,6 +245,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           prefix-key: windows-latest
           env-vars: ImageOS CMAKE_VERSION
@@ -283,7 +288,11 @@ jobs:
         run: npm test
 
   test-e2e:
-    name: Test E2E
+    name: Test E2E (${{ matrix.shard }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
 
     steps:
@@ -307,13 +316,13 @@ jobs:
           npx playwright install --with-deps chromium
 
       - name: Run E2E tests
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: e2e/playwright-report/
           retention-days: 14
 
