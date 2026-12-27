@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::models::diff::{get_image_type, is_image_file};
 use crate::models::{DiffFile, DiffHunk, DiffLine, DiffLineOrigin, FileStatus};
 
+pub mod blame_ignore;
 pub mod comparison;
 
 /// Apply whitespace and algorithm options to a git2::DiffOptions

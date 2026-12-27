@@ -187,6 +187,29 @@ export async function getFileBlame(
   });
 }
 
+export async function getFileBlameIgnoringRevisions(
+  repoPath: string,
+  filePath: string,
+  commitOid?: string,
+  startLine?: number,
+  endLine?: number,
+): Promise<CommandResult<BlameResult>> {
+  return invokeCommand<BlameResult>("get_file_blame_ignoring_revisions", {
+    path: repoPath,
+    filePath,
+    commitOid,
+    startLine,
+    endLine,
+  });
+}
+
+export async function addBlameIgnoredRevision(
+  path: string,
+  commitOid: string,
+): Promise<CommandResult<boolean>> {
+  return invokeCommand<boolean>("add_blame_ignored_revision", { path, commitOid });
+}
+
 /**
  * Get image versions for comparison (old and new base64-encoded data)
  */

@@ -597,6 +597,8 @@ pub fn run() {
             commands::diff::comparison::get_commit_file_diff,
             commands::diff::get_commits_stats,
             commands::diff::get_file_blame,
+            commands::diff::blame_ignore::get_file_blame_ignoring_revisions,
+            commands::diff::blame_ignore::add_blame_ignored_revision,
             commands::diff::comparison::get_image_versions,
             commands::refs::get_refs_by_commit,
             commands::describe::describe,
