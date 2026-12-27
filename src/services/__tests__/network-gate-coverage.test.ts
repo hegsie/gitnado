@@ -308,7 +308,7 @@ const LOCAL_COMMANDS = new Set([
   'bundle_list_heads', 'bundle_unbundle', 'bundle_verify', 'cancel_clone', 'check_ignore',
   'check_ignore_verbose', 'checkout', 'checkout_file_from_branch', 'checkout_file_from_commit',
   'checkout_with_autostash', 'cherry_pick', 'cherry_pick_from_branch', 'cherry_pick_range',
-  'clean_all', 'clean_files', 'commit_merge', 'compare_branches', 'continue_cherry_pick',
+  'clean_all', 'clean_files', 'commit_merge', 'compare_branches', 'compare_ranges', 'continue_cherry_pick',
   'continue_rebase', 'continue_revert', 'convert_file_encoding', 'create_archive',
   'create_branch', 'create_commit', 'create_orphan_branch', 'create_patch', 'create_stash',
   'create_tag', 'deinit_submodule', 'delete_alias', 'delete_branch', 'delete_branch_rule',

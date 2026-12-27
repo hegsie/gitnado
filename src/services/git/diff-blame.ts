@@ -596,6 +596,27 @@ export async function compareBranches(
   });
 }
 
+export interface RangeDiffSide {
+  position: number;
+  oid: string;
+}
+
+export interface RangeDiffEntry {
+  old: RangeDiffSide | null;
+  new: RangeDiffSide | null;
+  change: '=' | '!' | '<' | '>';
+  subject: string;
+  metaDiff: string;
+}
+
+export async function compareRanges(
+  path: string,
+  oldRange: string,
+  newRange: string,
+): Promise<CommandResult<RangeDiffEntry[]>> {
+  return invokeCommand<RangeDiffEntry[]>('compare_ranges', { path, oldRange, newRange });
+}
+
 // ============================================================================
 // External Diff Tool
 // ============================================================================

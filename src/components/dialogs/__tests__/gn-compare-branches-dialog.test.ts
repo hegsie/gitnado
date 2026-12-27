@@ -151,6 +151,38 @@ describe('gn-compare-branches-dialog', () => {
     installMock();
   });
 
+  it('opens the commit series view from the dialog and preselected options', async () => {
+    const el = await makeDialog();
+    await openAndSettle(el, { baseRef: 'main', compareRef: 'feature', rangeDiff: true });
+    const panel = el.shadowRoot!.querySelector('gn-range-diff');
+    expect(panel).not.to.be.null;
+    await panel!.updateComplete;
+    expect((panel!.shadowRoot!.querySelector('input') as HTMLInputElement).value)
+      .to.equal('main..feature@{1}');
+    const toggle = [...el.shadowRoot!.querySelectorAll('button')]
+      .find((button) => button.textContent?.includes('Hide commit series comparison'))!;
+    toggle.click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('gn-range-diff')).to.be.null;
+    toggle.click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('gn-range-diff')).not.to.be.null;
+  });
+
+  it('switches an already-open comparison to commit series mode', async () => {
+    const el = await makeDialog();
+    await openAndSettle(el, 'feature');
+    el.open({ baseRef: 'main', compareRef: 'feature', rangeDiff: true });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('gn-range-diff')).not.to.be.null;
+    el.open();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('gn-range-diff')).not.to.be.null;
+    el.open('feature');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('gn-range-diff')).to.be.null;
+  });
+
   it('fills both pickers from get_branches and preselects the requested compare ref', async () => {
     const el = await makeDialog();
     await openAndSettle(el, 'feature');

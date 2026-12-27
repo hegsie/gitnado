@@ -1044,6 +1044,7 @@ pub fn run() {
             commands::signature::get_signing_config,
             // Branch comparison
             commands::compare::compare_branches,
+            commands::range_diff::compare_ranges,
             // External diff tool
             commands::difftool::get_diff_tool,
             commands::difftool::set_diff_tool,

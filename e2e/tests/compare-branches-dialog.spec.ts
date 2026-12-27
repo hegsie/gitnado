@@ -63,6 +63,41 @@ test.describe('Compare Branches Dialog', () => {
     await expect(page.locator(`${DIALOG} #base-ref-select`)).toBeVisible();
   });
 
+  test('compares commit series from a branch context menu', async ({ page }) => {
+    await page.evaluate(() => {
+      const internals = (window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+        rangeDiffArgs?: unknown;
+      });
+      const original = internals.__TAURI_INTERNALS__.invoke;
+      internals.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+        if (cmd === 'compare_ranges') {
+          internals.rangeDiffArgs = args;
+          return Promise.resolve([{
+            old: { position: 1, oid: 'abc1234' },
+            new: { position: 1, oid: 'def5678' },
+            change: '!',
+            subject: 'Update feature',
+            metaDiff: '-before\n+after\n',
+          }]);
+        }
+        return original(cmd, args);
+      };
+    });
+    const leftPanel = new LeftPanelPage(page);
+    await leftPanel.openBranchContextMenu('feature/test');
+    await page.locator('.context-menu-item', { hasText: 'Compare commit series' }).click();
+    const panel = page.locator(`${DIALOG} gn-range-diff`);
+    await expect(panel).toBeVisible();
+    await expect(panel.getByLabel('Old range')).toHaveValue('main..feature/test@{1}');
+    await panel.getByLabel('Old range').fill('main..feature/test@{2}');
+    await panel.getByRole('button', { name: 'Compare commit series' }).click();
+    await expect(panel).toContainText('Modified');
+    await expect(panel.locator('pre')).toHaveText('-before\n+after\n');
+    expect(await page.evaluate(() => (window as unknown as { rangeDiffArgs?: unknown }).rangeDiffArgs))
+      .toMatchObject({ oldRange: 'main..feature/test@{2}', newRange: 'main..feature/test' });
+  });
+
   test('shows ahead/behind, commits and changed files for a comparison', async ({ page }) => {
     await openFromContextMenu(page, 'feature/test');
 
