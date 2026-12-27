@@ -465,6 +465,8 @@ const SHELL_OUT_SUBCOMMANDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   push_to_multiple_remotes: ['push'],
   deepen_repository: ['fetch'],
   unshallow_repository: ['fetch'],
+  deepen_repository_with_progress: ['fetch'],
+  unshallow_repository_with_progress: ['fetch'],
   // merge.rs
   execute_interactive_rebase: ['rebase'],
   // tags.rs — retagging a signed tag goes through the CLI

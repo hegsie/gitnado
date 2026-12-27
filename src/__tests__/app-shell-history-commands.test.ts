@@ -118,6 +118,23 @@ describe('app-shell history commands', () => {
     expect(() => routes.handleAppMenuAction('history-forward')).not.to.throw();
   });
 
+  it('shows shallow-history actions only while the active repository is shallow', async () => {
+    const shell = await fixture<AppShell>(html`<gn-app-shell></gn-app-shell>`);
+    open('first');
+    await waitUntil(() => shell.activeRepository?.repository.path === '/history/first');
+    await shell.updateComplete;
+    expect(shell.shadowRoot!.querySelector('gn-shallow-history')).to.be.null;
+    const repo = shell.activeRepository!.repository;
+    repositoryStore.getState().updateActiveRepository({ ...repo, isShallow: true });
+    await waitUntil(() => !!shell.shadowRoot!.querySelector('gn-shallow-history'));
+    const banner = shell.shadowRoot!.querySelector('gn-shallow-history') as HTMLElement & {
+      repositoryPath: string;
+    };
+    expect(banner.repositoryPath).to.equal('/history/first');
+    repositoryStore.getState().updateActiveRepository({ ...repo, isShallow: false });
+    await waitUntil(() => !shell.shadowRoot!.querySelector('gn-shallow-history'));
+  });
+
   it('synchronises the marked view across keyboard commands, tab changes, rebinds and closing', async () => {
     const shell = await fixture<AppShell>(html`<gn-app-shell></gn-app-shell>`);
     const routes = shell as unknown as CommandRoutes;

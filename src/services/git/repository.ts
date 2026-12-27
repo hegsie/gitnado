@@ -153,12 +153,15 @@ export async function getCloneFilterInfo(
 export async function deepenRepository(
   path: string,
   depth: number,
+  operationId?: string,
 ): Promise<CommandResult<void>> {
   if (!await checkNetworkPermission('deepen', path)) {
     return blockedResult();
   }
   return surfaceBackendRefusal(
-    await invokeCommand<void>("deepen_repository", { path, depth }),
+    operationId
+      ? await invokeCommand<void>("deepen_repository_with_progress", { path, depth, operationId })
+      : await invokeCommand<void>("deepen_repository", { path, depth }),
   );
 }
 
@@ -166,12 +169,15 @@ export async function deepenRepository(
  * like {@link deepenRepository}. */
 export async function unshallowRepository(
   path: string,
+  operationId?: string,
 ): Promise<CommandResult<void>> {
   if (!await checkNetworkPermission('unshallow', path)) {
     return blockedResult();
   }
   return surfaceBackendRefusal(
-    await invokeCommand<void>("unshallow_repository", { path }),
+    operationId
+      ? await invokeCommand<void>("unshallow_repository_with_progress", { path, operationId })
+      : await invokeCommand<void>("unshallow_repository", { path }),
   );
 }
 

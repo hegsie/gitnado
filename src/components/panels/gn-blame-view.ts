@@ -2,7 +2,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import { codeStyles } from '../../styles/code-styles.ts';
-import { getFileBlame } from '../../services/git.service.ts';
+import { addBlameIgnoredRevision, getFileBlame, getFileBlameIgnoringRevisions } from '../../services/git.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import { formatRelativeTime } from '../../utils/format.ts';
 import { CodeRenderMixin } from '../../mixins/code-render-mixin.ts';
@@ -91,6 +91,13 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
         color: var(--color-text-primary);
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .ignore-revisions-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         white-space: nowrap;
       }
 
@@ -435,6 +442,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
   @state() private error: string | null = null;
   @state() private contextMenu: BlameContextMenuState = { visible: false, x: 0, y: 0, group: null, line: null };
   @state() private blameHistory: BlameHistoryEntry[] = [];
+  @state() private ignoreRevisions = false;
 
   private handleDocumentClick = (): void => {
     if (this.contextMenu.visible) {
@@ -495,6 +503,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
     const repoPath = this.repositoryPath;
     const filePath = this.activeFilePath;
     const commitOid = this.activeCommitOid ?? undefined;
+    const ignoreRevisions = this.ignoreRevisions;
 
     this.isLoading = true;
     this.error = null;
@@ -504,7 +513,9 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
       await this.initCodeLanguage(filePath);
       if (seq !== this.loadSeq) return;
 
-      const result = await getFileBlame(repoPath, filePath, commitOid);
+      const result = ignoreRevisions
+        ? await getFileBlameIgnoringRevisions(repoPath, filePath, commitOid)
+        : await getFileBlame(repoPath, filePath, commitOid);
       if (seq !== this.loadSeq) return;
 
       if (result.success && result.data) {
@@ -647,6 +658,36 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
     this.handleBlamePriorCommit(group);
   }
 
+  private handleIgnoreRevisionsChange(e: Event): void {
+    this.ignoreRevisions = (e.target as HTMLInputElement).checked;
+    void this.loadBlame();
+  }
+
+  private async handleContextIgnoreCommit(): Promise<void> {
+    const group = this.contextMenu.group;
+    if (!group || group.isUncommitted) return;
+    this.contextMenu = { ...this.contextMenu, visible: false };
+    const repoPath = this.repositoryPath;
+    const result = await addBlameIgnoredRevision(repoPath, group.commitOid);
+    if (repoPath !== this.repositoryPath) return;
+    if (!result.success) {
+      showToast(result.error!.message, 'error');
+      return;
+    }
+    showToast(result.data ? 'Added commit to ignored revisions' : 'Commit is already ignored', 'success');
+    this.ignoreRevisions = true;
+    void this.loadBlame();
+  }
+
+  private renderIgnoreRevisionsToggle() {
+    return html`
+      <label class="ignore-revisions-toggle" title="Ignore revisions listed in Git configuration and .git-blame-ignore-revs">
+        <input type="checkbox" .checked=${this.ignoreRevisions} @change=${this.handleIgnoreRevisionsChange}>
+        Ignore revisions
+      </label>
+    `;
+  }
+
   private async handleContextCopyHash(): Promise<void> {
     const group = this.contextMenu.group;
     if (!group || group.isUncommitted) return;
@@ -724,6 +765,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
               ← Back
             </button>
           ` : nothing}
+          ${this.renderIgnoreRevisionsToggle()}
           <button class="close-btn" @click=${this.handleClose} title="Close">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -777,6 +819,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
             Latest
           </button>
         ` : nothing}
+        ${this.renderIgnoreRevisionsToggle()}
         <button class="close-btn" @click=${this.handleClose} title="Close blame view (Esc)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -893,6 +936,9 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
               Blame prior commit
             </button>
           ` : nothing}
+          <button class="context-menu-item blame-ignore-menu-item" @click=${this.handleContextIgnoreCommit}>
+            Add commit to ignored revisions
+          </button>
           <button class="context-menu-item" @click=${this.handleContextCopyHash}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
