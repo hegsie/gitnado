@@ -63,6 +63,7 @@ pub mod refs;
 pub mod remote;
 pub mod repo_scan;
 pub mod repository;
+pub mod rerere;
 pub mod restack;
 pub mod rewrite;
 pub mod search;

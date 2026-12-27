@@ -107,6 +107,7 @@ rust-ini = "=0.21.3"
 
 [dev-dependencies]
 tempfile = "3"
+tauri = { version = "2", features = ["test"] }
 # Runs the libgit2 config isolation before libtest starts a single thread.
 # git2 documents the search-path setters as mutating process-global state with
 # no thread-safety, needing external synchronisation against every other use of

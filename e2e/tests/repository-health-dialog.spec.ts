@@ -60,6 +60,35 @@ test.describe('Repository Health Dialog - Statistics', () => {
     expect(statCount).toBeGreaterThan(0);
   });
 
+  test('manages recorded conflict resolutions from repository health', async ({ page }) => {
+    await startCommandCaptureWithMocks(page, {
+      get_rerere_state: {
+        commonDir: '/tmp/test-repo/.git',
+        enabled: true,
+        autoUpdate: false,
+        paths: ['src/conflict.ts'],
+        resolutions: [{ id: '0123456789abcdef', resolved: true }],
+        diff: '-old\n+new',
+      },
+      set_rerere_setting: null,
+      run_rerere_action: null,
+    });
+    await openHealthDialog(page);
+    const health = page.locator('gn-repository-health-dialog');
+    await expect(health.getByText('src/conflict.ts')).toBeVisible();
+    await expect(health.locator('.rerere-diff')).toContainText('+new');
+    await health.getByLabel('Automatically stage reused resolutions').click();
+    await expect.poll(async () => (await findCommand(page, 'set_rerere_setting')).length).toBe(1);
+    expect((await findCommand(page, 'set_rerere_setting'))[0].args).toMatchObject({
+      path: '/tmp/test-repo', autoUpdate: true, enabled: true,
+    });
+    await health.getByRole('button', { name: 'Forget' }).click();
+    await expect.poll(async () => (await findCommand(page, 'run_rerere_action')).length).toBe(1);
+    expect((await findCommand(page, 'run_rerere_action'))[0].args).toMatchObject({
+      path: '/tmp/test-repo', action: 'forget', filePath: 'src/conflict.ts',
+    });
+  });
+
   test('should show total objects count', async ({ page }) => {
     await openHealthDialog(page);
 
