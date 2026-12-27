@@ -80,6 +80,16 @@ describe('gn-welcome repository open', () => {
     expect(repositoryStore.getState().openRepositories.length).to.equal(0);
   });
 
+  it('shows the reftable diagnostic without opening the repository', async () => {
+    mockResponses['open_repository'] = () => {
+      throw new Error('This repository uses reftable reference storage, which this version of Gitnado cannot open.');
+    };
+    const el = document.createElement('gn-welcome') as HTMLElement;
+    await (el as any).openRepoByPath('/reftable');
+    expect(uiStore.getState().toasts[0].message).to.include('reftable reference storage');
+    expect(repositoryStore.getState().openRepositories).to.have.length(0);
+  });
+
   it('toasts when the open throws after the command succeeds', async () => {
     mockResponses['open_repository'] = (args) => mockRepoPayload(args.path as string);
     const el = document.createElement('gn-welcome') as HTMLElement;

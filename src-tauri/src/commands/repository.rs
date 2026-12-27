@@ -30,6 +30,20 @@ pub struct CloneFilterInfo {
     pub promisor_remote: Option<String>,
 }
 
+fn has_reftable_refs(path: &Path) -> bool {
+    create_command("git")
+        .arg("-C")
+        .arg(path)
+        .args(["config", "--local", "--get", "extensions.refStorage"])
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .eq_ignore_ascii_case("reftable")
+        })
+}
+
 /// Open an existing repository
 #[command]
 pub async fn open_repository(path: String) -> Result<Repository> {
@@ -40,7 +54,15 @@ pub async fn open_repository(path: String) -> Result<Repository> {
             return Err(GitnadoError::RepositoryNotFound(path.display().to_string()));
         }
 
-        let repo = git2::Repository::open(path)?;
+        let repo = match git2::Repository::open(path) {
+            Ok(repo) => repo,
+            Err(_) if has_reftable_refs(path) => {
+                return Err(GitnadoError::OperationFailed(
+                    "This repository uses reftable reference storage, which this version of Gitnado cannot open. Use Git to work with it, or consult Git's reference migration documentation before converting it to the files format.".into(),
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        };
         // Hooks run without Gitnado; opening the repo is when a fixed hook
         // script can reach an existing install.
         crate::commands::agent_hooks::upgrade_managed_script_quietly(&repo);
@@ -1118,6 +1140,82 @@ mod tests {
     use super::*;
     use crate::test_utils::TestRepo;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn reftable_repositories_get_an_actionable_diagnostic() {
+        let parent = TempDir::new().unwrap();
+        let root = parent.path().join("repo");
+        let init = create_command("git")
+            .args(["init", "--ref-format=reftable"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        if !init.status.success() {
+            let error = String::from_utf8_lossy(&init.stderr);
+            assert!(
+                error.contains("unknown option") || error.contains("unknown ref storage format"),
+                "{error}"
+            );
+            return;
+        }
+        assert!(has_reftable_refs(&root));
+        let commit = create_command("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ])
+            .output()
+            .unwrap();
+        assert!(commit.status.success());
+        let branch = create_command("git")
+            .current_dir(&root)
+            .args(["branch", "feature"])
+            .output()
+            .unwrap();
+        assert!(branch.status.success());
+        let refs = create_command("git")
+            .current_dir(&root)
+            .args(["branch", "--list", "feature"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&refs.stdout).contains("feature"));
+        let error = open_repository(root.to_string_lossy().into_owned())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("reftable reference storage"));
+        assert!(error.to_string().contains("Git"));
+
+        let worktree = parent.path().join("linked");
+        let result = create_command("git")
+            .current_dir(&root)
+            .arg("worktree")
+            .arg("add")
+            .arg(&worktree)
+            .arg("feature")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert!(has_reftable_refs(&worktree));
+        let error = open_repository(worktree.to_string_lossy().into_owned())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("reftable reference storage"));
+        assert!(!has_reftable_refs(parent.path()));
+        assert!(open_repository(parent.path().display().to_string())
+            .await
+            .is_err());
+        let ordinary = TestRepo::with_initial_commit();
+        assert!(!has_reftable_refs(&ordinary.path));
+        assert!(open_repository(ordinary.path_str()).await.is_ok());
+        assert!(!has_reftable_refs(Path::new("invalid\0path")));
+    }
 
     /// Feeds a canned transcript in small pieces so `drain_clone_stderr` has to
     /// cope with reads that split a progress update mid-line, exactly as a real
