@@ -13,7 +13,7 @@ import { expect, fixture, html } from '@open-wc/testing';
 import type { GnRepositoryHealthDialog } from '../gn-repository-health-dialog.ts';
 import { resetMaintenanceLocks, tryAcquireMaintenance, releaseMaintenance } from '../../../utils/maintenance-confirms.ts';
 import { isRefOpRunning, subscribeRefOps } from '../../../utils/ref-lock.ts';
-import '../gn-repository-health-dialog.ts';
+import { rerereUpdateError } from '../gn-repository-health-dialog.ts';
 
 const repo = '/repo-a';
 const state = {
@@ -43,6 +43,13 @@ function button(el: GnRepositoryHealthDialog, text: string): HTMLButtonElement {
 }
 
 describe('repository health rerere', () => {
+  it('uses a fallback when an update error has no message', () => {
+    expect(rerereUpdateError(undefined)).to.equal('Could not update recorded resolutions');
+    expect(rerereUpdateError({})).to.equal('Could not update recorded resolutions');
+    expect(rerereUpdateError({ message: 'detail' })).to.equal('detail');
+    expect(rerereUpdateError({ message: '' })).to.equal('');
+  });
+
   beforeEach(() => {
     calls.length = 0;
     resetMaintenanceLocks();

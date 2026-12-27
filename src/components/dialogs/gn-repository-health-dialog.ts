@@ -40,6 +40,10 @@ interface HealthStats {
   latestCommitDate: number | null;
 }
 
+export function rerereUpdateError(error: { message?: string } | undefined): string {
+  return error?.message ?? 'Could not update recorded resolutions';
+}
+
 @customElement('gn-repository-health-dialog')
 export class GnRepositoryHealthDialog extends LitElement {
   static styles = [
@@ -552,7 +556,7 @@ export class GnRepositoryHealthDialog extends LitElement {
         ? await gitService.runRerereAction(path, change.action, change.filePath)
         : await gitService.setRerereSetting(path, change.autoUpdate, change.enabled);
       if (!result.success) {
-        showToast(result.error?.message ?? 'Could not update recorded resolutions', 'error');
+        showToast(rerereUpdateError(result.error), 'error');
         return;
       }
       await this.loadRerere();
