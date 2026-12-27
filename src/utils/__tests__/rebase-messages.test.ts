@@ -28,6 +28,13 @@ describe('rebasedOntoMessage', () => {
     expect(rebasedOntoMessage('main')).to.equal('Rebased onto main');
     expect(rebasedOntoMessage('main', null)).to.equal('Rebased onto main');
   });
+
+  it('names dependent refs updated by the rebase', () => {
+    expect(rebasedOntoMessage('main', 1, ['refs/heads/stack'])).to.equal(
+      'Rebased onto main, skipped 1 commit(s) already applied upstream; updated refs/heads/stack'
+    );
+    expect(rebasedOntoMessage('main', 0, [])).to.equal('Rebased onto main');
+  });
 });
 
 describe('skippedCommitsSuffix', () => {

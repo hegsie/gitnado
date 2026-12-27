@@ -418,7 +418,7 @@ describe('app-shell ref context menu handlers (integration)', () => {
     it('names the skipped commits in the success toast', async () => {
       mockInvoke = async (command: string) => {
         if (command === 'plugin:dialog|message') return 'Ok';
-        if (command === 'rebase') return 2;
+        if (command === 'rebase') return { skipped: 2, updatedRefs: [] };
         return null;
       };
 

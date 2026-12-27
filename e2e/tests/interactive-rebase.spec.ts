@@ -222,6 +222,23 @@ test.describe('Interactive Rebase Dialog', () => {
     expect(rebaseCommands.length).toBeGreaterThan(0);
   });
 
+  test('updates dependent branches when selected and reports them', async ({ page }) => {
+    await injectCommandMock(page, {
+      execute_interactive_rebase: { paused: false, updatedRefs: ['refs/heads/stack'] },
+    });
+    await startCommandCapture(page);
+    await page.locator('gn-branch-list li.branch-item[title*="feature"]').click({ button: 'right' });
+    await page.locator('.context-menu-item', { hasText: 'Interactive rebase onto this' }).click();
+    const select = page.locator('gn-interactive-rebase-dialog select[aria-label="Update dependent branches"]');
+    await expect(select).toHaveValue('config');
+    await select.selectOption('enabled');
+    await page.locator('gn-interactive-rebase-dialog .btn-primary', { hasText: 'Start Rebase' }).first().click();
+    await waitForCommand(page, 'execute_interactive_rebase');
+    const commands = await findCommand(page, 'execute_interactive_rebase');
+    expect(commands[0].args).toMatchObject({ updateRefs: true });
+    await expect(page.locator('gn-toast, .toast', { hasText: 'updated refs/heads/stack' }).first()).toBeVisible();
+  });
+
   test('should show stats for dropped and reworded commits', async ({ page }) => {
     // Open dialog
     const developBranch = page.locator('gn-branch-list li.branch-item[title*="feature"]');

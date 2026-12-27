@@ -23,7 +23,7 @@ import { containsDeepActiveElement } from '../../utils/focus.ts';
 // and report the refusal, so the operation stays serialized; only the
 // affordance stays live.
 import { tryAcquireRefOp, releaseRefOp } from '../../utils/ref-lock.ts';
-import { REBASE_PAUSED_MESSAGE, skippedCommitsSuffix } from '../../utils/rebase-messages.ts';
+import { REBASE_PAUSED_MESSAGE, skippedCommitsSuffix, updatedRefsSuffix } from '../../utils/rebase-messages.ts';
 
 /**
  * Context threaded through a conflicted git-flow finish so the dialog can COMPLETE
@@ -1352,7 +1352,7 @@ export class GnConflictResolutionDialog extends LitElement {
             showToast(result.error?.message ?? 'Failed to continue rebase', 'error');
             return;
           }
-          completionSuffix = skippedCommitsSuffix(result.data);
+          completionSuffix = skippedCommitsSuffix(result.data?.skipped) + updatedRefsSuffix(result.data?.updatedRefs);
           break;
         case 'cherry-pick':
           result = await gitService.continueCherryPick({ path: this.repositoryPath });

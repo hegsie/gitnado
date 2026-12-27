@@ -69,10 +69,9 @@ function setupDefaultMocks(conflicts: ConflictFile[] = TEST_CONFLICTS): void {
       case 'abort_cherry_pick':
       case 'abort_revert':
         return { success: true };
-      // The backend resolves continue_rebase with the number of commits the
-      // rebase dropped as already applied upstream — 0 for a clean continue.
+      // The backend reports dropped commits and updated dependent refs.
       case 'continue_rebase':
-        return continueRebaseSkipped;
+        return { skipped: continueRebaseSkipped, updatedRefs: [] };
       case 'continue_cherry_pick':
       case 'continue_revert':
         return { success: true };
@@ -992,6 +991,27 @@ describe('gn-conflict-resolution-dialog', () => {
 
       const success = uiStore.getState().toasts.find(t => t.type === 'success');
       expect(success?.message).to.equal('Rebase completed');
+    });
+
+    it('names dependent refs updated after a conflict is resolved', async () => {
+      const el = await renderDialog('rebase');
+      el.open = true;
+      await el.updateComplete;
+      await new Promise(r => setTimeout(r, 100));
+      const internal = el as unknown as {
+        resolvedFiles: Set<string>;
+        conflicts: ConflictFile[];
+        handleContinue: () => Promise<void>;
+      };
+      internal.resolvedFiles = new Set(internal.conflicts.map(c => c.path));
+      const previous = mockInvoke;
+      mockInvoke = async (command, args) => command === 'continue_rebase'
+        ? { skipped: 0, updatedRefs: ['refs/heads/stack'] }
+        : previous(command, args);
+      clearToasts();
+      await internal.handleContinue.call(el);
+      expect(uiStore.getState().toasts.find(t => t.type === 'success')?.message)
+        .to.equal('Rebase completed; updated refs/heads/stack');
     });
 
     // The other operations share this toast and have no such count; an

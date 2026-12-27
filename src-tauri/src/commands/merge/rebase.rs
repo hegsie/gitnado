@@ -18,6 +18,14 @@ pub struct InteractiveRebaseOutcome {
     /// True when the rebase stopped at a breakpoint and the repo is still in a
     /// rebase state awaiting `git rebase --continue`.
     pub paused: bool,
+    pub updated_refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebaseOutcome {
+    pub skipped: usize,
+    pub updated_refs: Vec<String>,
 }
 
 /// The commits `git rebase -i` would list for a range, plus how many merge
@@ -58,7 +66,11 @@ pub struct RebaseCommit {
 /// and `git rebase` warns about each one on stderr — there is no stderr here,
 /// so the count is handed to the UI to say so instead.
 #[command]
-pub async fn rebase(path: String, onto: String) -> Result<usize> {
+pub async fn rebase(
+    path: String,
+    onto: String,
+    update_refs: Option<bool>,
+) -> Result<RebaseOutcome> {
     let repo = git2::Repository::open(Path::new(&path))?;
 
     // Like canonical `git rebase`, refuse up front if another operation is in
@@ -89,6 +101,10 @@ pub async fn rebase(path: String, onto: String) -> Result<usize> {
         return Err(GitnadoError::OperationFailed(
             "Working directory has uncommitted changes. Commit or stash them first.".to_string(),
         ));
+    }
+
+    if resolve_update_refs(&path, update_refs)? {
+        return rebase_with_update_refs(&repo, &path, &onto);
     }
 
     // The Hooks dialog advertises pre-rebase as "Run before rebase. Can prevent
@@ -188,8 +204,51 @@ pub async fn rebase(path: String, onto: String) -> Result<usize> {
             let _ = rebase.abort();
             Err(e)
         }
-        Ok(()) => Ok(skipped),
+        Ok(()) => Ok(RebaseOutcome {
+            skipped,
+            updated_refs: Vec::new(),
+        }),
     }
+}
+
+fn rebase_with_update_refs(
+    repo: &git2::Repository,
+    path: &str,
+    onto: &str,
+) -> Result<RebaseOutcome> {
+    crate::utils::reject_flag_like(onto, "Rebase target")?;
+    let output = create_command("git")
+        .current_dir(path)
+        .env("LC_ALL", "C")
+        .env("GIT_EDITOR", "true")
+        .args([
+            "-c",
+            "advice.skippedCherryPicks=true",
+            "rebase",
+            "--update-refs",
+            "--",
+            onto,
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let skipped = stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: skipped previously applied commit "))
+        .count();
+    if output.status.success() {
+        return Ok(RebaseOutcome {
+            skipped,
+            updated_refs: updated_references(&stderr),
+        });
+    }
+    if git2::Repository::open(Path::new(path))?
+        .index()?
+        .has_conflicts()
+    {
+        append_skipped(repo, skipped);
+        return Err(GitnadoError::RebaseConflict);
+    }
+    Err(GitnadoError::OperationFailed(stderr.trim().to_string()))
 }
 
 /// Where the `<old> <new>` pairs of a paused rebase are kept.
@@ -284,7 +343,7 @@ pub(super) fn take_skipped(repo: &git2::Repository) -> usize {
 /// performed by `continue_rebase_cli` itself, and git names none of them
 /// anywhere the user can see.
 #[command]
-pub async fn continue_rebase(path: String) -> Result<usize> {
+pub async fn continue_rebase(path: String) -> Result<RebaseOutcome> {
     let repo = git2::Repository::open(Path::new(&path))?;
 
     // Interactive rebases are driven by the git CLI (`git rebase -i`, see
@@ -364,7 +423,10 @@ pub async fn continue_rebase(path: String) -> Result<usize> {
         );
     }
 
-    Ok(all_skipped)
+    Ok(RebaseOutcome {
+        skipped: all_skipped,
+        updated_refs: Vec::new(),
+    })
 }
 
 /// Commit the current rebase operation, treating an empty patch
@@ -556,7 +618,7 @@ fn pending_operation_is_empty(repo: &git2::Repository) -> bool {
 /// nothing on either stream to say so. The running total has to be read before
 /// the final `git rebase --continue`, which removes the `rebase-merge`
 /// directory it lives in.
-fn continue_rebase_cli(path: &str) -> Result<usize> {
+fn continue_rebase_cli(path: &str) -> Result<RebaseOutcome> {
     let repo = git2::Repository::open(Path::new(path))?;
     // Skips the earlier legs of this rebase persisted.
     let carried = take_skipped(&repo);
@@ -595,7 +657,10 @@ fn continue_rebase_cli(path: &str) -> Result<usize> {
                 append_skipped(&repo, carried + pending + skipped);
                 return Err(GitnadoError::RebasePaused);
             }
-            return Ok(carried + pending + skipped);
+            return Ok(RebaseOutcome {
+                skipped: carried + pending + skipped,
+                updated_refs: updated_references(&String::from_utf8_lossy(&output.stderr)),
+            });
         }
 
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -781,6 +846,18 @@ pub async fn execute_interactive_rebase(
     path: String,
     onto: String,
     todo: String,
+    update_refs: Option<bool>,
+) -> Result<InteractiveRebaseOutcome> {
+    execute_interactive_rebase_with_executable(path, onto, todo, update_refs, std::env::current_exe)
+        .await
+}
+
+async fn execute_interactive_rebase_with_executable(
+    path: String,
+    onto: String,
+    todo: String,
+    update_refs: Option<bool>,
+    executable: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
 ) -> Result<InteractiveRebaseOutcome> {
     // `onto` is forwarded to `git rebase -i` as a bare positional argument, so
     // a ref named `--exec=<command>` would become a flag. cli_safety states the
@@ -802,11 +879,24 @@ pub async fn execute_interactive_rebase(
     // Git evaluates GIT_SEQUENCE_EDITOR through a shell and appends the actual
     // todo path as its final argument. A direct copy command avoids the
     // platform-specific script execution and cmd.exe quoting pitfalls.
-    let sequence_editor = crate::utils::copy_file_editor_command(todo_file.path());
+    let update_refs = resolve_update_refs(&path, update_refs)?;
+    let sequence_editor = if update_refs {
+        crate::utils::update_refs_editor_command(
+            &executable()?,
+            &std::fs::canonicalize(&path)?,
+            todo_file.path(),
+        )
+    } else {
+        crate::utils::copy_file_editor_command(todo_file.path())
+    };
 
     // Run git rebase -i with our custom editor
-    let output = create_command("git")
-        .current_dir(&path)
+    let mut command = create_command("git");
+    command.current_dir(&path);
+    if !update_refs {
+        command.args(["-c", "rebase.updateRefs=false"]);
+    }
+    command
         .env("GIT_SEQUENCE_EDITOR", sequence_editor)
         // GIT_SEQUENCE_EDITOR only supplies the todo list. A `squash` (or
         // `reword`) line then opens GIT_EDITOR for the combined message, and
@@ -824,7 +914,12 @@ pub async fn execute_interactive_rebase(
         // matches English stderr, so a localized git would report a conflict as
         // a generic failure and skip the conflict-resolution route entirely.
         .env("LC_ALL", "C")
-        .args(["rebase", "-i", &onto])
+        .args(["rebase", "-i"]);
+    if update_refs {
+        command.arg("--update-refs");
+    }
+    let output = command
+        .arg(&onto)
         .output()
         .map_err(|e| GitnadoError::OperationFailed(e.to_string()))?;
 
@@ -851,5 +946,119 @@ pub async fn execute_interactive_rebase(
         .to_path_buf();
     let paused = git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists();
 
-    Ok(InteractiveRebaseOutcome { paused })
+    let updated_refs = updated_references(&String::from_utf8_lossy(&output.stderr));
+    Ok(InteractiveRebaseOutcome {
+        paused,
+        updated_refs,
+    })
+}
+
+fn updated_references(stderr: &str) -> Vec<String> {
+    let mut lines = stderr.lines();
+    if !lines.any(|line| line == "Updated the following refs with --update-refs:") {
+        return Vec::new();
+    }
+    lines
+        .take_while(|line| line.starts_with('\t'))
+        .filter_map(|line| {
+            let reference = line.trim();
+            if reference.starts_with("refs/heads/") && git2::Reference::is_valid_name(reference) {
+                Some(reference.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn resolve_update_refs(path: &str, requested: Option<bool>) -> Result<bool> {
+    if let Some(value) = requested {
+        return Ok(value);
+    }
+    let output = create_command("git")
+        .current_dir(path)
+        .args(["config", "--bool", "--get", "rebase.updateRefs"])
+        .output()?;
+    if output.status.code() == Some(1) {
+        return Ok(false);
+    }
+    if !output.status.success() {
+        return Err(GitnadoError::OperationFailed(format!(
+            "Could not read rebase.updateRefs: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(GitnadoError::OperationFailed(
+            "Could not read rebase.updateRefs as a boolean".into(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod update_refs_tests {
+    use super::updated_references;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn interactive_rebase_updates_dependent_branches() {
+        use super::execute_interactive_rebase_with_executable;
+        use crate::test_utils::TestRepo;
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo = TestRepo::with_initial_commit();
+        let base = repo.current_branch();
+        repo.create_branch("feature");
+        repo.checkout_branch("feature");
+        let first = repo.create_commit("first", &[("first.txt", "first")]);
+        repo.create_branch("dependent");
+        let second = repo.create_commit("second", &[("second.txt", "second")]);
+        repo.checkout_branch(&base);
+        repo.create_commit("upstream", &[("upstream.txt", "upstream")]);
+        repo.checkout_branch("feature");
+
+        let directory = tempfile::tempdir().unwrap();
+        let editor = directory.path().join("editor");
+        std::fs::write(&editor, "#!/bin/sh\ncp -- \"$3\" \"$4\"\n").unwrap();
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let todo =
+            format!("pick {first} first\nupdate-ref refs/heads/dependent\npick {second} second\n");
+        let outcome = execute_interactive_rebase_with_executable(
+            repo.path_str(),
+            base,
+            todo,
+            Some(true),
+            || Ok(editor),
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.paused);
+        assert_eq!(outcome.updated_refs, ["refs/heads/dependent"]);
+        let git_repo = repo.repo();
+        assert_eq!(
+            git_repo
+                .find_reference("refs/heads/dependent")
+                .unwrap()
+                .target()
+                .unwrap(),
+            git_repo
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .parent_id(0)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn reads_only_valid_updated_branch_refs_from_git_output() {
+        assert!(updated_references("Successfully rebased.").is_empty());
+        assert_eq!(
+            updated_references("Rebasing\nUpdated the following refs with --update-refs:\n\trefs/heads/one\n\trefs/tags/no\n\trefs/heads/bad..name\n\trefs/heads/two\nDone\n\trefs/heads/after\n"),
+            ["refs/heads/one", "refs/heads/two"]
+        );
+    }
 }

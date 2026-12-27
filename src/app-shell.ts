@@ -2913,7 +2913,7 @@ export class AppShell extends LitElement {
 
     if (result.success) {
       this.refreshConflictDialogRepo(repoPath);
-      showToast(rebasedOntoMessage(refName, result.data), 'success');
+      showToast(rebasedOntoMessage(refName, result.data?.skipped, result.data?.updatedRefs), 'success');
     } else if (result.error?.code === 'REBASE_CONFLICT') {
       this.conflictOperationType = 'rebase';
       this.resetConflictDetailState();

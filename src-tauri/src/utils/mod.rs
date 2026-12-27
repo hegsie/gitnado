@@ -16,7 +16,10 @@ pub use command::{
     apply_token_credential_helper, create_command, redact_secrets, set_git_command_log_sink,
     GitCommand, GitCommandLog,
 };
-pub use editor_command::{copy_file_editor_command, todo_action_editor_command, TODO_FORMAT_ARGS};
+pub use editor_command::{
+    copy_file_editor_command, todo_action_editor_command, update_refs_editor_command,
+    TODO_FORMAT_ARGS,
+};
 pub use internal_refs::{is_internal_ref, push_visible_refs};
 pub use oid::{
     empty_tree_oid_str, full_oid_hex_len, parse_oid, zero_oid_str, EMPTY_TREE_OID_SHA1,

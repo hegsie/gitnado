@@ -265,7 +265,7 @@ mod tests {
         // Checkout feature and rebase onto main
         repo.checkout_branch("feature");
 
-        let result = rebase(repo.path_str(), initial_branch.clone()).await;
+        let result = rebase(repo.path_str(), initial_branch.clone(), None).await;
         assert!(result.is_ok());
 
         // After rebase, feature should be based on main's latest commit
@@ -276,6 +276,149 @@ mod tests {
 
         assert_eq!(parent.id(), main_oid);
         assert_ne!(parent.id(), initial_oid);
+    }
+
+    #[tokio::test]
+    async fn test_rebase_updates_dependent_branches_when_enabled() {
+        for (configured, requested, should_update) in [
+            (true, None, true),
+            (false, None, false),
+            (true, Some(false), false),
+            (false, Some(true), true),
+        ] {
+            let repo = TestRepo::with_initial_commit();
+            let base = repo.current_branch();
+            repo.repo()
+                .config()
+                .unwrap()
+                .set_bool("rebase.updateRefs", configured)
+                .unwrap();
+            repo.create_branch("feature");
+            repo.checkout_branch("feature");
+            repo.create_commit("first", &[("first.txt", "first")]);
+            repo.create_branch("dependent");
+            let original = repo.head_oid();
+            repo.create_commit("second", &[("second.txt", "second")]);
+            repo.checkout_branch(&base);
+            repo.create_commit("upstream", &[("upstream.txt", "upstream")]);
+            repo.checkout_branch("feature");
+
+            let outcome = rebase(repo.path_str(), base, requested).await.unwrap();
+            assert_eq!(outcome.skipped, 0);
+            assert_eq!(
+                outcome.updated_refs,
+                if should_update {
+                    vec!["refs/heads/dependent"]
+                } else {
+                    vec![]
+                }
+            );
+            let git_repo = repo.repo();
+            let dependent = git_repo
+                .find_reference("refs/heads/dependent")
+                .unwrap()
+                .target()
+                .unwrap();
+            let parent = git_repo
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .parent_id(0)
+                .unwrap();
+            if should_update {
+                assert_ne!(dependent, original);
+                assert_eq!(dependent, parent);
+            } else {
+                assert_eq!(dependent, original);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_rebase_update_refs_reports_invalid_target_and_config() {
+        let repo = TestRepo::with_initial_commit();
+        assert!(
+            rebase(repo.path_str(), "--exec=echo".to_string(), Some(true))
+                .await
+                .is_err()
+        );
+        assert!(rebase(repo.path_str(), "missing".to_string(), Some(true))
+            .await
+            .is_err());
+        repo.repo()
+            .config()
+            .unwrap()
+            .set_str("rebase.updateRefs", "not-a-boolean")
+            .unwrap();
+        assert!(rebase(repo.path_str(), "main".to_string(), None)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_rebase_update_refs_reports_skipped_commits_when_advice_is_disabled() {
+        let repo = TestRepo::with_initial_commit();
+        let base = repo.current_branch();
+        repo.repo()
+            .config()
+            .unwrap()
+            .set_bool("advice.skippedCherryPicks", false)
+            .unwrap();
+        repo.create_branch("feature");
+        repo.checkout_branch("feature");
+        repo.create_commit("already upstream", &[("same.txt", "same")]);
+        repo.create_commit("follow-up", &[("follow-up.txt", "follow-up")]);
+        repo.checkout_branch(&base);
+        repo.create_commit("upstream", &[("same.txt", "same")]);
+        repo.checkout_branch("feature");
+        let outcome = rebase(repo.path_str(), base, Some(true)).await.unwrap();
+        assert_eq!(outcome.skipped, 1);
+        assert!(outcome.updated_refs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_rebase_update_refs_continues_after_conflict() {
+        let repo = TestRepo::with_initial_commit();
+        let base = repo.current_branch();
+        setup_conflicting_branches(&repo);
+        repo.checkout_branch("feature");
+        repo.create_branch("dependent");
+        let original = repo.head_oid();
+        repo.create_commit("follow-up", &[("follow-up.txt", "follow-up")]);
+        let result = rebase(repo.path_str(), base, Some(true)).await;
+        assert!(
+            matches!(result, Err(GitnadoError::RebaseConflict)),
+            "{result:?}"
+        );
+        resolve_conflict(
+            repo.path_str(),
+            "shared.txt".to_string(),
+            "resolved".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let outcome = continue_rebase(repo.path_str()).await.unwrap();
+        assert_eq!(outcome.skipped, 0);
+        assert_eq!(outcome.updated_refs, ["refs/heads/dependent"]);
+        let git_repo = repo.repo();
+        let dependent = git_repo
+            .find_reference("refs/heads/dependent")
+            .unwrap()
+            .target()
+            .unwrap();
+        assert_ne!(dependent, original);
+        assert_eq!(
+            dependent,
+            git_repo
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .parent_id(0)
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -300,13 +443,13 @@ mod tests {
         let main_oid = repo.head_oid();
 
         repo.checkout_branch("feature");
-        let skipped = rebase(repo.path_str(), initial_branch)
+        let skipped = rebase(repo.path_str(), initial_branch, None)
             .await
             .expect("an already-applied patch must be skipped, not abort the rebase");
 
         // The dropped commit is the only signal the UI has that a local commit
         // vanished from the branch.
-        assert_eq!(skipped, 1);
+        assert_eq!(skipped.skipped, 1);
         let git_repo = repo.repo();
         assert_eq!(git_repo.state(), git2::RepositoryState::Clean);
         let head = git_repo.head().unwrap().peel_to_commit().unwrap();
@@ -347,11 +490,11 @@ mod tests {
                 .set_str("notes.rewriteRef", "refs/notes/commits")
                 .unwrap();
         }
-        let skipped = rebase(repo.path_str(), initial_branch).await.unwrap();
+        let skipped = rebase(repo.path_str(), initial_branch, None).await.unwrap();
 
         // Every commit on `feature` is gone and the branch now equals `main` —
         // the case that most needs reporting.
-        assert_eq!(skipped, 1);
+        assert_eq!(skipped.skipped, 1);
         assert_eq!(repo.repo().state(), git2::RepositoryState::Clean);
         assert_eq!(repo.head_oid(), main_oid);
     }
@@ -386,12 +529,12 @@ mod tests {
         let main_oid = repo.head_oid();
 
         repo.checkout_branch("feature");
-        let skipped = rebase(repo.path_str(), initial_branch)
+        let skipped = rebase(repo.path_str(), initial_branch, None)
             .await
             .expect("a commit that started empty must be preserved");
 
         // Preserved, not skipped — nothing disappeared, so nothing to report.
-        assert_eq!(skipped, 0);
+        assert_eq!(skipped.skipped, 0);
         let git_repo = repo.repo();
         let follow_up = git_repo.head().unwrap().peel_to_commit().unwrap();
         let empty = follow_up.parent(0).unwrap();
@@ -440,7 +583,7 @@ mod tests {
         repo.checkout_branch(&initial_branch);
         repo.create_commit("Main diverges", &[("main.txt", "main\n")]);
         repo.checkout_branch("feature");
-        rebase(repo.path_str(), initial_branch).await.unwrap();
+        rebase(repo.path_str(), initial_branch, None).await.unwrap();
 
         let git_repo = repo.repo();
         let empty = git_repo
@@ -502,7 +645,7 @@ mod tests {
         repo.create_commit("Main diverges", &[("main.txt", "main\n")]);
         repo.checkout_branch("feature");
 
-        rebase(repo.path_str(), initial_branch)
+        rebase(repo.path_str(), initial_branch, None)
             .await
             .expect("notes rewriting must accept a synthetic empty commit");
 
@@ -534,7 +677,7 @@ mod tests {
         // Modify a TRACKED file (feature.txt) — canonical git refuses this.
         repo.create_file("feature.txt", "uncommitted change");
 
-        let result = rebase(repo.path_str(), initial_branch.clone()).await;
+        let result = rebase(repo.path_str(), initial_branch.clone(), None).await;
         assert!(
             result.is_err(),
             "rebase must be rejected when a tracked file has uncommitted changes"
@@ -566,7 +709,7 @@ mod tests {
         // A brand-new untracked file must NOT block the rebase.
         repo.create_file("scratch.txt", "untracked");
 
-        let result = rebase(repo.path_str(), initial_branch.clone()).await;
+        let result = rebase(repo.path_str(), initial_branch.clone(), None).await;
         assert!(
             result.is_ok(),
             "rebase must not be blocked by an untracked file: {result:?}"
@@ -579,7 +722,7 @@ mod tests {
     async fn test_rebase_nonexistent_onto() {
         let repo = TestRepo::with_initial_commit();
 
-        let result = rebase(repo.path_str(), "nonexistent".to_string()).await;
+        let result = rebase(repo.path_str(), "nonexistent".to_string(), None).await;
         assert!(result.is_err());
     }
 
@@ -662,7 +805,7 @@ mod tests {
         // Oldest-first from get_rebase_commits, which is git's todo order.
         let todo = format!("pick {}\nsquash {}\n", commits[0].oid, commits[1].oid);
 
-        let outcome = execute_interactive_rebase(repo.path_str(), base.clone(), todo)
+        let outcome = execute_interactive_rebase(repo.path_str(), base.clone(), todo, None)
             .await
             .expect("a squash must complete without opening an editor");
         assert!(!outcome.paused, "and must not leave the rebase paused");
@@ -691,6 +834,7 @@ mod tests {
             repo.path_str(),
             "--exec=touch /tmp/gitnado-should-not-exist".to_string(),
             "pick abc123\n".to_string(),
+            None,
         )
         .await
         .expect_err("a flag-like rebase target must be refused");
@@ -753,7 +897,7 @@ mod tests {
         // An `edit` line pauses the rebase, which is the state Abort exists for.
         let todo = format!("edit {}\npick {}\n", commits[0].oid, commits[1].oid);
 
-        let outcome = execute_interactive_rebase(repo.path_str(), base, todo)
+        let outcome = execute_interactive_rebase(repo.path_str(), base, todo, None)
             .await
             .expect("the rebase itself runs");
         assert!(outcome.paused, "paused at the edit line");
@@ -796,7 +940,7 @@ mod tests {
 
         repo.install_hook("pre-rebase", "#!/bin/sh\nexit 1\n");
 
-        let err = rebase(repo.path_str(), main_branch)
+        let err = rebase(repo.path_str(), main_branch, None)
             .await
             .expect_err("the hook must be able to refuse");
         assert!(
@@ -866,7 +1010,7 @@ mod tests {
         // A CLI interactive rebase that stops at two `edit` lines.
         let todo = format!("edit {}\nedit {}\n", first.id(), head.id());
         let base = first.parent(0).unwrap().id().to_string();
-        let outcome = execute_interactive_rebase(repo.path_str(), base, todo).await;
+        let outcome = execute_interactive_rebase(repo.path_str(), base, todo, None).await;
         let Ok(outcome) = outcome else {
             // The CLI rebase could not start in this environment; nothing to assert.
             return;
@@ -1025,7 +1169,9 @@ mod tests {
             &format!("#!/bin/sh\ncat > \"{}\"\n", marker.display()),
         );
 
-        rebase(repo.path_str(), main_branch).await.expect("rebase");
+        rebase(repo.path_str(), main_branch, None)
+            .await
+            .expect("rebase");
 
         assert!(marker.exists(), "post-rewrite must run after a rebase");
         let recorded = std::fs::read_to_string(&marker).unwrap();
@@ -1101,7 +1247,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let outcome = execute_interactive_rebase(repo.path_str(), base.clone(), todo)
+        let outcome = execute_interactive_rebase(repo.path_str(), base.clone(), todo, None)
             .await
             .expect("an all-pick interactive rebase must run");
         assert!(!outcome.paused);
@@ -1126,7 +1272,7 @@ mod tests {
             .commits;
         let todo = format!("pick {}\ndrop {}\n", commits[0].oid, commits[1].oid);
 
-        execute_interactive_rebase(repo.path_str(), base.clone(), todo)
+        execute_interactive_rebase(repo.path_str(), base.clone(), todo, None)
             .await
             .expect("a drop plan must run");
 
@@ -4274,7 +4420,7 @@ mod tests {
         setup_conflicting_branches(&repo);
 
         repo.checkout_branch("feature");
-        let result = rebase(repo.path_str(), initial_branch.clone()).await;
+        let result = rebase(repo.path_str(), initial_branch.clone(), None).await;
         assert!(matches!(result, Err(GitnadoError::RebaseConflict)));
 
         resolve_conflict(
@@ -4290,7 +4436,7 @@ mod tests {
             .await
             .expect("continue_rebase must succeed");
         // Nothing disappeared from the branch, so nothing to report.
-        assert_eq!(skipped, 0);
+        assert_eq!(skipped.skipped, 0);
         let git_repo = repo.repo();
         assert_eq!(git_repo.state(), git2::RepositoryState::Clean);
         let content = std::fs::read_to_string(repo.path.join("shared.txt")).unwrap();
@@ -4306,7 +4452,7 @@ mod tests {
         setup_conflicting_branches(&repo);
 
         repo.checkout_branch("feature");
-        let result = rebase(repo.path_str(), initial_branch.clone()).await;
+        let result = rebase(repo.path_str(), initial_branch.clone(), None).await;
         assert!(matches!(result, Err(GitnadoError::RebaseConflict)));
 
         resolve_conflict(
@@ -4323,7 +4469,7 @@ mod tests {
             .expect("continue_rebase should skip the empty commit, not fail");
         // The resolved commit vanished from the branch — the continue is the
         // only surface that can say so.
-        assert_eq!(skipped, 1);
+        assert_eq!(skipped.skipped, 1);
         let git_repo = repo.repo();
         assert_eq!(git_repo.state(), git2::RepositoryState::Clean);
         let content = std::fs::read_to_string(repo.path.join("shared.txt")).unwrap();
@@ -4358,7 +4504,7 @@ mod tests {
                 .unwrap();
         }
 
-        let result = rebase(repo.path_str(), initial_branch.clone()).await;
+        let result = rebase(repo.path_str(), initial_branch.clone(), None).await;
         assert!(matches!(result, Err(GitnadoError::RebaseConflict)));
 
         resolve_conflict(
@@ -4406,7 +4552,7 @@ mod tests {
         repo.create_commit("Main change", &[("shared.txt", "main content")]);
 
         repo.checkout_branch("feature");
-        let result = rebase(repo.path_str(), initial_branch).await;
+        let result = rebase(repo.path_str(), initial_branch, None).await;
         assert!(matches!(result, Err(GitnadoError::RebaseConflict)));
 
         resolve_conflict(
@@ -4423,7 +4569,7 @@ mod tests {
             .expect("continue must finish the paused rebase");
 
         assert_eq!(
-            skipped, 1,
+            skipped.skipped, 1,
             "the commit dropped before the pause must still be reported"
         );
         let git_repo = repo.repo();
@@ -4449,7 +4595,7 @@ mod tests {
         repo.create_commit("Main adds cross", &[("cross.txt", "cross\n")]);
 
         repo.checkout_branch("feature");
-        let result = rebase(repo.path_str(), initial_branch).await;
+        let result = rebase(repo.path_str(), initial_branch, None).await;
         assert!(matches!(result, Err(GitnadoError::RebaseConflict)));
 
         resolve_conflict(
@@ -4465,7 +4611,7 @@ mod tests {
             .await
             .expect("continue must finish the paused rebase");
 
-        assert_eq!(skipped, 1);
+        assert_eq!(skipped.skipped, 1);
         let git_repo = repo.repo();
         assert_eq!(git_repo.state(), git2::RepositoryState::Clean);
         let head = git_repo.head().unwrap().peel_to_commit().unwrap();
@@ -4489,7 +4635,7 @@ mod tests {
         // A CLI interactive rebase (todo file on disk) whose single pick
         // conflicts.
         let todo = format!("pick {}\n", repo.head_oid());
-        let started = execute_interactive_rebase(repo.path_str(), initial_branch, todo).await;
+        let started = execute_interactive_rebase(repo.path_str(), initial_branch, todo, None).await;
         assert!(started.is_err(), "the pick must stop on the conflict");
 
         let git_dir = repo.repo().path().to_path_buf();
@@ -4513,7 +4659,7 @@ mod tests {
             .await
             .expect("the interactive continue must finish, not fail");
         assert_eq!(
-            skipped, 1,
+            skipped.skipped, 1,
             "the commit the continue dropped must be reported"
         );
         let git_repo = repo.repo();
@@ -4554,7 +4700,7 @@ mod tests {
 
         repo.checkout_branch("feature");
         let todo = format!("pick {}\npick {}\n", one, two);
-        let started = execute_interactive_rebase(repo.path_str(), initial_branch, todo).await;
+        let started = execute_interactive_rebase(repo.path_str(), initial_branch, todo, None).await;
         assert!(started.is_err(), "the first pick comes back empty");
 
         let git_dir = repo.repo().path().to_path_buf();
@@ -4567,7 +4713,7 @@ mod tests {
             .await
             .expect("the interactive continue must finish, not fail");
         assert_eq!(
-            skipped, 2,
+            skipped.skipped, 2,
             "both dropped commits must be reported, not just the one git asked to skip"
         );
         let git_repo = repo.repo();
@@ -4605,7 +4751,7 @@ mod tests {
 
         repo.checkout_branch("feature");
         let todo = format!("pick {}\nedit {}\n", dropped, kept);
-        let started = execute_interactive_rebase(repo.path_str(), initial_branch, todo).await;
+        let started = execute_interactive_rebase(repo.path_str(), initial_branch, todo, None).await;
         assert!(started.is_err(), "the first pick comes back empty");
 
         let git_dir = repo.repo().path().to_path_buf();
@@ -4631,7 +4777,7 @@ mod tests {
             .await
             .expect("the second continue must finish the rebase");
         assert_eq!(
-            skipped, 1,
+            skipped.skipped, 1,
             "the commit dropped before the pause must still be reported, and only it"
         );
         let git_repo = repo.repo();
@@ -4663,7 +4809,7 @@ mod tests {
 
         repo.checkout_branch("feature");
         let todo = format!("break\npick {}\n", only);
-        let started = execute_interactive_rebase(repo.path_str(), initial_branch, todo).await;
+        let started = execute_interactive_rebase(repo.path_str(), initial_branch, todo, None).await;
         let Ok(outcome) = started else {
             // The CLI rebase could not start in this environment; nothing to assert.
             return;
@@ -4673,7 +4819,7 @@ mod tests {
         let skipped = continue_rebase(repo.path_str())
             .await
             .expect("continuing past a break must finish the rebase");
-        assert_eq!(skipped, 0, "a break drops nothing");
+        assert_eq!(skipped.skipped, 0, "a break drops nothing");
         let git_repo = repo.repo();
         assert_eq!(git_repo.state(), git2::RepositoryState::Clean);
         assert_eq!(
