@@ -954,6 +954,9 @@ pub fn run() {
             commands::patch::create_patch,
             commands::patch::apply_patch,
             commands::patch::apply_patch_to_index,
+            commands::patch::export_mailbox,
+            commands::patch::mailbox_in_progress,
+            commands::patch::apply_mailbox,
             // Archive
             commands::archive::create_archive,
             commands::archive::get_archive_files,
