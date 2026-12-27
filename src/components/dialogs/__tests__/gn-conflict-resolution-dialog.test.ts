@@ -86,7 +86,7 @@ function setupDefaultMocks(conflicts: ConflictFile[] = TEST_CONFLICTS): void {
 }
 
 async function renderDialog(
-  operationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' = 'merge'
+  operationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' | 'mailbox' = 'merge'
 ): Promise<GnConflictResolutionDialog> {
   const el = await fixture<GnConflictResolutionDialog>(html`
     <gn-conflict-resolution-dialog
@@ -103,6 +103,58 @@ describe('gn-conflict-resolution-dialog', () => {
     invokeHistory.length = 0;
     continueRebaseSkipped = 0;
     setupDefaultMocks();
+  });
+
+  it('continues and aborts a mailbox through git am', async () => {
+    setupDefaultMocks([]);
+    const continued = await renderDialog('mailbox');
+    continued.open = true;
+    await continued.updateComplete;
+    await new Promise(r => setTimeout(r, 50));
+    await (continued as unknown as { runContinue: () => Promise<void> }).runContinue();
+    expect(invokeHistory.find(c => c.command === 'apply_mailbox')?.args)
+      .to.deep.equal({ path: REPO_PATH, action: 'continue', patchPath: undefined });
+    const aborted = await renderDialog('mailbox');
+    aborted.open = true;
+    await aborted.updateComplete;
+    await new Promise(r => setTimeout(r, 50));
+    invokeHistory.length = 0;
+    await (aborted as unknown as { handleAbortConfirm: () => Promise<void> }).handleAbortConfirm();
+    expect(invokeHistory.find(c => c.command === 'apply_mailbox')?.args)
+      .to.deep.equal({ path: REPO_PATH, action: 'abort', patchPath: undefined });
+  });
+
+  it('reloads conflicts if continuing a mailbox stops at the next patch', async () => {
+    setupDefaultMocks([]);
+    const el = await renderDialog('mailbox');
+    el.open = true;
+    await el.updateComplete;
+    await new Promise(r => setTimeout(r, 50));
+    mockInvoke = async command => {
+      if (command === 'apply_mailbox') throw new Error('Next patch failed');
+      if (command === 'get_conflicts') return [makeConflict('next.txt')];
+      return null;
+    };
+    await (el as unknown as { runContinue: () => Promise<void> }).runContinue();
+    expect(el.open).to.equal(true);
+    expect((el as unknown as { conflicts: ConflictFile[] }).conflicts[0].path).to.equal('next.txt');
+  });
+
+  it('surfaces mailbox continuation errors without falsely completing', async () => {
+    setupDefaultMocks([]);
+    const el = await renderDialog('mailbox');
+    el.open = true;
+    await el.updateComplete;
+    await new Promise(r => setTimeout(r, 50));
+    mockInvoke = async command => {
+      if (command === 'apply_mailbox') throw new Error('Cannot continue');
+      if (command === 'get_conflicts') return [];
+      return null;
+    };
+    clearToasts();
+    await (el as unknown as { runContinue: () => Promise<void> }).runContinue();
+    expect(el.open).to.equal(true);
+    expect(uiStore.getState().toasts.some(t => t.message.includes('Cannot continue'))).to.equal(true);
   });
 
   // ── Rendering ──────────────────────────────────────────────────────────
@@ -755,6 +807,22 @@ describe('gn-conflict-resolution-dialog', () => {
 
   // ── Abort flow ─────────────────────────────────────────────────────────
   describe('abort flow', () => {
+    it('recognizes a mailbox operation that has already ended', async () => {
+      const el = await renderDialog('mailbox');
+      const internal = el as unknown as { abortFailedBecauseNoOperation: (message: string) => boolean };
+      expect(internal.abortFailedBecauseNoOperation('requested mailbox operation is not available')).to.be.true;
+      expect(internal.abortFailedBecauseNoOperation('permission denied')).to.be.false;
+    });
+
+    it('warns mailbox abort can discard other uncommitted changes', async () => {
+      const el = await renderDialog('mailbox');
+      el.open = true;
+      (el as unknown as { showAbortConfirm: boolean }).showAbortConfirm = true;
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.confirm-message')!.textContent)
+        .to.include('other uncommitted changes');
+    });
+
     it('shows abort confirmation dialog', async () => {
       const el = await renderDialog();
       el.open = true;
@@ -1793,7 +1861,7 @@ describe('gn-conflict-resolution-dialog', () => {
     });
 
     async function openDialog(
-      operationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash'
+      operationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' | 'mailbox'
     ): Promise<GnConflictResolutionDialog> {
       const el = await renderDialog(operationType);
       el.open = true;
@@ -1810,14 +1878,15 @@ describe('gn-conflict-resolution-dialog', () => {
       return buttons.find(b => /^Skip/.test(b.textContent!.trim())) ?? null;
     }
 
-    it('renders Skip only for cherry-pick and revert', async () => {
-      for (const type of ['cherry-pick', 'revert'] as const) {
+    it('renders Skip only for cherry-pick, revert and mailbox', async () => {
+      for (const type of ['cherry-pick', 'revert', 'mailbox'] as const) {
         const el = await openDialog(type);
         expect(skipButton(el), `Skip offered for ${type}`).to.not.be.null;
       }
       for (const type of ['merge', 'rebase', 'stash'] as const) {
         const el = await openDialog(type);
         expect(skipButton(el), `no Skip for ${type} — no backend skip`).to.be.null;
+        await (el as unknown as { handleSkip: () => Promise<void> }).handleSkip();
       }
     });
 
@@ -1848,6 +1917,41 @@ describe('gn-conflict-resolution-dialog', () => {
 
       expect(invokeHistory.find(c => c.command === 'skip_revert')).to.not.be.undefined;
       expect(invokeHistory.find(c => c.command === 'skip_cherry_pick')).to.be.undefined;
+    });
+
+    it('routes mailbox skip through git am', async () => {
+      const el = await openDialog('mailbox');
+      invokeHistory.length = 0;
+      skipButton(el)!.click();
+      await new Promise(r => setTimeout(r, 50));
+      expect((invokeHistory.find(c => c.command === 'plugin:dialog|message')?.args as { message: string }).message)
+        .to.include('other uncommitted changes');
+      expect(invokeHistory.find(c => c.command === 'apply_mailbox')?.args)
+        .to.deep.equal({ path: REPO_PATH, action: 'skip', patchPath: undefined });
+    });
+
+    it('confirms mailbox skip even when no conflicts are listed', async () => {
+      setupDefaultMocks([]);
+      mockInvoke = async command => command === 'plugin:dialog|message' ? 'Cancel' : null;
+      const el = await openDialog('mailbox');
+      invokeHistory.length = 0;
+      await (el as unknown as { handleSkip: () => Promise<void> }).handleSkip();
+      expect(invokeHistory.find(c => c.command === 'plugin:dialog|message')).to.exist;
+      expect(invokeHistory.find(c => c.command === 'apply_mailbox')).not.to.exist;
+    });
+
+    it('reloads conflicts when skipping a mailbox stops at another patch', async () => {
+      const el = await openDialog('mailbox');
+      mockInvoke = async command => {
+        if (command === 'plugin:dialog|message') return 'Ok';
+        if (command === 'apply_mailbox') throw new Error('Next patch failed');
+        if (command === 'get_conflicts') return [makeConflict('next.txt')];
+        return null;
+      };
+      skipButton(el)!.click();
+      await new Promise(r => setTimeout(r, 50));
+      expect(el.open).to.equal(true);
+      expect((el as unknown as { conflicts: ConflictFile[] }).conflicts[0].path).to.equal('next.txt');
     });
 
     it('a skip that stops again on a conflict keeps the dialog open', async () => {

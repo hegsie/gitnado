@@ -18,12 +18,31 @@ import {
   createPatch,
   applyPatch,
   applyPatchToIndex,
+  exportMailbox,
+  mailboxInProgress,
+  applyMailbox,
 } from '../git.service.ts';
 
 describe('git.service - Patch operations', () => {
   beforeEach(() => {
     lastInvokedCommand = null;
     lastInvokedArgs = null;
+  });
+
+  it('passes mailbox export, status and application arguments to IPC', async () => {
+    mockInvoke = () => Promise.resolve(null);
+    await exportMailbox('/repo', ['abc'], '/tmp/series.mbox');
+    expect(lastInvokedCommand).to.equal('export_mailbox');
+    expect(lastInvokedArgs).to.deep.equal({ path: '/repo', commitOids: ['abc'], outputPath: '/tmp/series.mbox' });
+    mockInvoke = () => Promise.resolve(true);
+    const state = await mailboxInProgress('/repo');
+    expect(lastInvokedCommand).to.equal('mailbox_in_progress');
+    expect(lastInvokedArgs).to.deep.equal({ path: '/repo' });
+    expect(state.data).to.equal(true);
+    mockInvoke = () => Promise.resolve(null);
+    await applyMailbox('/repo', 'start', '/tmp/series.mbox');
+    expect(lastInvokedCommand).to.equal('apply_mailbox');
+    expect(lastInvokedArgs).to.deep.equal({ path: '/repo', action: 'start', patchPath: '/tmp/series.mbox' });
   });
 
   describe('createPatch', () => {
