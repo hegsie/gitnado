@@ -561,6 +561,8 @@ pub fn run() {
             commands::remote::cancel_operation,
             commands::remote::deepen_repository,
             commands::remote::unshallow_repository,
+            commands::remote::deepen_repository_with_progress,
+            commands::remote::unshallow_repository_with_progress,
             commands::merge::merge,
             commands::merge::preview_merge,
             commands::merge::abort_merge,

@@ -470,6 +470,8 @@ describe('git-command-format', () => {
       expect(claimableSubcommands('add_worktree', undefined)).to.deep.equal(['worktree']);
       expect(claimableSubcommands('lfs_pull', undefined)).to.deep.equal(['lfs']);
       expect(claimableSubcommands('deepen_repository', undefined)).to.deep.equal(['fetch']);
+      expect(claimableSubcommands('deepen_repository_with_progress', undefined)).to.deep.equal(['fetch']);
+      expect(claimableSubcommands('unshallow_repository_with_progress', undefined)).to.deep.equal(['fetch']);
       expect(claimableSubcommands('stage_lines', undefined)).to.deep.equal(['apply']);
       expect(claimableSubcommands('enable_sparse_checkout', undefined)).to.deep.equal([
         'sparse-checkout',

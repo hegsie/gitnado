@@ -399,7 +399,7 @@ fn parse_cli_clone_progress(line: &str) -> Option<CloneProgress> {
 /// Draining is mandatory (an unread pipe deadlocks the child once its buffer
 /// fills); parsing while draining is what gives shallow/partial/single-branch
 /// clones the progress the git2 path already has.
-fn drain_clone_stderr<R: std::io::Read>(
+pub(super) fn drain_clone_stderr<R: std::io::Read>(
     mut pipe: R,
     mut emit: impl FnMut(CloneProgress),
 ) -> String {
