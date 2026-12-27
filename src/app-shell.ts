@@ -82,6 +82,7 @@ import './components/graph/gn-graph-canvas.ts';
 import './components/panels/gn-diff-view.ts';
 import type { CommitDiffTarget, GnDiffView } from './components/panels/gn-diff-view.ts';
 import './components/panels/gn-blame-view.ts';
+import './components/panels/gn-shallow-history.ts';
 import './components/panels/gn-output-panel.ts';
 import './components/panels/gn-terminal-panel.ts';
 import type { GnTerminalPanel } from './components/panels/gn-terminal-panel.ts';
@@ -6577,6 +6578,9 @@ export class AppShell extends LitElement {
                       </div>
                     `
                   : ''}
+                ${this.activeRepository.repository.isShallow
+                  ? html`<gn-shallow-history .repositoryPath=${this.activeRepository.repository.path}></gn-shallow-history>`
+                  : nothing}
                 <div class="graph-area">
                   <gn-graph-canvas
                     repositoryPath=${this.activeRepository.repository.path}
