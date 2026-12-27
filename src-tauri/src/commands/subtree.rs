@@ -324,13 +324,15 @@ fn push_commit(repo: &git2::Repository, prefix: &str, source: SubtreeSource) -> 
     let mut remote = repo.find_remote(&source.remote)?;
     require_single_push_destination(repo, &source.remote)?;
     let invalid_url =
-        || GitnadoError::OperationFailed("Subtree remote has no valid push URL".into());
-    let url = match remote.pushurl().map_err(|_| invalid_url())? {
+        |_| GitnadoError::OperationFailed("Subtree remote has no valid push URL".into());
+    let url = match remote.pushurl().map_err(invalid_url)? {
         Some(url) => url,
-        None => remote.url().map_err(|_| invalid_url())?,
+        None => remote.url().map_err(invalid_url)?,
     };
     if url.is_empty() {
-        return Err(invalid_url());
+        return Err(GitnadoError::OperationFailed(
+            "Subtree remote has no valid push URL".into(),
+        ));
     }
     if source
         .expected_url
@@ -353,8 +355,8 @@ fn push_commit(repo: &git2::Repository, prefix: &str, source: SubtreeSource) -> 
     // remote.pushurl. Use an in-memory remote pinned to the guarded destination.
     if crate::services::security::is_local_remote_target(&url) || !url.contains(':') {
         let candidate = repo.remote_anonymous(&url)?;
-        let candidate_url = candidate.url().map_err(|_| invalid_url())?;
-        let candidate_push_url = candidate.pushurl().map_err(|_| invalid_url())?;
+        let candidate_url = candidate.url().map_err(invalid_url)?;
+        let candidate_push_url = candidate.pushurl().map_err(invalid_url)?;
         if candidate_url != url || candidate_push_url.is_some_and(|push_url| push_url != url) {
             return Err(GitnadoError::OperationFailed(
                 "Subtree push destination changed during resolution; retry the operation".into(),
@@ -790,6 +792,9 @@ mod tests {
         drop(config);
         let repo = target.repo();
         assert!(fetch_subtree_commit(&repo, "bad-fetch", "main", None, None, None).is_err());
+        assert!(subtree_remote_url(&repo, "bad-fetch", false).is_err());
+        assert!(subtree_remote_url(&repo, "bad-fetch", true).is_err());
+        assert!(subtree_remote_url(&repo, "bad-push", true).is_err());
         let source = SubtreeSource {
             remote: "bad-push".into(),
             branch: "main".into(),
@@ -895,6 +900,42 @@ mod tests {
             ("add_subtree", serde_json::json!({}), false),
             ("pull_subtree", serde_json::json!({}), false),
             ("push_subtree", serde_json::json!({}), false),
+            ("get_subtree_remote_url", serde_json::json!({}), false),
+            (
+                "add_subtree",
+                serde_json::json!({"path": repo.path_str(), "prefix": "vendor", "remote": "source", "branch": "main", "squash": false, "expectedUrl": 1}),
+                false,
+            ),
+            (
+                "pull_subtree",
+                serde_json::json!({"path": repo.path_str(), "prefix": "vendor", "remote": "source", "branch": "main", "squash": false, "expectedUrl": 1}),
+                false,
+            ),
+            (
+                "push_subtree",
+                serde_json::json!({"path": repo.path_str(), "prefix": "vendor", "remote": "source", "branch": "main", "expectedUrl": 1}),
+                false,
+            ),
+            (
+                "get_subtree_remote_url",
+                serde_json::json!({"path": repo.path_str(), "remote": "source"}),
+                false,
+            ),
+            (
+                "add_subtree",
+                serde_json::json!({"path": repo.path_str(), "prefix": "vendor", "remote": "source", "branch": "main"}),
+                false,
+            ),
+            (
+                "pull_subtree",
+                serde_json::json!({"path": repo.path_str(), "prefix": "vendor", "remote": "source", "branch": "main"}),
+                false,
+            ),
+            (
+                "push_subtree",
+                serde_json::json!({"path": repo.path_str(), "prefix": "vendor", "remote": "source"}),
+                false,
+            ),
             (
                 "get_subtree_remote_url",
                 serde_json::json!({"path": repo.path_str(), "remote": "source", "push": false}),
@@ -920,17 +961,15 @@ mod tests {
                 .get("prefix")
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|prefix| prefix.starts_with("../"));
+            #[cfg(any(windows, target_os = "android"))]
+            let origin = "http://tauri.localhost";
+            #[cfg(not(any(windows, target_os = "android")))]
+            let origin = "tauri://localhost";
             let request = tauri::webview::InvokeRequest {
                 cmd: command.into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url: if cfg!(any(windows, target_os = "android")) {
-                    "http://tauri.localhost"
-                } else {
-                    "tauri://localhost"
-                }
-                .parse()
-                .unwrap(),
+                url: origin.parse().unwrap(),
                 body: tauri::ipc::InvokeBody::Json(body),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.to_string(),
