@@ -916,6 +916,10 @@ mod tests {
                 false,
             ),
         ] {
+            let invalid_prefix = body
+                .get("prefix")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|prefix| prefix.starts_with("../"));
             let request = tauri::webview::InvokeRequest {
                 cmd: command.into(),
                 callback: tauri::ipc::CallbackFn(0),
@@ -931,10 +935,14 @@ mod tests {
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.to_string(),
             };
-            assert_eq!(
-                tauri::test::get_ipc_response(&webview, request).is_ok(),
-                success
-            );
+            let response = tauri::test::get_ipc_response(&webview, request);
+            assert_eq!(response.is_ok(), success, "{command}: {response:?}");
+            if invalid_prefix {
+                assert!(
+                    response.unwrap_err().to_string().contains("Subtree prefix"),
+                    "{command} must reach prefix validation"
+                );
+            }
         }
     }
 
