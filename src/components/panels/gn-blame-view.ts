@@ -3,10 +3,12 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import { codeStyles } from '../../styles/code-styles.ts';
 import { addBlameIgnoredRevision, getFileBlame, getFileBlameIgnoringRevisions } from '../../services/git.service.ts';
+import type { LineHistoryTarget } from '../../services/git.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import { formatRelativeTime } from '../../utils/format.ts';
 import { CodeRenderMixin } from '../../mixins/code-render-mixin.ts';
 import type { BlameLine } from '../../types/git.types.ts';
+import '../dialogs/gn-line-history-dialog.ts';
 
 // Group of consecutive lines from the same commit
 interface BlameGroup {
@@ -442,6 +444,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
   @state() private error: string | null = null;
   @state() private contextMenu: BlameContextMenuState = { visible: false, x: 0, y: 0, group: null, line: null };
   @state() private blameHistory: BlameHistoryEntry[] = [];
+  @state() private lineHistoryTarget: LineHistoryTarget | null = null;
   @state() private ignoreRevisions = false;
 
   private handleDocumentClick = (): void => {
@@ -470,6 +473,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
       changedProps.has('repositoryPath') ||
       changedProps.has('commitOid')
     ) {
+      this.lineHistoryTarget = null;
       if (changedProps.has('filePath') || changedProps.has('repositoryPath')) {
         this.blameHistory = [];
       }
@@ -643,6 +647,20 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
     const x = Math.min(e.clientX, Math.max(0, window.innerWidth - 200));
     const y = Math.min(e.clientY, Math.max(0, window.innerHeight - 160));
     this.contextMenu = { visible: true, x, y, group, line };
+  }
+
+  private handleLineHistory(): void {
+    const line = this.contextMenu.line;
+    if (!line || !this.repositoryPath || !this.activeFilePath) return;
+    this.contextMenu = { ...this.contextMenu, visible: false };
+    this.lineHistoryTarget = {
+      path: this.repositoryPath,
+      filePath: this.activeFilePath,
+      revision: this.activeCommitOid,
+      source: this.activeCommitOid ? 'commit' : 'worktree',
+      startLine: line.lineNumber,
+      endLine: line.lineNumber,
+    };
   }
 
   private handleContextShowCommit(): void {
@@ -907,6 +925,8 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
         </div>
       </div>
       ${this.renderContextMenu()}
+      <gn-line-history-dialog .target=${this.lineHistoryTarget}
+        @close=${() => { this.lineHistoryTarget = null; }}></gn-line-history-dialog>
     `;
   }
 
@@ -919,6 +939,7 @@ export class GnBlameView extends CodeRenderMixin(LitElement) {
 
     return html`
       <div class="context-menu" style="left: ${x}px; top: ${y}px">
+        <button class="context-menu-item" @click=${this.handleLineHistory}>Show line history</button>
         ${!isUncommitted ? html`
           <button class="context-menu-item" @click=${this.handleContextShowCommit}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

@@ -44,6 +44,7 @@ pub mod hooks;
 pub mod issue_templates;
 pub mod jira;
 pub mod lfs;
+pub mod line_history;
 pub mod local_ai;
 pub mod maintenance;
 pub mod mcp;
