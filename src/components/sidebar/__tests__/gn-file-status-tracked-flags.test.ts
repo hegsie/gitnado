@@ -106,6 +106,19 @@ describe('tracked file flags', () => {
     expect(calls.filter((call) => call.command === 'plugin:dialog|message')).to.have.length(0);
   });
 
+  it('only offers the clear action for flags each file actually has', async () => {
+    entries = [];
+    flags = [
+      { path: 'skip.txt', skipWorktree: true, assumeUnchanged: false },
+      { path: 'assume.txt', skipWorktree: false, assumeUnchanged: true },
+    ];
+    const el = await render();
+    expect(el.shadowRoot!.querySelector('[aria-label="Clear skip-worktree for skip.txt"]')).to.exist;
+    expect(el.shadowRoot!.querySelector('[aria-label="Clear assume-unchanged for skip.txt"]')).not.to.exist;
+    expect(el.shadowRoot!.querySelector('[aria-label="Clear assume-unchanged for assume.txt"]')).to.exist;
+    expect(el.shadowRoot!.querySelector('[aria-label="Clear skip-worktree for assume.txt"]')).not.to.exist;
+  });
+
   it('does not change flags after cancellation or a repository switch', async () => {
     let answer!: (value: unknown) => void;
     const el = await render();
@@ -167,6 +180,10 @@ describe('tracked file flags', () => {
     invoke = async () => { throw { get message() { throw new Error('Unexpected index failure'); } }; };
     await internal.changeTrackedFlag(file.path, 'skipWorktree', false);
     expect(uiStore.getState().toasts.some((toast) => toast.message.includes('Unexpected index failure'))).to.equal(true);
+    expect(internal.flagsBusy).to.equal(false);
+    invoke = async () => { throw { get message() { throw 'unexpected'; } }; };
+    await internal.changeTrackedFlag(file.path, 'skipWorktree', false);
+    expect(uiStore.getState().toasts.some((toast) => toast.message.includes('Could not update tracked file flags'))).to.equal(true);
     expect(internal.flagsBusy).to.equal(false);
   });
 });
