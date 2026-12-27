@@ -988,7 +988,11 @@ fn resolve_update_refs(path: &str, requested: Option<bool>) -> Result<bool> {
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    match String::from_utf8_lossy(&output.stdout).trim() {
+    parse_update_refs_config(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+fn parse_update_refs_config(value: &str) -> Result<bool> {
+    match value {
         "true" => Ok(true),
         "false" => Ok(false),
         _ => Err(GitnadoError::OperationFailed(
@@ -999,7 +1003,22 @@ fn resolve_update_refs(path: &str, requested: Option<bool>) -> Result<bool> {
 
 #[cfg(test)]
 mod update_refs_tests {
-    use super::updated_references;
+    use super::{
+        parse_update_refs_config, rebase_with_update_refs, resolve_update_refs, updated_references,
+    };
+
+    #[test]
+    fn reports_update_refs_io_errors_and_unexpected_config_output() {
+        let repo = crate::test_utils::TestRepo::with_initial_commit();
+        let missing = repo.path.join("missing");
+        let missing = missing.to_str().unwrap();
+        assert!(resolve_update_refs(missing, None).is_err());
+        assert!(rebase_with_update_refs(&repo.repo(), missing, "main").is_err());
+        assert!(parse_update_refs_config("unexpected").is_err());
+
+        std::fs::write(repo.path.join(".git/index"), b"invalid index").unwrap();
+        assert!(rebase_with_update_refs(&repo.repo(), &repo.path_str(), "missing").is_err());
+    }
 
     #[cfg(unix)]
     #[tokio::test]
