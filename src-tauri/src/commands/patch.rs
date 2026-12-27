@@ -85,6 +85,15 @@ pub async fn mailbox_in_progress(path: String) -> Result<bool> {
     .await
 }
 
+fn require_empty_keep(help: &[u8]) -> Result<()> {
+    if !String::from_utf8_lossy(help).contains("--empty") {
+        return Err(GitnadoError::OperationFailed(
+            "Upgrade Git to a version supporting 'git am --empty=keep' to preserve empty commits. No patches were applied.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Start or resume Git's mailbox patch sequencer.
 #[command]
 pub async fn apply_mailbox(path: String, action: String, patch_path: Option<String>) -> Result<()> {
@@ -98,6 +107,11 @@ pub async fn apply_mailbox(path: String, action: String, patch_path: Option<Stri
             .env("GIT_TERMINAL_PROMPT", "0");
         match action.as_str() {
             "start" if !active => {
+                if repo.state() != git2::RepositoryState::Clean || repo.path().join("sequencer").exists() {
+                    return Err(GitnadoError::OperationFailed(
+                        "Finish or abort the current Git operation before starting a mailbox.".into(),
+                    ));
+                }
                 let file = patch_path.ok_or_else(|| {
                     GitnadoError::OperationFailed("Choose a mailbox patch file".into())
                 })?;
@@ -113,6 +127,12 @@ pub async fn apply_mailbox(path: String, action: String, patch_path: Option<Stri
                         "Commit, stash or remove working-tree changes before applying a mailbox; aborting can discard them.".into(),
                     ));
                 }
+                // `git am -h` writes usage to stderr and exits nonzero even on supported Git.
+                let help = crate::utils::create_command("git")
+                    .current_dir(&path)
+                    .args(["am", "-h"])
+                    .output()?;
+                require_empty_keep(&[help.stdout, help.stderr].concat())?;
                 command.args(["--empty=keep", "--"]).arg(file);
             }
             "continue" | "skip" | "abort" if active => {
@@ -497,6 +517,34 @@ mod tests {
         assert!(!mailbox_in_progress(target.path_str()).await.unwrap());
     }
 
+    #[test]
+    fn mailbox_requires_empty_commit_support() {
+        let error = require_empty_keep(b"git am --allow-empty").unwrap_err();
+        assert!(error.to_string().contains("Upgrade Git"));
+        require_empty_keep(b"--empty (stop|drop|keep)").unwrap();
+    }
+
+    #[tokio::test]
+    async fn mailbox_refuses_other_operations_even_with_clean_index() {
+        for marker in ["MERGE_HEAD", "BISECT_LOG", "rebase-apply", "sequencer"] {
+            let target = TestRepo::with_initial_commit();
+            let path = target.repo().path().join(marker);
+            if marker.contains('_') {
+                std::fs::write(&path, "in progress").unwrap();
+            } else {
+                std::fs::create_dir(&path).unwrap();
+            }
+            let error = apply_mailbox(target.path_str(), "start".into(), None)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("current Git operation"),
+                "{marker}: {error}"
+            );
+            assert!(path.exists());
+        }
+    }
+
     #[tokio::test]
     async fn mailbox_conflicts_can_continue_skip_or_abort() {
         let source = TestRepo::with_initial_commit();
@@ -514,6 +562,12 @@ mod tests {
 
         for action in ["continue", "skip", "abort"] {
             let target = TestRepo::with_initial_commit();
+            target
+                .repo()
+                .config()
+                .unwrap()
+                .set_bool("am.threeWay", false)
+                .unwrap();
             target.create_commit("Base", &[("file.txt", "base\n")]);
             target.create_commit("Other", &[("file.txt", "other\n")]);
             assert!(
@@ -523,6 +577,7 @@ mod tests {
             );
             assert!(mailbox_in_progress(target.path_str()).await.unwrap());
             assert_eq!(target.repo().state(), git2::RepositoryState::ApplyMailbox);
+            assert!(!target.repo().index().unwrap().has_conflicts());
             assert!(
                 apply_mailbox(target.path_str(), "start".into(), Some(mailbox.clone()))
                     .await

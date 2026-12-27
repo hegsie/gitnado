@@ -1791,7 +1791,19 @@ export class GnConflictResolutionDialog extends LitElement {
                             </button>
                           `
                         : this.conflicts.length === 0
-                          ? 'No conflicts to resolve'
+                          ? this.operationType === 'mailbox'
+                            ? html`
+                                <p>Mailbox paused with no unmerged files. Inspect the patch with
+                                  <code>git am --show-current-patch</code>, apply and stage changes manually,
+                                  then continue. You can also skip this patch or abort the series.</p>
+                                <button class="btn" data-testid="pause-mailbox"
+                                  ?disabled=${this.continuing || this.skipping || this.aborting || this.showAbortConfirm}
+                                  @click=${() => {
+                                    this.dispatchEvent(new CustomEvent('operation-paused', { bubbles: true, composed: true }));
+                                    this.close();
+                                  }}>Close and keep paused</button>
+                              `
+                            : 'No conflicts to resolve'
                           : 'Select a file to resolve'}
                   </div>
                 `}

@@ -2301,6 +2301,23 @@ describe('app-shell multi-repo behavior', () => {
       });
     }
 
+    it('keeps normal conflict controls for a merge', async () => {
+      const el = createAppShell();
+      document.body.appendChild(el);
+      try {
+        repositoryStore.getState().addRepository(
+          { ...mockRepo('/repo/a', 'a'), state: 'merge' },
+          { activate: true },
+        );
+        await el.updateComplete;
+        const banner = el.shadowRoot!.querySelector('.operation-banner')!;
+        expect(banner.textContent).to.include('Resolve Conflicts');
+        expect(banner.querySelector('.operation-skip-btn')).not.to.exist;
+      } finally {
+        el.remove();
+      }
+    });
+
     it('opens mailbox conflict resolution for a definite am state', async () => {
       const el = createAppShell();
       document.body.appendChild(el);
@@ -2310,11 +2327,18 @@ describe('app-shell multi-repo behavior', () => {
           { activate: true },
         );
         await el.updateComplete;
-        (el as any).openConflictDialogFromState();
+        const banner = el.shadowRoot!.querySelector('.operation-banner')!;
+        expect(banner.textContent).to.include('Mailbox application in progress');
+        expect(banner.querySelector('.operation-abort-btn')).to.exist;
+        expect(banner.querySelector('.operation-skip-btn')).to.exist;
+        banner.querySelector<HTMLButtonElement>('.operation-btn-primary')!.click();
         await el.updateComplete;
         expect(dialogs.isOpen('conflict')).to.be.true;
         expect((el as any).conflictOperationType).to.equal('mailbox');
         expect((el as any).canResolveConflicts('apply-mailbox')).to.equal(true);
+        el.shadowRoot!.querySelector('gn-conflict-resolution-dialog')!
+          .dispatchEvent(new CustomEvent('operation-paused'));
+        expect(dialogs.isOpen('conflict')).to.be.false;
       } finally {
         el.remove();
       }

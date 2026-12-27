@@ -31,8 +31,7 @@ const log = loggers.app;
  * The operation banner's Abort button and handleAbortOperation BOTH read this,
  * so the UI can never offer an abort the handler will refuse. The banner used
  * to render for every non-clean state, which made Abort a permanent dead end
- * during a bisect or an in-progress mailbox apply — those have no abort command
- * here (a bisect exits via the bisect dialog's Reset).
+ * during a bisect (which exits via the bisect dialog's Reset).
  *
  * Typed as RepositoryState so a typo or a renamed state is a compile error.
  */
@@ -43,6 +42,7 @@ const ABORTABLE_STATES: readonly RepositoryState[] = [
   'rebase-interactive',
   'rebase-merge',
   'revert',
+  'apply-mailbox',
 ];
 
 /**
@@ -53,7 +53,7 @@ const ABORTABLE_STATES: readonly RepositoryState[] = [
  * `skip_rebase_commit` exists in the backend but is not wired to this control,
  * and listing it here without a switch arm would render a dead button.
  */
-const SKIPPABLE_STATES: readonly RepositoryState[] = ['cherrypick', 'revert'];
+const SKIPPABLE_STATES: readonly RepositoryState[] = ['cherrypick', 'revert', 'apply-mailbox'];
 
 /**
  * The palette query that turns the command palette into a branch switcher.
@@ -74,6 +74,7 @@ const SWITCH_BRANCH_PALETTE_QUERY = 'Switch to ';
  * the banner's confirms and toasts consistent with both.
  */
 function operationLabel(state: RepositoryState): string {
+  if (state === 'apply-mailbox') return 'mailbox application';
   return state === 'cherrypick' ? 'cherry-pick' : state;
 }
 import './components/toolbar/gn-toolbar.ts';
@@ -3571,7 +3572,9 @@ export class AppShell extends LitElement {
 
     const confirmed = await showConfirm(
       `Abort ${operationLabel(state)}?`,
-      `This discards all conflict resolutions and restores the working tree to ` +
+      state === 'apply-mailbox'
+        ? 'Git resets the working tree and may discard other uncommitted changes as well as the mailbox series.'
+        : `This discards all conflict resolutions and restores the working tree to ` +
         `its state before the ${operationLabel(state)} began. This cannot be undone.`,
       'warning'
     );
@@ -3584,6 +3587,9 @@ export class AppShell extends LitElement {
 
     try {
       switch (state) {
+        case 'apply-mailbox':
+          result = await gitService.applyMailbox(path, 'abort');
+          break;
         case 'cherrypick':
           result = await gitService.abortCherryPick({ path });
           break;
@@ -3657,15 +3663,16 @@ export class AppShell extends LitElement {
     try {
       // Skip only discards the CURRENT pick — commits already applied stay. When
       // there are conflicted files there IS resolution work to lose, so gate it
-      // like Abort; on an empty stop there is nothing to lose and a scary
-      // confirm would be pure friction.
+      // like Abort. Mailbox skip can discard edits even without index conflicts.
       // Gated on the TARGETED repo's status, not `hasConflictedFiles` — that
       // getter reads the ACTIVE tab, which is a different repository whenever
       // this runs with a pinned path.
-      if ((repo.status ?? []).some((f) => f.isConflicted)) {
+      if (state === 'apply-mailbox' || (repo.status ?? []).some((f) => f.isConflicted)) {
         const confirmed = await showConfirm(
           `Skip ${operationLabel(state)}?`,
-          `This commit will not be applied and the conflict resolutions for it are ` +
+          state === 'apply-mailbox'
+            ? 'Skip the current mailbox patch? Git may discard its changes and other uncommitted changes.'
+            : `This commit will not be applied and the conflict resolutions for it are ` +
             `discarded. Commits already applied stay, and the rest of the range continues.`,
           'warning'
         );
@@ -3673,6 +3680,9 @@ export class AppShell extends LitElement {
       }
 
       switch (state) {
+        case 'apply-mailbox':
+          result = await gitService.applyMailbox(path, 'skip');
+          break;
         case 'cherrypick':
           result = await gitService.skipCherryPick({ path });
           break;
@@ -3687,11 +3697,10 @@ export class AppShell extends LitElement {
           return;
       }
 
+      // A failed mailbox skip may have advanced to another patch.
+      if (result.success || state === 'apply-mailbox') this.refreshConflictDialogRepo(path);
       if (result.success) {
         showToast(`Skipped ${operationLabel(state)}`, 'success');
-        // `path` was captured before the skip await — pin the refresh to it so
-        // a mid-skip tab switch doesn't refresh the wrong repo.
-        this.refreshConflictDialogRepo(path);
       } else {
         log.error('Skip failed:', result.error);
         showToast(result.error?.message || 'Skip failed', 'error');
@@ -6533,6 +6542,7 @@ export class AppShell extends LitElement {
                             this.activeRepository.repository.state === 'rebase-interactive' ||
                             this.activeRepository.repository.state === 'rebase-merge' ? 'Rebase in progress' :
                             this.activeRepository.repository.state === 'revert' ? 'Revert in progress' :
+                            this.activeRepository.repository.state === 'apply-mailbox' ? 'Mailbox application in progress' :
                             this.activeRepository.repository.state === 'bisect' ? 'Bisect in progress' :
                             this.activeRepository.repository.state === 'clean' ? 'Conflicts need resolution' :
                             `Operation in progress: ${this.activeRepository.repository.state}`}
@@ -6542,7 +6552,7 @@ export class AppShell extends LitElement {
                           (this.activeRepository.repository.state === 'clean' && this.hasConflictedFiles)
                             ? html`
                                 <button class="operation-btn operation-btn-primary" @click=${this.handleOpenConflictDialog}>
-                                  Resolve Conflicts
+                                  ${this.activeRepository.repository.state === 'apply-mailbox' ? 'Review mailbox' : 'Resolve Conflicts'}
                                 </button>
                               `
                             : ''}
@@ -6771,6 +6781,7 @@ export class AppShell extends LitElement {
               .gitflowFinish=${this.conflictDialogConfig.gitflowFinish}
               @operation-completed=${this.handleConflictResolved}
               @operation-aborted=${this.handleConflictAborted}
+              @operation-paused=${this.handleConflictAborted}
             ></gn-conflict-resolution-dialog>
           `
         : ''}

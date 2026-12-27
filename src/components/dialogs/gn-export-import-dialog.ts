@@ -1072,7 +1072,8 @@ export class GnExportImportDialog extends LitElement {
     return html`
       ${this.mailboxFormat && this.mailboxActive
         ? html`<div class="warning" data-testid="mailbox-active">
-            A mailbox series is in progress. Resolve and stage conflicts before continuing,
+            A mailbox series is in progress. If no unmerged files appear, inspect the patch with
+            <code>git am --show-current-patch</code> and apply it manually. Stage changes before continuing,
             or skip the current patch or abort the series.
           </div>`
         : nothing}

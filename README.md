@@ -218,6 +218,10 @@ the selected commit or changing branches. Classic is the default.
   
 - **Software**:
   - Git 2.20+ (automatically uses system Git installation)
+  - Starting a mailbox import requires `git am --empty=keep` support to preserve empty commits.
+    If a patch stops without unmerged files, inspect `git am --show-current-patch`, apply and stage
+    the changes manually, then choose **Review mailbox → Continue Mailbox**. Skip and Abort can
+    discard uncommitted changes.
   
 ### Recommended for AI Features
 
