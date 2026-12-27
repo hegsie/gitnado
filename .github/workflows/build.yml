@@ -30,8 +30,12 @@ env:
 
 jobs:
   test-e2e:
-    name: E2E Tests
+    name: E2E Tests (${{ matrix.shard }}/${{ strategy.job-total }})
     if: (github.event_name == 'workflow_dispatch' && inputs.release)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
 
     steps:
@@ -58,13 +62,13 @@ jobs:
           npx playwright install --with-deps chromium
 
       - name: Run E2E tests
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: e2e/playwright-report/
           retention-days: 14
 
@@ -120,6 +124,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # PR-scoped copies cannot warm main and evict its native builds.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           env-vars: ImageOS CMAKE_VERSION
 
@@ -141,9 +147,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build frontend
-        run: npm run build
-
+      # Both Tauri paths already run npm run build via beforeBuildCommand.
       # Build without release for ordinary pushes and pull requests (skip signing, use specific bundles)
       - name: Build Tauri app
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.release)) }}
