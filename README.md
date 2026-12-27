@@ -33,11 +33,11 @@ Gitnado works offline for local Git operations, with no telemetry or account req
 
 Gitnado is built for developers who value **privacy, performance, and control**:
 
-- **🔒 Privacy-First**: No telemetry, no analytics, no cloud dependencies. Your code and workflow stay on your machine. Apart from the services you connect yourself, Gitnado contacts only GitHub to check for updates and, if you turn on the opt-in "Show Avatars" setting, gravatar.com (with an MD5 hash of each commit author's email address). Offline Mode and the remote allowlist block both. See the [privacy policy](https://gitnado.dev/privacy/).
+- **🔒 Privacy-First**: No telemetry or analytics. No cloud account is required for local Git operations. See the [privacy policy](https://gitnado.dev/privacy/).
 - **⚡ Performance**: Built with Rust and native Git libraries for blazing-fast operations, even with large repositories (100k+ commits).
 - **🆓 Free & Open Source**: MIT licensed, no account required, no subscription fees, no feature paywalls.
 - **🌐 Cross-Platform**: Native apps for macOS, Windows, and Linux with consistent UX.
-- **🚫 Offline-First**: Works perfectly without an internet connection. Network operations only when you explicitly push/pull/fetch. The one optional exception is author avatars, which are off by default and fetched from Gravatar only if you turn them on — and never while Offline Mode is enabled.
+- **🚫 Offline-First**: Browse local history, review diffs, stage changes and commit without an internet connection. The embedded AI model also runs offline after download.
 - **🤖 AI-Powered**: Local or cloud-based AI for commit message generation - choose from embedded local model (runs on your machine with GPU acceleration), Ollama, LM Studio, OpenAI, Anthropic, or GitHub Copilot.
 - **🔧 Full-Featured**: Supports advanced Git operations like interactive rebase, cherry-pick, worktrees, submodules, and more.
 
@@ -199,7 +199,7 @@ the selected commit or changing branches. Classic is the default.
 - **7 AI Providers** - Ollama, LM Studio, OpenAI, Anthropic, GitHub Copilot, Google Gemini, and embedded local inference
 - **Adaptive Model Selection** - detects system VRAM/GPU and recommends optimal model (4 curated models)
 - **Embedded LLM (Default)** - runs entirely on your machine with Metal (macOS) or CUDA (Windows/Linux) GPU acceleration
-- **Offline-First** - default embedded model and local providers work completely offline
+- **Offline-First** - use the embedded model or a local provider offline once the model is installed
 - **Auto-Detection** - automatically discovers local LLM providers (Ollama, LM Studio)
 - **Provider Configuration** - test and configure AI providers with API key support
 
@@ -675,10 +675,10 @@ You can delete the model folder to re-download or free up space.
 A: Yes! Gitnado is open source under the MIT license. There are no subscription fees, account requirements, or feature paywalls.
 
 **Q: Does Gitnado send any data to external servers?**  
-A: No. Gitnado has zero telemetry and no analytics. The only network requests are Git operations (push/pull/fetch), optional integrations (GitHub, GitLab, etc.) that you explicitly configure, and — if you turn on the "Show Avatars" setting, which is off by default — author avatar images from gravatar.com, each request carrying an MD5 hash of that commit author's email address. Offline Mode and the remote allowlist block all of them.
+A: Gitnado has no telemetry or analytics. It can contact GitHub for scheduled update checks, download models and connect to Git remotes, hosted integrations and cloud AI providers you use. If you enable "Show Avatars" (off by default), Gravatar receives an MD5 hash of each commit author's email address. See the [privacy policy](https://gitnado.dev/privacy/).
 
 **Q: Can I use Gitnado offline?**  
-A: Absolutely. Gitnado works perfectly offline. All features work locally, including AI commit message generation (after initial model download).
+A: Yes. Local Git operations and installed local AI models work offline. Remote operations, hosted integrations, cloud AI, updates, avatar requests and model downloads need a network connection.
 
 **Q: How does Gitnado compare to other Git clients?**  
 A: See the [comparison table](#why-gitnado) above. Gitnado focuses on privacy, performance, and being fully open source.
@@ -686,7 +686,7 @@ A: See the [comparison table](#why-gitnado) above. Gitnado focuses on privacy, p
 ### Technical Questions
 
 **Q: Which Git operations use libgit2 vs system Git?**  
-A: Gitnado uses libgit2 for most operations, including staging, commits, branches, status and diffs. Interactive rebase, SHA-256 branch pushes, shallow history updates and subtree operations use system Git.
+A: Gitnado uses libgit2 for most operations, including staging, commits, branches, status and diffs. Examples that use system Git include interactive rebase, SHA-256 branch pushes, shallow history updates, submodules, subtrees, worktrees, bisect and mailbox patches.
 
 **Q: Does Gitnado support Git LFS?**  
 A: Yes! Gitnado has built-in support for Git LFS including tracking patterns, pull/fetch/prune operations.

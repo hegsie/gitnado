@@ -1237,6 +1237,7 @@ mod tests {
             .open(repo.path().join("config"))
             .unwrap();
         writeln!(file, "\n[remote \"backup\"]\n\tprune").unwrap();
+        drop(file); // Windows needs the writer closed before libgit2 replaces config.
         fetch(Some(1));
         assert!(repo.find_reference(stale).is_err());
         assert_eq!(repo.refname_to_id(local).unwrap(), tip);
