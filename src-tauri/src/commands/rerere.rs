@@ -372,6 +372,7 @@ mod tests {
         std::fs::create_dir(cache.join("g".repeat(40))).unwrap();
         let entry = cache.join("c".repeat(64));
         std::fs::create_dir(&entry).unwrap();
+        #[cfg(not(windows))]
         std::fs::write(entry.join("postimage."), "").unwrap();
         std::fs::write(entry.join("postimage.invalid"), "").unwrap();
         std::fs::create_dir(entry.join("postimage")).unwrap();
