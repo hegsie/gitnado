@@ -1237,10 +1237,10 @@ mod tests {
         writeln!(file, "\n[remote \"origin\"]\n\tproxy").unwrap();
         let config = repo.config().unwrap();
         let entry = config.get_entry("remote.origin.proxy").unwrap();
-        assert!(matches!(
-            history_config_value(&entry, "proxy"),
-            Err(GitnadoError::OperationFailed(message)) if message.contains("remote.origin.proxy")
-        ));
+        assert_eq!(
+            history_config_value(&entry, "proxy").unwrap_err().to_string(),
+            "Operation failed: Missing value for remote.origin.proxy"
+        );
     }
 
     #[cfg(unix)]
