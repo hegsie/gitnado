@@ -110,6 +110,7 @@ import './components/dialogs/gn-clean-dialog.ts';
 import './components/dialogs/gn-export-import-dialog.ts';
 import './components/dialogs/gn-bisect-dialog.ts';
 import './components/dialogs/gn-submodule-dialog.ts';
+import './components/dialogs/gn-subtree-dialog.ts';
 import './components/dialogs/gn-worktree-dialog.ts';
 import './components/dialogs/gn-lfs-dialog.ts';
 import './components/dialogs/gn-gpg-dialog.ts';
@@ -2011,6 +2012,11 @@ export class AppShell extends LitElement {
             dismissed: 'submodules closed',
             running: 'submodule removal',
             clearFlag: () => { dialogs.close('submodules'); },
+          },
+          'gn-subtree-dialog': {
+            dismissed: 'subtrees closed',
+            running: 'subtree operation',
+            clearFlag: () => { dialogs.close('subtrees'); },
           },
           'gn-lfs-dialog': {
             dismissed: 'Git LFS closed',
@@ -7204,6 +7210,16 @@ export class AppShell extends LitElement {
             // of staleRepoPaths, so it never recovered on re-activation either.
             this.refreshConflictDialogRepo(e.detail?.repositoryPath ?? null)}
         ></gn-submodule-dialog>
+      ` : ''}
+
+      ${this.activeRepository ? html`
+        <gn-subtree-dialog
+          ?open=${dialogs.isOpen('subtrees')}
+          .repositoryPath=${this.activeRepository.repository.path}
+          @close=${() => { dialogs.close('subtrees'); }}
+          @subtrees-changed=${(e: CustomEvent<{ repositoryPath?: string }>) =>
+            this.refreshConflictDialogRepo(e.detail?.repositoryPath ?? null)}
+        ></gn-subtree-dialog>
       ` : ''}
 
       ${this.activeRepository ? html`
