@@ -552,31 +552,37 @@ mod tests {
     #[tokio::test]
     async fn follows_renames_with_quoted_paths() {
         let repo = TestRepo::with_initial_commit();
-        let original = repo.create_commit(
-            "Original",
-            &[("old\tname.txt", "alpha = one\nother line\n")],
-        );
+        git2::Repository::open(&repo.path)
+            .unwrap()
+            .config()
+            .unwrap()
+            .set_bool("core.quotepath", true)
+            .unwrap();
+        let old_path = "old-é-name.txt";
+        let new_path = "new-é-name.txt";
+        let original = repo.create_commit("Original", &[(old_path, "alpha = one\nother line\n")]);
         let status = create_command("git")
             .current_dir(&repo.path)
-            .args(["mv", "old\tname.txt", "new\tname.txt"])
+            .args(["mv", old_path, new_path])
             .status()
             .unwrap();
         assert!(status.success());
-        repo.create_commit("Rename", &[("new\tname.txt", "alpha = one\nother line\n")]);
-        let formatting =
-            repo.create_commit("Format", &[("new\tname.txt", "alpha=one\nother line\n")]);
+        repo.create_commit("Rename", &[(new_path, "alpha = one\nother line\n")]);
+        let formatting = repo.create_commit("Format", &[(new_path, "alpha=one\nother line\n")]);
         repo.create_file(IGNORE_FILE, &format!("{formatting}\n"));
-        let result = get_file_blame_ignoring_revisions(
-            repo.path_str(),
-            "new\tname.txt".into(),
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+        let output = create_command("git")
+            .current_dir(&repo.path)
+            .args(["blame", "--line-porcelain", "--", new_path])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("filename \"old-"));
+        let result =
+            get_file_blame_ignoring_revisions(repo.path_str(), new_path.into(), None, None, None)
+                .await
+                .unwrap();
         assert_eq!(result.lines[0].commit_oid, original.to_string());
-        assert_eq!(result.lines[0].orig_path.as_deref(), Some("old\tname.txt"));
+        assert_eq!(result.lines[0].orig_path.as_deref(), Some(old_path));
     }
 
     #[test]
