@@ -27,9 +27,8 @@ pub struct PushCredential {
 impl PushCredential {
     fn for_destination(self, destination: &str) -> Option<String> {
         if let Some(source) = self.url {
-            let source = url::Url::parse(&source).ok()?;
-            let target = url::Url::parse(destination).ok()?;
-            if source.scheme() != "https" || source.origin() != target.origin() {
+            let source = crate::utils::credential_url_key(&source)?;
+            if source != crate::utils::credential_url_key(destination)? {
                 return None;
             }
         }

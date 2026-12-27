@@ -216,6 +216,18 @@ mod tests {
         assert!(token(None).for_destination(target).is_some());
         assert!(token(Some(target)).for_destination(target).is_some());
         for source in [
+            "git@Example.test:org/project",
+            "ssh://git@example.test:2222/project",
+        ] {
+            assert_eq!(
+                token(Some(source)).for_destination(target).as_deref(),
+                Some("fixture")
+            );
+            assert!(token(Some(source))
+                .for_destination("https://example.test:444/project")
+                .is_none());
+        }
+        for source in [
             "http://example.test",
             "https://other.test",
             "https://example.test:444",

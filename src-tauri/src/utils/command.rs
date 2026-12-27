@@ -706,7 +706,7 @@ fn ssh_remote_host(remote_url: &str) -> Option<String> {
 /// children ask git for https credentials for that host — so refusing to scope
 /// the token there left the common SSH-superproject case authenticating with
 /// nothing, which is the failure this whole path exists to fix.
-fn credential_url_key(remote_url: &str) -> Option<String> {
+pub(crate) fn credential_url_key(remote_url: &str) -> Option<String> {
     if let Some(host) = ssh_remote_host(remote_url) {
         return Some(format!("credential.https://{}.helper", host));
     }
