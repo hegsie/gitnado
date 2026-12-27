@@ -128,8 +128,15 @@ pub(crate) fn preserve_paused_update_refs(
     existing: &str,
     requested: &str,
 ) -> Result<String> {
-    let mut prefix = Vec::new();
-    let mut attached: HashMap<String, Vec<String>> = HashMap::new();
+    #[derive(Default)]
+    struct Segment {
+        prefix: Vec<String>,
+        ordered: Vec<String>,
+        barrier: Option<String>,
+    }
+
+    let mut segments = vec![Segment::default()];
+    let mut owners: HashMap<String, (usize, Vec<String>)> = HashMap::new();
     let mut previous: Option<String> = None;
     for line in existing.lines() {
         let trimmed = line.trim();
@@ -143,7 +150,10 @@ pub(crate) fn preserve_paused_update_refs(
                 .next()
                 .ok_or_else(|| invalid_todo("a pending commit has no object ID"))?;
             let oid = commit_oid(repo, oid)?;
-            if attached.insert(oid.clone(), Vec::new()).is_some() {
+            if owners
+                .insert(oid.clone(), (segments.len() - 1, Vec::new()))
+                .is_some()
+            {
                 return Err(invalid_todo("a pending commit appears more than once"));
             }
             previous = Some(oid);
@@ -157,11 +167,19 @@ pub(crate) fn preserve_paused_update_refs(
                     return Err(invalid_todo("an update-ref has an invalid branch"));
                 }
             }
+            let segment = segments.last_mut().unwrap();
             if let Some(oid) = &previous {
-                attached.get_mut(oid).unwrap().push(line.to_owned());
+                owners.get_mut(oid).unwrap().1.push(line.to_owned());
             } else {
-                prefix.push(line.to_owned());
+                segment.prefix.push(line.to_owned());
             }
+        } else if matches!(
+            action,
+            "break" | "b" | "label" | "l" | "reset" | "t" | "merge" | "m" | "noop"
+        ) {
+            segments.last_mut().unwrap().barrier = Some(line.to_owned());
+            segments.push(Segment::default());
+            previous = None;
         } else {
             return Err(invalid_todo(
                 "the pending todo contains unsupported directives",
@@ -169,8 +187,8 @@ pub(crate) fn preserve_paused_update_refs(
         }
     }
 
-    let mut output = prefix;
     let mut seen = HashSet::new();
+    let mut current_segment = 0;
     for line in requested.lines() {
         let mut words = line.split_whitespace();
         let action = words.next().unwrap_or_default();
@@ -186,9 +204,16 @@ pub(crate) fn preserve_paused_update_refs(
         if !seen.insert(oid.clone()) {
             return Err(invalid_todo("an edited commit appears more than once"));
         }
-        let directives = attached
+        let (segment_index, directives) = owners
             .remove(&oid)
             .ok_or_else(|| invalid_todo("an edited commit was not in the pending todo"))?;
+        if segment_index < current_segment {
+            return Err(invalid_todo(
+                "commits cannot be moved across rebase control directives",
+            ));
+        }
+        current_segment = segment_index;
+        let segment = &mut segments[segment_index];
         if matches!(action, "drop" | "d")
             && directives
                 .iter()
@@ -196,11 +221,20 @@ pub(crate) fn preserve_paused_update_refs(
         {
             return Err(invalid_todo("a dropped commit has an attached command"));
         }
-        output.push(line.to_owned());
-        output.extend(directives);
+        segment.ordered.push(line.to_owned());
+        segment.ordered.extend(directives);
     }
-    if attached.values().any(|directives| !directives.is_empty()) {
+    if owners
+        .values()
+        .any(|(_, directives)| !directives.is_empty())
+    {
         return Err(invalid_todo("a commit with pending directives is missing"));
+    }
+    let mut output = Vec::new();
+    for segment in segments {
+        output.extend(segment.prefix);
+        output.extend(segment.ordered);
+        output.extend(segment.barrier);
     }
     Ok(format!("{}\n", output.join("\n")))
 }
@@ -355,7 +389,7 @@ mod tests {
                 String::new(),
             ),
             (format!("pick {first}\nu refs/heads/a..b"), String::new()),
-            (format!("pick {first}\nlabel one"), String::new()),
+            (format!("pick {first}\nunknown command"), String::new()),
             (existing.clone(), format!("pick {first}\npick {first}")),
             (existing.clone(), format!("pick {second}")),
             (existing.clone(), "update-ref refs/heads/first".to_string()),
@@ -364,7 +398,10 @@ mod tests {
             (existing.clone(), format!("drop {first}")),
             (existing.clone(), String::new()),
         ] {
-            assert!(preserve_paused_update_refs(&test.repo(), &original, &edited).is_err());
+            assert!(
+                preserve_paused_update_refs(&test.repo(), &original, &edited).is_err(),
+                "original: {original:?}, edited: {edited:?}"
+            );
         }
     }
 
@@ -383,6 +420,39 @@ mod tests {
         assert_eq!(
             preserve_paused_update_refs(&test.repo(), &existing, &format!("d {first}")).unwrap(),
             format!("x echo ready\nd {first}\nupdate-ref refs/heads/a\n")
+        );
+    }
+
+    #[test]
+    fn preserves_control_directives_and_reorders_only_within_their_segments() {
+        let test = TestRepo::with_initial_commit();
+        let first = test.create_commit("first", &[("first", "a")]).to_string();
+        let second = test.create_commit("second", &[("second", "b")]).to_string();
+        let third = test.create_commit("third", &[("third", "c")]).to_string();
+        let existing = format!(
+            "pick {first}\nupdate-ref refs/heads/first\npick {second}\nlabel branch\nreset onto\nmerge -C {first} branch\nupdate-ref refs/heads/merge\nbreak\nnoop\npick {third}\n"
+        );
+        let requested = format!("pick {second}\npick {first}\npick {third}");
+        assert_eq!(
+            preserve_paused_update_refs(&test.repo(), &existing, &requested).unwrap(),
+            format!("pick {second}\npick {first}\nupdate-ref refs/heads/first\nlabel branch\nreset onto\nmerge -C {first} branch\nupdate-ref refs/heads/merge\nbreak\nnoop\npick {third}\n")
+        );
+        let crossing = format!("pick {third}\npick {first}\npick {second}");
+        assert!(
+            preserve_paused_update_refs(&test.repo(), &existing, &crossing)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot be moved across")
+        );
+    }
+
+    #[test]
+    fn preserves_short_control_directives_when_no_commits_remain() {
+        let test = TestRepo::with_initial_commit();
+        let existing = "b\nl branch\nt onto\nm branch\nnoop\n";
+        assert_eq!(
+            preserve_paused_update_refs(&test.repo(), existing, "").unwrap(),
+            existing
         );
     }
 }
