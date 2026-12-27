@@ -8,6 +8,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { sharedStyles } from '../../styles/shared-styles.ts';
 import * as gitService from '../../services/git.service.ts';
 import { showToast } from '../../services/notification.service.ts';
+import { showConfirm } from '../../services/dialog.service.ts';
 import {
   tryAcquireMaintenance,
   tryAcquireMaintenanceReadOnly,
@@ -37,6 +38,10 @@ interface HealthStats {
   totalContributors: number | null;
   firstCommitDate: number | null;
   latestCommitDate: number | null;
+}
+
+export function rerereUpdateError(error: { message?: string } | undefined): string {
+  return error?.message ?? 'Could not update recorded resolutions';
 }
 
 @customElement('gn-repository-health-dialog')
@@ -147,6 +152,23 @@ export class GnRepositoryHealthDialog extends LitElement {
         gap: 8px;
       }
 
+      .rerere-list, .rerere-diff {
+        max-height: 160px;
+        overflow: auto;
+        overflow-wrap: anywhere;
+      }
+
+      .rerere-diff {
+        white-space: pre-wrap;
+      }
+
+      .rerere-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+
       .action-btn {
         display: flex;
         align-items: center;
@@ -228,6 +250,10 @@ export class GnRepositoryHealthDialog extends LitElement {
   @state() private loading = false;
   @state() private runningAction: string | null = null;
   @state() private stats: HealthStats | null = null;
+  @state() private rerere: gitService.RerereState | null = null;
+  @state() private rerereError = '';
+  @state() private rerereLoading = false;
+  private rerereGeneration = 0;
 
   /**
    * Repo captured when the dialog opened. app-shell recreates this element on
@@ -263,7 +289,8 @@ export class GnRepositoryHealthDialog extends LitElement {
    */
   private get maintenanceBlocked(): boolean {
     void this.refOpsVersion;
-    return isMaintenanceBlocked(this.pinnedRepoPath);
+    return isMaintenanceBlocked(this.pinnedRepoPath)
+      || (!!this.rerere?.commonDir && isMaintenanceBlocked(this.rerere.commonDir));
   }
 
   /**
@@ -341,7 +368,7 @@ export class GnRepositoryHealthDialog extends LitElement {
       this.refOpsVersion++;
     });
     this.pinnedRepoPath = this.repositoryPath;
-    await this.loadHealthStats();
+    await Promise.all([this.loadHealthStats(), this.loadRerere()]);
   }
 
   disconnectedCallback(): void {
@@ -468,6 +495,86 @@ export class GnRepositoryHealthDialog extends LitElement {
         this.loading = false;
       }
     }
+  }
+
+  private async loadRerere(): Promise<void> {
+    const path = this.pinnedRepoPath;
+    if (!path) return;
+    const generation = ++this.rerereGeneration;
+    this.rerereLoading = true;
+    this.rerereError = '';
+    try {
+      const result = await gitService.getRerereState(path);
+      if (!this.isConnected || path !== this.pinnedRepoPath || generation !== this.rerereGeneration) return;
+      if (result.success && result.data) this.rerere = result.data;
+      else {
+        this.rerere = null;
+        this.rerereError = result.error?.message ?? 'Could not load recorded resolutions';
+      }
+    } catch (error) {
+      if (this.isConnected && path === this.pinnedRepoPath && generation === this.rerereGeneration) {
+        this.rerere = null;
+        this.rerereError = error instanceof Error ? error.message : 'Could not load recorded resolutions';
+      }
+    } finally {
+      if (this.isConnected && path === this.pinnedRepoPath && generation === this.rerereGeneration) this.rerereLoading = false;
+    }
+  }
+
+  private async changeRerere(
+    change: { autoUpdate: boolean; enabled: boolean } | { action: gitService.RerereAction; filePath: string | null },
+  ): Promise<void> {
+    const path = this.pinnedRepoPath;
+    if (!path || this.runningAction || this.closePending) return;
+    const sharedPath = this.rerere?.commonDir;
+    if (isMaintenanceBlocked(path) || (!!sharedPath && isMaintenanceBlocked(sharedPath))) {
+      warnRepositoryBusy();
+      return;
+    }
+    this.runningAction = 'rerere';
+    let claimed = false;
+    let sharedClaimed = false;
+    try {
+      if ('action' in change) {
+        const messages = {
+          forget: 'Forget the recorded resolution for this conflict? This cannot be undone.',
+          clear: 'Discard rerere metadata for the current unresolved conflicts?',
+          gc: "Delete expired recorded resolutions according to Git's rerere retention settings?",
+        };
+        if (!(await showConfirm('Manage recorded resolutions', messages[change.action], 'warning'))) return;
+      }
+      if (this.closePending || !this.isConnected) return;
+      if (!(claimed = tryAcquireMaintenance(path))) {
+        warnRepositoryBusy();
+        return;
+      }
+      if (sharedPath && sharedPath !== path && !(sharedClaimed = tryAcquireMaintenance(sharedPath))) {
+        warnRepositoryBusy();
+        return;
+      }
+      const result = 'action' in change
+        ? await gitService.runRerereAction(path, change.action, change.filePath)
+        : await gitService.setRerereSetting(path, change.autoUpdate, change.enabled);
+      if (!result.success) {
+        showToast(rerereUpdateError(result.error), 'error');
+        return;
+      }
+      await this.loadRerere();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not update recorded resolutions', 'error');
+    } finally {
+      if (sharedClaimed && sharedPath) releaseMaintenance(sharedPath);
+      if (claimed) releaseMaintenance(path);
+      this.clearRunningAction();
+    }
+  }
+
+  private toggleRerere(event: Event, autoUpdate: boolean): void {
+    if (!this.rerere) return;
+    const input = event.target as HTMLInputElement;
+    const enabled = input.checked;
+    input.checked = autoUpdate ? this.rerere.autoUpdate : this.rerere.enabled;
+    void this.changeRerere({ autoUpdate, enabled });
   }
 
   private async runGc(aggressive: boolean): Promise<void> {
@@ -725,6 +832,36 @@ export class GnRepositoryHealthDialog extends LitElement {
               Repository is healthy - no maintenance needed
             </div>
           `}
+        </div>
+
+        <div>
+          <div class="section-title">Recorded Conflict Resolutions</div>
+          ${this.rerereLoading ? html`<p>Loading recorded resolutions...</p>` : ''}
+          ${this.rerereError ? html`<p role="alert">${this.rerereError}</p><button @click=${this.loadRerere}>Retry</button>` : ''}
+          ${this.rerere ? html`
+            <div class="actions">
+              <label><input type="checkbox" .checked=${this.rerere.enabled}
+                ?disabled=${!!this.runningAction || this.maintenanceBlocked}
+                @change=${(event: Event) => this.toggleRerere(event, false)}>
+                Reuse recorded resolutions</label>
+              <label><input type="checkbox" .checked=${this.rerere.autoUpdate}
+                ?disabled=${!!this.runningAction || this.maintenanceBlocked}
+                @change=${(event: Event) => this.toggleRerere(event, true)}>
+                Automatically stage reused resolutions</label>
+              <div>Recorded conflicts: ${this.rerere.resolutions.length}</div>
+              <div class="rerere-list">
+                ${this.rerere.resolutions.map((entry) => html`<div><code>${entry.id}</code> ${entry.resolved ? 'Resolved' : 'Unresolved'}</div>`)}
+              </div>
+              ${this.rerere.paths.map((filePath) => html`<div class="rerere-row"><code>${filePath}</code>
+                <button ?disabled=${!!this.runningAction || this.maintenanceBlocked}
+                  @click=${() => this.changeRerere({ action: 'forget', filePath })}>Forget</button></div>`)}
+              ${this.rerere.diff ? html`<pre class="rerere-diff">${this.rerere.diff}</pre>` : ''}
+              <button ?disabled=${!!this.runningAction || this.maintenanceBlocked}
+                @click=${() => this.changeRerere({ action: 'clear', filePath: null })}>Clear current conflict metadata</button>
+              <button ?disabled=${!!this.runningAction || this.maintenanceBlocked}
+                @click=${() => this.changeRerere({ action: 'gc', filePath: null })}>Remove expired resolutions</button>
+            </div>
+          ` : ''}
         </div>
 
         <!-- Maintenance Actions -->

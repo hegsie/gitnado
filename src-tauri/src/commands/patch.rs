@@ -6,6 +6,137 @@ use tauri::command;
 
 use crate::error::{GitnadoError, Result};
 
+/// Export a contiguous, linear set of commits as a Git mailbox.
+#[command]
+pub async fn export_mailbox(
+    path: String,
+    commit_oids: Vec<String>,
+    output_path: String,
+) -> Result<()> {
+    crate::utils::blocking_git(move || {
+        let repo = git2::Repository::open(Path::new(&path))?;
+        let mut selected = std::collections::HashSet::new();
+        let mut parents = std::collections::HashSet::new();
+        for value in &commit_oids {
+            let oid = crate::utils::parse_oid(&repo, value)
+                .map_err(|_| GitnadoError::CommitNotFound(value.clone()))?;
+            let commit = repo.find_commit(oid)?;
+            if !selected.insert(oid) || commit.parent_count() > 1 {
+                return Err(GitnadoError::OperationFailed(
+                    "Select a contiguous series of non-merge commits".into(),
+                ));
+            }
+            if commit.parent_count() == 1 {
+                parents.insert(commit.parent_id(0)?);
+            }
+        }
+        let tips: Vec<_> = selected.difference(&parents).copied().collect();
+        if tips.len() != 1 {
+            return Err(GitnadoError::OperationFailed(
+                "Select a contiguous series of non-merge commits".into(),
+            ));
+        }
+        let tip = tips[0];
+        let mut current = tip;
+        let base = loop {
+            let commit = repo.find_commit(current)?;
+            if commit.parent_count() == 0 {
+                break None;
+            }
+            let parent = commit.parent_id(0)?;
+            if !selected.contains(&parent) {
+                break Some(parent);
+            }
+            current = parent;
+        };
+        let mut command = crate::utils::create_command("git");
+        command.current_dir(&path).args([
+            "format-patch",
+            "--stdout",
+            "--binary",
+            "--no-cover-letter",
+            "--no-signature",
+        ]);
+        if let Some(base) = base {
+            command.arg(format!("{base}..{tip}"));
+        } else {
+            command.arg("--root").arg(tip.to_string());
+        }
+        let output = command.output()?;
+        if !output.status.success() {
+            return Err(GitnadoError::OperationFailed(format!(
+                "git format-patch failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+        std::fs::write(output_path, output.stdout)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Whether a mailbox application is paused in this worktree.
+#[command]
+pub async fn mailbox_in_progress(path: String) -> Result<bool> {
+    crate::utils::blocking_git(move || {
+        let repo = git2::Repository::open(Path::new(&path))?;
+        Ok(repo.path().join("rebase-apply").join("applying").is_file())
+    })
+    .await
+}
+
+/// Start or resume Git's mailbox patch sequencer.
+#[command]
+pub async fn apply_mailbox(path: String, action: String, patch_path: Option<String>) -> Result<()> {
+    crate::utils::blocking_git(move || {
+        let repo = git2::Repository::open(Path::new(&path))?;
+        let active = repo.path().join("rebase-apply").join("applying").is_file();
+        let mut command = crate::utils::create_command("git");
+        command
+            .current_dir(&path)
+            .arg("am")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        match action.as_str() {
+            "start" if !active => {
+                let file = patch_path.ok_or_else(|| {
+                    GitnadoError::OperationFailed("Choose a mailbox patch file".into())
+                })?;
+                if !Path::new(&file).is_absolute() {
+                    return Err(GitnadoError::OperationFailed(
+                        "Mailbox patch path must be absolute".into(),
+                    ));
+                }
+                let mut options = git2::StatusOptions::new();
+                options.include_untracked(true).recurse_untracked_dirs(true);
+                if !repo.statuses(Some(&mut options))?.is_empty() {
+                    return Err(GitnadoError::OperationFailed(
+                        "Commit, stash or remove working-tree changes before applying a mailbox; aborting can discard them.".into(),
+                    ));
+                }
+                command.args(["--empty=keep", "--"]).arg(file);
+            }
+            "continue" | "skip" | "abort" if active => {
+                command.arg(format!("--{action}"));
+            }
+            _ => {
+                return Err(GitnadoError::OperationFailed(
+                    "The requested mailbox operation is not available".into(),
+                ));
+            }
+        }
+        let output = command.output()?;
+        if !output.status.success() {
+            return Err(GitnadoError::OperationFailed(format!(
+                "git am failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Create a patch from commits
 #[command]
 pub async fn create_patch(
@@ -194,6 +325,231 @@ pub async fn apply_patch_to_index(path: String, patch_path: String) -> Result<()
 mod tests {
     use super::*;
     use crate::test_utils::TestRepo;
+
+    #[tokio::test]
+    async fn mailbox_round_trips_a_series_and_rejects_noncontiguous_commits() {
+        let source = TestRepo::with_initial_commit();
+        let first = source.create_commit("First change\n\nDetails", &[("one.txt", "one\n")]);
+        let second = source.create_commit("Second change", &[("two.txt", "two\n")]);
+        let root = source
+            .repo()
+            .find_commit(first)
+            .unwrap()
+            .parent_id(0)
+            .unwrap();
+        let mailbox = source.dir.path().join("series.mbox").display().to_string();
+
+        assert!(export_mailbox(source.path_str(), vec![], mailbox.clone())
+            .await
+            .is_err());
+        assert!(export_mailbox(
+            source.path_str(),
+            vec![root.to_string(), second.to_string()],
+            mailbox.clone()
+        )
+        .await
+        .is_err());
+        assert!(export_mailbox(
+            source.path_str(),
+            vec![first.to_string(), first.to_string()],
+            mailbox.clone()
+        )
+        .await
+        .is_err());
+        export_mailbox(
+            source.path_str(),
+            vec![second.to_string(), first.to_string()],
+            mailbox.clone(),
+        )
+        .await
+        .unwrap();
+
+        let target = TestRepo::with_initial_commit();
+        assert!(!mailbox_in_progress(target.path_str()).await.unwrap());
+        apply_mailbox(target.path_str(), "start".into(), Some(mailbox))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target.path.join("one.txt")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.path.join("two.txt")).unwrap(),
+            "two\n"
+        );
+        let repo = target.repo();
+        let last = repo.head().unwrap().peel_to_commit().unwrap();
+        let first_applied = last.parent(0).unwrap();
+        assert_eq!(last.message().unwrap(), "Second change\n");
+        assert_eq!(
+            first_applied.message().unwrap(),
+            "First change\n\nDetails\n"
+        );
+        assert_eq!(first_applied.author().email().unwrap(), "test@example.com");
+        let source_repo = source.repo();
+        let original = source_repo.find_commit(first).unwrap();
+        assert_eq!(first_applied.author().when(), original.author().when());
+        assert!(!mailbox_in_progress(target.path_str()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn mailbox_preserves_root_and_empty_commits() {
+        let source = TestRepo::with_initial_commit();
+        let root = source.repo().head().unwrap().target().unwrap();
+        let empty = source.create_commit("Empty commit", &[]);
+        let mailbox = source.dir.path().join("root.mbox").display().to_string();
+        export_mailbox(
+            source.path_str(),
+            vec![root.to_string(), empty.to_string()],
+            mailbox.clone(),
+        )
+        .await
+        .unwrap();
+        let target = TestRepo::new();
+        apply_mailbox(target.path_str(), "start".into(), Some(mailbox))
+            .await
+            .unwrap();
+        let repo = target.repo();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.message().unwrap(), "Empty commit\n");
+        assert_eq!(head.parent_count(), 1);
+        assert_eq!(
+            head.parent(0).unwrap().message().unwrap(),
+            "Initial commit\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn mailbox_rejects_merges_invalid_actions_and_git_errors() {
+        let source = TestRepo::with_initial_commit();
+        let child = source.create_commit("Child", &[("child", "content")]);
+        let repo = source.repo();
+        let commit = repo.find_commit(child).unwrap();
+        let parent = commit.parent(0).unwrap();
+        let tree = commit.tree().unwrap();
+        let signature = repo.signature().unwrap();
+        let merge = repo
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "merge",
+                &tree,
+                &[&commit, &parent],
+            )
+            .unwrap();
+        let mailbox = source.dir.path().join("series.mbox").display().to_string();
+        assert!(
+            export_mailbox(source.path_str(), vec![merge.to_string()], mailbox.clone())
+                .await
+                .is_err()
+        );
+        assert!(apply_mailbox(source.path_str(), "start".into(), None)
+            .await
+            .is_err());
+        assert!(apply_mailbox(
+            source.path_str(),
+            "start".into(),
+            Some("relative.patch".into())
+        )
+        .await
+        .is_err());
+        assert!(apply_mailbox(source.path_str(), "continue".into(), None)
+            .await
+            .is_err());
+        assert!(apply_mailbox(source.path_str(), "skip".into(), None)
+            .await
+            .is_err());
+        assert!(apply_mailbox(source.path_str(), "abort".into(), None)
+            .await
+            .is_err());
+        assert!(apply_mailbox(source.path_str(), "invalid".into(), None)
+            .await
+            .is_err());
+        repo.config()
+            .unwrap()
+            .set_str("format.numbered", "invalid")
+            .unwrap();
+        assert!(
+            export_mailbox(source.path_str(), vec![child.to_string()], mailbox)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn mailbox_refuses_dirty_worktrees_without_changing_user_files() {
+        let target = TestRepo::with_initial_commit();
+        let tracked = target.path.join("README.md");
+        std::fs::write(&tracked, "uncommitted\n").unwrap();
+        let untracked = target.path.join("local.txt");
+        std::fs::write(&untracked, "local\n").unwrap();
+        let error = apply_mailbox(
+            target.path_str(),
+            "start".into(),
+            Some(target.dir.path().join("series.mbox").display().to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("working-tree changes"));
+        assert_eq!(std::fs::read_to_string(tracked).unwrap(), "uncommitted\n");
+        assert_eq!(std::fs::read_to_string(untracked).unwrap(), "local\n");
+        assert!(!mailbox_in_progress(target.path_str()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn mailbox_conflicts_can_continue_skip_or_abort() {
+        let source = TestRepo::with_initial_commit();
+        source.create_commit("Base", &[("file.txt", "base\n")]);
+        let change = source.create_commit("Incoming", &[("file.txt", "incoming\n")]);
+        let mailbox = source
+            .dir
+            .path()
+            .join("conflict.mbox")
+            .display()
+            .to_string();
+        export_mailbox(source.path_str(), vec![change.to_string()], mailbox.clone())
+            .await
+            .unwrap();
+
+        for action in ["continue", "skip", "abort"] {
+            let target = TestRepo::with_initial_commit();
+            target.create_commit("Base", &[("file.txt", "base\n")]);
+            target.create_commit("Other", &[("file.txt", "other\n")]);
+            assert!(
+                apply_mailbox(target.path_str(), "start".into(), Some(mailbox.clone()))
+                    .await
+                    .is_err()
+            );
+            assert!(mailbox_in_progress(target.path_str()).await.unwrap());
+            assert_eq!(target.repo().state(), git2::RepositoryState::ApplyMailbox);
+            assert!(
+                apply_mailbox(target.path_str(), "start".into(), Some(mailbox.clone()))
+                    .await
+                    .is_err()
+            );
+            if action == "continue" {
+                std::fs::write(target.path.join("file.txt"), "resolved\n").unwrap();
+                let repo = target.repo();
+                let mut index = repo.index().unwrap();
+                index.add_path(Path::new("file.txt")).unwrap();
+                index.write().unwrap();
+            }
+            apply_mailbox(target.path_str(), action.into(), None)
+                .await
+                .unwrap();
+            assert!(!mailbox_in_progress(target.path_str()).await.unwrap());
+            let expected = if action == "continue" {
+                "resolved\n"
+            } else {
+                "other\n"
+            };
+            assert_eq!(
+                std::fs::read_to_string(target.path.join("file.txt")).unwrap(),
+                expected
+            );
+        }
+    }
 
     #[tokio::test]
     async fn test_create_patch_single_commit() {
