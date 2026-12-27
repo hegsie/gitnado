@@ -110,7 +110,9 @@ For a shallow clone, **Deepen** fetches an additional number of commits and
 branch's fetch remote (otherwise the sole remote or `origin`), its configured
 account, and the network timeout. When a remote has several URLs, confirmation
 and account selection use Git's first effective fetch URL. Changing the remote
-after confirmation cannot redirect a running fetch. Cancel from the progress row.
+after confirmation cannot redirect a running fetch. The selected remote's
+tracking refspecs, pruning settings and tag options still apply. Cancel from
+the progress row.
 
 The host emits `commit-selected` with the primary `commit` (or `null`), the
 ordered `commits` array and the primary commit's `refs`. `resolveSelection()`

@@ -615,18 +615,31 @@ fn shallow_command(
     // give it a unique, exact match whose replacement is the checked URL.
     // Keep the URL out of argv and append after the scoped credential helper.
     let target = format!("gitnado-history-{}", uuid::Uuid::new_v4());
-    let index = command
+    let mut index = command
         .get_envs()
         .find(|(key, _)| *key == "GIT_CONFIG_COUNT")
         .and_then(|(_, value)| value?.to_str()?.parse::<usize>().ok())
         .unwrap_or_default();
+    let mut append_config = |key: String, value: &str| {
+        command
+            .env(format!("GIT_CONFIG_KEY_{index}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+        index += 1;
+    };
+    append_config(format!("url.{url}.insteadOf"), &target);
+    append_config(format!("remote.{target}.url"), &target);
+
+    // A command-local remote lets Git apply the normal remote-over-global
+    // precedence without ever looking up the original remote's URL again.
+    let config = repo.config()?;
+    for field in ["fetch", "prune", "pruneTags", "tagOpt"] {
+        let mut entries = config.multivar(&format!("remote.{name}.{field}"), None)?;
+        while let Some(entry) = entries.next() {
+            append_config(format!("remote.{target}.{field}"), entry?.value()?);
+        }
+    }
     command
-        .env("GIT_CONFIG_COUNT", (index + 1).to_string())
-        .env(
-            format!("GIT_CONFIG_KEY_{index}"),
-            format!("url.{url}.insteadOf"),
-        )
-        .env(format!("GIT_CONFIG_VALUE_{index}"), &target)
+        .env("GIT_CONFIG_COUNT", index.to_string())
         .args([
             "-C",
             path,
@@ -639,12 +652,6 @@ fn shallow_command(
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    // An anonymous fetch has no implicit tracking destinations.
-    let config = repo.config()?;
-    let mut refs = config.multivar(&format!("remote.{name}.fetch"), None)?;
-    while let Some(entry) = refs.next() {
-        command.arg(entry?.value()?);
-    }
     Ok(command)
 }
 
@@ -1007,6 +1014,67 @@ mod tests {
         assert_eq!(reachable_commits(&path), 4);
         let tracking = format!("refs/remotes/origin/{}", source.current_branch());
         assert_eq!(repo.refname_to_id(&tracking).unwrap(), latest);
+    }
+
+    #[test]
+    fn pinned_fetch_preserves_remote_prune_and_tag_overrides() {
+        let (source, _destination, path) = shallow_clone();
+        let repo = git2::Repository::open(&path).unwrap();
+        let tip = repo.head().unwrap().target().unwrap();
+        let stale = "refs/remotes/backup/stale";
+        let local = "refs/tags/local-only";
+        let upstream = "refs/tags/upstream-only";
+        repo.reference(stale, tip, false, "stale tracking branch")
+            .unwrap();
+        repo.reference(local, tip, false, "local tag").unwrap();
+        source
+            .repo()
+            .reference(upstream, tip, false, "upstream tag")
+            .unwrap();
+
+        let mut config = repo.config().unwrap();
+        let url = config.get_string("remote.origin.url").unwrap();
+        repo.remote("backup", &url).unwrap();
+        config.set_bool("fetch.prune", true).unwrap();
+        config.set_bool("fetch.pruneTags", true).unwrap();
+        config.set_bool("remote.backup.prune", false).unwrap();
+        config.set_bool("remote.backup.pruneTags", false).unwrap();
+        config.set_str("remote.backup.tagOpt", "--no-tags").unwrap();
+
+        let fetch = |depth| {
+            let command = shallow_command(
+                &path,
+                depth,
+                HistoryFetch {
+                    remote: Some("backup".into()),
+                    remote_url: Some(url.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            execute_shallow_command(
+                command,
+                None,
+                &CancellationRegistry::default().guard(None),
+                None,
+            )
+            .unwrap();
+        };
+        fetch(Some(1));
+        assert_eq!(repo.refname_to_id(stale).unwrap(), tip);
+        assert_eq!(repo.refname_to_id(local).unwrap(), tip);
+        assert!(repo.find_reference(upstream).is_err());
+
+        config.set_bool("remote.backup.prune", true).unwrap();
+        fetch(Some(1));
+        assert!(repo.find_reference(stale).is_err());
+        assert_eq!(repo.refname_to_id(local).unwrap(), tip);
+        assert!(repo.find_reference(upstream).is_err());
+
+        config.set_str("remote.backup.tagOpt", "--tags").unwrap();
+        fetch(None);
+        assert_eq!(repo.refname_to_id(upstream).unwrap(), tip);
+        assert_eq!(repo.refname_to_id(local).unwrap(), tip);
     }
 
     #[cfg(unix)]
