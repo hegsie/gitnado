@@ -526,7 +526,7 @@ fn execute_shallow_command(
 }
 
 #[cfg(test)]
-mod shallow_tests {
+mod tests {
     use super::*;
     use crate::test_utils::TestRepo;
     use std::sync::{Arc, Mutex};
