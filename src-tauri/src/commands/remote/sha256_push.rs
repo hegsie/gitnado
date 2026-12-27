@@ -233,6 +233,7 @@ mod tests {
 
     #[test]
     fn rejects_ambiguous_destinations_and_unreadable_settings() {
+        let _policy = crate::services::security::test_support::no_policy();
         for raw in [b"\xff".as_slice(), b"\n", b"one\ntwo\n", b"no newline"] {
             assert!(checked_url(true, raw).is_err());
         }
