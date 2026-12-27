@@ -25,7 +25,7 @@ pub struct RangeDiffEntry {
 }
 
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d+|-):\s+([0-9a-f]+|-+)\s+([=!<>])\s+(\d+|-):\s+([0-9a-f]+|-+)\s?(.*)$")
+    Regex::new(r"^ *(\d+|-):\s+([0-9a-f]+|-+)\s+([=!<>])\s+(\d+|-):\s+([0-9a-f]+|-+)\s?(.*)$")
         .expect("valid range-diff header")
 });
 
@@ -166,6 +166,22 @@ mod tests {
             },
         )
         .is_err());
+    }
+
+    #[test]
+    fn parses_right_aligned_positions_in_long_series() {
+        let entries = parse_range_diff(concat!(
+            " 1:  abc !  1:  def updated\n",
+            "    @@ patch @@\n",
+            " -:  --- >  2:  fed added\n",
+            "10:  cab <  -:  --- removed\n",
+        ))
+        .unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].old.as_ref().unwrap().position, 1);
+        assert_eq!(entries[0].meta_diff, "    @@ patch @@\n");
+        assert_eq!(entries[1].old, None);
+        assert_eq!(entries[2].new, None);
     }
 
     #[test]

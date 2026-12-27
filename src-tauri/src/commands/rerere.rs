@@ -152,6 +152,30 @@ fn recorded_resolutions(cache: &Path) -> Result<Vec<RecordedResolution>> {
     Ok(resolutions)
 }
 
+fn conflict_paths(repo: &git2::Repository, path: &str, auto_update: bool) -> Result<Vec<String>> {
+    let mut paths =
+        active_paths(&read_optional(&repo.path().join("MERGE_RR"))?.unwrap_or_default())?;
+    // Git removes a reused resolution from MERGE_RR. Its conflict stages
+    // remain in the index, or in resolve-undo after automatic staging.
+    let mut command = crate::utils::create_command("git");
+    command
+        .current_dir(path)
+        .args(["ls-files", "--full-name", "-z", "--unmerged"]);
+    if auto_update && repo.state() != git2::RepositoryState::Clean {
+        command.arg("--resolve-undo");
+    }
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(GitnadoError::OperationFailed(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    paths.extend(active_paths(&output.stdout)?);
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
 fn git_rerere(path: &str, args: &[&str]) -> Result<String> {
     let output = crate::utils::create_command("git")
         .current_dir(path)
@@ -159,7 +183,8 @@ fn git_rerere(path: &str, args: &[&str]) -> Result<String> {
         .args(["--no-pager", "--literal-pathspecs", "rerere"])
         .args(args)
         .output()?;
-    if !output.status.success() {
+    // `rerere forget` can report "no remembered resolution" and exit zero.
+    if !output.status.success() || output.stderr.starts_with(b"error:") {
         return Err(GitnadoError::OperationFailed(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         ));
@@ -176,8 +201,7 @@ pub async fn get_rerere_state(path: String) -> Result<RerereState> {
         let config = repo.config()?;
         let enabled = config_bool(&config, "rerere.enabled", cache.is_dir())?;
         let auto_update = config_bool(&config, "rerere.autoupdate", false)?;
-        let paths =
-            active_paths(&read_optional(&repo.path().join("MERGE_RR"))?.unwrap_or_default())?;
+        let paths = conflict_paths(&repo, &path, auto_update)?;
         let resolutions = recorded_resolutions(&cache)?;
         let diff = if paths.is_empty() {
             String::new()
@@ -233,8 +257,10 @@ pub async fn run_rerere_action(
                     .ok_or_else(|| {
                         GitnadoError::OperationFailed("Select a conflict path to forget".into())
                     })?;
-                let paths = active_paths(
-                    &read_optional(&repo.path().join("MERGE_RR"))?.unwrap_or_default(),
+                let paths = conflict_paths(
+                    &repo,
+                    &path,
+                    config_bool(&repo.config()?, "rerere.autoupdate", false)?,
                 )?;
                 if !paths.iter().any(|candidate| candidate == file) {
                     return Err(GitnadoError::OperationFailed(
@@ -570,8 +596,48 @@ mod tests {
         repo.create_file("conflict.txt", "resolved\n");
         repo.stage_file("conflict.txt");
         git_rerere(&path, &[]).unwrap();
-        let state = get_rerere_state(path).await.unwrap();
+        let state = get_rerere_state(path.clone()).await.unwrap();
         assert!(state.paths.is_empty());
         assert!(state.resolutions[0].resolved);
+        for auto_update in [false, true] {
+            set_rerere_setting(path.clone(), true, auto_update)
+                .await
+                .unwrap();
+            let git = |args: &[&str]| {
+                crate::utils::create_command("git")
+                    .current_dir(&path)
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            assert!(git(&["merge", "--abort"]).status.success());
+            assert!(!git(&["merge", "other"]).status.success());
+            assert_eq!(
+                std::fs::read_to_string(repo.path.join("conflict.txt")).unwrap(),
+                "resolved\n"
+            );
+            assert!(std::fs::read(repo.repo().path().join("MERGE_RR"))
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                get_rerere_state(path.clone()).await.unwrap().paths,
+                ["conflict.txt"]
+            );
+            let forget = || {
+                run_rerere_action(
+                    path.clone(),
+                    RerereAction::Forget,
+                    Some("conflict.txt".into()),
+                )
+            };
+            forget().await.unwrap();
+            assert!(!get_rerere_state(path.clone()).await.unwrap().resolutions[0].resolved);
+            assert!(forget().await.is_err());
+            repo.stage_file("conflict.txt");
+            git_rerere(&path, &[]).unwrap();
+        }
+        assert!(conflict_paths(&repo.repo(), "missing", false).is_err());
+        std::fs::write(repo.repo().path().join("index"), b"invalid index").unwrap();
+        assert!(get_rerere_state(path).await.is_err());
     }
 }

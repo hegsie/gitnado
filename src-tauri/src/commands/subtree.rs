@@ -4,6 +4,23 @@ use std::path::{Component, Path};
 
 use crate::error::{GitnadoError, Result};
 
+fn require_subtree() -> Result<()> {
+    let probe = crate::utils::create_command("git")
+        .args(["subtree", "-h"])
+        .output();
+    check_subtree_help(probe.ok().and_then(|output| output.status.code()))
+}
+
+fn check_subtree_help(status: Option<i32>) -> Result<()> {
+    // Git's parse-options prints usage and returns 129 for -h.
+    match status {
+        Some(0 | 129) => Ok(()),
+        _ => Err(GitnadoError::OperationFailed(
+            "Install Git with the optional git-subtree command and verify `git subtree -h`.".into(),
+        )),
+    }
+}
+
 fn validate_prefix(prefix: &str) -> Result<()> {
     crate::utils::reject_flag_like(prefix, "Subtree prefix")?;
     if prefix.is_empty()
@@ -29,17 +46,18 @@ fn split_oid(repo: &git2::Repository, output: Vec<u8>) -> Result<String> {
 
 fn split_commit(repo: &git2::Repository, prefix: &str) -> Result<String> {
     split_commit_with(repo, prefix, |root, prefix| {
-        crate::utils::create_command("git")
+        require_subtree()?;
+        Ok(crate::utils::create_command("git")
             .current_dir(root)
             .args(["subtree", "split", "--quiet", "--prefix", prefix])
-            .output()
+            .output()?)
     })
 }
 
 fn split_commit_with(
     repo: &git2::Repository,
     prefix: &str,
-    execute: impl FnOnce(&Path, &str) -> std::io::Result<std::process::Output>,
+    execute: impl FnOnce(&Path, &str) -> Result<std::process::Output>,
 ) -> Result<String> {
     validate_prefix(prefix)?;
     let root = repo.workdir().ok_or_else(|| {
@@ -71,15 +89,27 @@ fn integrate_commit(
     let mut command = crate::utils::create_command("git");
     command
         .current_dir(root)
+        .env("GIT_MERGE_AUTOEDIT", "no")
+        .env("GIT_EDITOR", "true")
         .args(["subtree", operation, "--prefix", prefix]);
     if squash {
         command.arg("--squash");
     }
     let output = command.arg(oid.to_string()).output()?;
     if !output.status.success() {
+        let recovery = if repo.state() == git2::RepositoryState::Merge {
+            "Merge in progress: resolve any conflicts and commit the merge or run `git merge --abort`.\n"
+        } else {
+            ""
+        };
+        let detail = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
         return Err(GitnadoError::OperationFailed(format!(
-            "git subtree {operation} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            "{recovery}git subtree {operation} failed: {}",
+            detail.trim()
         )));
     }
     Ok(())
@@ -226,6 +256,7 @@ fn integrate_remote(
             "Subtree operations require a working tree".into(),
         ));
     }
+    require_subtree()?;
     let (oid, temporary_ref) = fetch_subtree_commit(
         repo,
         &source.remote,
@@ -474,6 +505,18 @@ mod tests {
     use crate::test_utils::TestRepo;
 
     #[test]
+    fn recognizes_subtree_help_and_explains_missing_installations() {
+        for status in [0, 129] {
+            check_subtree_help(Some(status)).unwrap();
+        }
+        for status in [None, Some(1)] {
+            let error = check_subtree_help(status).unwrap_err();
+            assert!(error.to_string().contains("Install Git"));
+            assert!(error.to_string().contains("git-subtree"));
+        }
+    }
+
+    #[test]
     fn validates_relative_subtree_prefixes() {
         for prefix in ["vendor/library", "dir with spaces"] {
             assert!(validate_prefix(prefix).is_ok());
@@ -508,7 +551,7 @@ mod tests {
     fn reports_a_failure_to_start_git_subtree() {
         let repo = TestRepo::with_initial_commit();
         let error = split_commit_with(&repo.repo(), "vendor", |_, _| {
-            Err(std::io::Error::other("could not start Git"))
+            Err(std::io::Error::other("could not start Git").into())
         })
         .unwrap_err();
         assert!(error.to_string().contains("could not start Git"));
@@ -555,11 +598,23 @@ mod tests {
 
     #[test]
     fn integrates_subtree_commits_with_and_without_squashing() {
+        if require_subtree().is_err() {
+            return;
+        }
         for squash in [false, true] {
             let source = TestRepo::with_initial_commit();
             source.create_commit("initial subtree", &[("lib.txt", "first")]);
             let target = TestRepo::with_initial_commit();
             let repo = target.repo();
+            repo.config()
+                .unwrap()
+                .set_str("core.editor", "false")
+                .unwrap();
+            #[cfg(unix)]
+            target.install_hook(
+                "prepare-commit-msg",
+                "#!/bin/sh\ntest \"$GIT_MERGE_AUTOEDIT\" = no || exit 1\ntest \"$GIT_EDITOR\" = : || test \"$GIT_EDITOR\" = true\n",
+            );
             repo.remote("source", &source.path_str()).unwrap();
             let branch = source
                 .repo()
@@ -589,6 +644,28 @@ mod tests {
             );
             assert!(integrate_commit(&repo, "vendor/lib", &first, squash, "add").is_err());
             assert!(integrate_commit(&repo, "missing", &first, squash, "merge").is_err());
+            let local = target.create_commit("local edit", &[("vendor/lib/lib.txt", "local")]);
+            source.create_commit("remote edit", &[("lib.txt", "remote")]);
+            let error = integrate_remote(
+                &repo,
+                "vendor/lib",
+                SubtreeSource {
+                    remote: "source".into(),
+                    branch,
+                    token: None,
+                    token_url: None,
+                    expected_url: None,
+                },
+                squash,
+                "merge",
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("conflicts"));
+            assert!(error.to_string().contains("git merge --abort"));
+            assert!(error.to_string().contains("vendor/lib/lib.txt"));
+            assert_eq!(target.head_oid(), local);
+            assert_eq!(repo.state(), git2::RepositoryState::Merge);
+            assert!(repo.index().unwrap().has_conflicts());
             assert_eq!(
                 repo.references_glob("refs/gitnado/subtree/*")
                     .unwrap()
@@ -645,6 +722,9 @@ mod tests {
 
     #[tokio::test]
     async fn relative_remotes_use_the_selected_worktree_for_fetch_and_push() {
+        if require_subtree().is_err() {
+            return;
+        }
         let target = TestRepo::with_initial_commit();
         target.create_commit("subtree", &[("vendor/file.txt", "content")]);
         let repo = target.repo();
@@ -724,6 +804,9 @@ mod tests {
 
     #[tokio::test]
     async fn pins_resolved_fetch_and_push_destinations() {
+        if require_subtree().is_err() {
+            return;
+        }
         let source = TestRepo::with_initial_commit();
         let target = TestRepo::with_initial_commit();
         target.create_commit("subtree", &[("vendor/lib/file.txt", "content")]);
@@ -866,6 +949,9 @@ mod tests {
 
     #[tokio::test]
     async fn classifies_push_transports_before_splitting() {
+        if require_subtree().is_err() {
+            return;
+        }
         let target = TestRepo::with_initial_commit();
         let repo = target.repo();
         repo.remote("ssh", "ssh://git@127.0.0.1:1/missing").unwrap();
@@ -1007,7 +1093,7 @@ mod tests {
             (
                 "split_subtree",
                 serde_json::json!({"path": repo.path_str(), "prefix": "vendor"}),
-                true,
+                require_subtree().is_ok(),
             ),
             ("add_subtree", serde_json::json!({}), false),
             ("pull_subtree", serde_json::json!({}), false),
@@ -1099,6 +1185,9 @@ mod tests {
 
     #[tokio::test]
     async fn adds_and_pulls_subtrees_from_a_configured_remote() {
+        if require_subtree().is_err() {
+            return;
+        }
         let source = TestRepo::with_initial_commit();
         source.create_commit("initial subtree", &[("lib.txt", "first")]);
         let target = TestRepo::with_initial_commit();
@@ -1200,6 +1289,9 @@ mod tests {
 
     #[tokio::test]
     async fn pushes_split_history_to_a_configured_remote() {
+        if require_subtree().is_err() {
+            return;
+        }
         let target = TestRepo::with_initial_commit();
         target.create_commit("subtree", &[("vendor/lib/file.txt", "content")]);
         let directory = tempfile::tempdir().unwrap();
@@ -1278,6 +1370,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn subtree_push_honors_the_pre_push_hook() {
+        if require_subtree().is_err() {
+            return;
+        }
         let target = TestRepo::with_initial_commit();
         target.create_commit("subtree", &[("vendor/lib/file.txt", "content")]);
         let directory = tempfile::tempdir().unwrap();
@@ -1311,6 +1406,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn subtree_push_reports_actual_updates_to_the_hook() {
+        if require_subtree().is_err() {
+            return;
+        }
         let target = TestRepo::with_initial_commit();
         target.create_commit("subtree", &[("vendor/lib/file.txt", "first")]);
         let directory = tempfile::tempdir().unwrap();
@@ -1390,6 +1488,9 @@ mod tests {
 
     #[tokio::test]
     async fn splits_subtree_history_without_changing_the_checkout() {
+        if require_subtree().is_err() {
+            return;
+        }
         let repo = TestRepo::with_initial_commit();
         repo.create_commit("subtree", &[("vendor/lib/file.txt", "content")]);
         let head = repo.head_oid();

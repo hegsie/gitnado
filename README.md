@@ -8,7 +8,7 @@
 
 A modern, cross-platform Git GUI client built with Tauri, Lit, and Rust. **Website: [gitnado.dev](https://gitnado.dev)**
 
-Gitnado aims to be a fast, privacy-first alternative to existing Git clients like GitHub Desktop, GitKraken, and Sourcetree. It runs entirely offline with no telemetry, account requirements, or cloud dependencies.
+Gitnado works offline for local Git operations, with no telemetry or account required. Remote operations, hosted integrations and model downloads need a network connection.
 
 ## Table of Contents
 
@@ -33,11 +33,11 @@ Gitnado aims to be a fast, privacy-first alternative to existing Git clients lik
 
 Gitnado is built for developers who value **privacy, performance, and control**:
 
-- **🔒 Privacy-First**: No telemetry, no analytics, no cloud dependencies. Your code and workflow stay on your machine. Apart from the services you connect yourself, Gitnado contacts only GitHub to check for updates and, if you turn on the opt-in "Show Avatars" setting, gravatar.com (with an MD5 hash of each commit author's email address). Offline Mode and the remote allowlist block both. See the [privacy policy](https://gitnado.dev/privacy/).
+- **🔒 Privacy-First**: No telemetry or analytics. No cloud account is required for local Git operations. See the [privacy policy](https://gitnado.dev/privacy/).
 - **⚡ Performance**: Built with Rust and native Git libraries for blazing-fast operations, even with large repositories (100k+ commits).
 - **🆓 Free & Open Source**: MIT licensed, no account required, no subscription fees, no feature paywalls.
 - **🌐 Cross-Platform**: Native apps for macOS, Windows, and Linux with consistent UX.
-- **🚫 Offline-First**: Works perfectly without an internet connection. Network operations only when you explicitly push/pull/fetch. The one optional exception is author avatars, which are off by default and fetched from Gravatar only if you turn them on — and never while Offline Mode is enabled.
+- **🚫 Offline-First**: Browse local history, review diffs, stage changes and commit without an internet connection. The embedded AI model also runs offline after download.
 - **🤖 AI-Powered**: Local or cloud-based AI for commit message generation - choose from embedded local model (runs on your machine with GPU acceleration), Ollama, LM Studio, OpenAI, Anthropic, or GitHub Copilot.
 - **🔧 Full-Featured**: Supports advanced Git operations like interactive rebase, cherry-pick, worktrees, submodules, and more.
 
@@ -84,7 +84,7 @@ the selected commit or changing branches. Classic is the default.
 ## Features
 
 ### Repository Management
-- Open, clone, and initialize repositories
+- Open and clone repositories. When initializing a repository, choose **SHA-1** (default) or **SHA-256** under **Object format**. This does not convert existing repositories.
 - Multi-repository support with tabs
 - File system watching for auto-refresh
 
@@ -92,6 +92,7 @@ the selected commit or changing branches. Classic is the default.
 - Commit history with interactive graph visualization and infinite scroll
 - Create commits with staging support
 - Hunk-level staging/unstaging
+- Mark tracked files `skip-worktree` or `assume-unchanged` and clear either flag from the file status panel.
 - Commit details view with file list
 - Commit amend - modify last commit message and staged files
 
@@ -104,7 +105,8 @@ the selected commit or changing branches. Classic is the default.
 ### Merge & Rebase
 - Merge with fast-forward, squash, and no-ff options
 - Rebase onto branches
-- Interactive rebase with action editor
+- Interactive rebase with action editor. Updating dependent branches requires Git 2.38+; Gitnado keeps its linear plan and explicit squash choices even when `rebase.rebaseMerges` or `rebase.autoSquash` is enabled.
+- Repository Health can forget a reused conflict resolution during a merge. Forgetting an automatically staged resolution may return the file to an unmerged state.
 - **3-Way Merge Conflict Editor** - Beyond Compare-style side-by-side conflict resolution
 - Abort/continue operations
 
@@ -121,8 +123,9 @@ the selected commit or changing branches. Classic is the default.
 - Context menu integration for quick access
 
 ### Remote Operations
-- Fetch, pull, push
-- Multiple remotes support
+- Fetch, pull and push with multiple remotes.
+- Push SHA-256 branches over SSH or HTTPS using system Git. The receiving repository must also use SHA-256. Configure one push URL per remote for ordinary SHA-256 branch pushes.
+- For [shallow clones](docs/history-views.md), **Deepen** adds more commits and **Fetch Full History** removes the shallow boundary. Partial-clone filters still apply.
 - Force push option
 
 ### Productivity Features
@@ -140,7 +143,10 @@ the selected commit or changing branches. Classic is the default.
 ### Diff & Blame
 - Diff viewer with syntax highlighting (Shiki)
 - **Image Diff Viewer** - compare images with 4 modes (side-by-side, onion-skin, swipe, difference)
-- Blame view with author attribution
+- Blame with author attribution. Use **Ignore revisions** to skip commits listed in Git configuration or `.git-blame-ignore-revs`, such as bulk formatting changes.
+- Toggle whole-file diffs and synchronize scrolling in split view.
+- **Show line history** from a diff or blame view to trace unchanged lines back to HEAD, including across staged renames. Enter a function pattern such as `Widget::size` to trace a method instead.
+- Compare commit series across rebases with `git range-diff`, and highlight moved code in unified or split diffs.
 - Dark and light themes
 - Syntax highlighting theme options
 
@@ -149,6 +155,8 @@ the selected commit or changing branches. Classic is the default.
 - **Clean Operations** - remove untracked/ignored files with preview
 - **Bisect** - binary search for bug-introducing commits
 - **Submodules** - add, init, update, sync, remove submodules
+- **Subtrees** - add, pull, push or split a directory with `git subtree`. Transfers support local and SSH remotes, not HTTP or HTTPS.
+- **Mailbox patches** - export a commit series with `git format-patch` and apply it with `git am`. If a patch stops without unmerged files, inspect `git am --show-current-patch`, apply and stage the changes manually, then choose **Review mailbox → Continue Mailbox**. Skip and Abort can discard uncommitted changes.
 - **Worktrees** - create, remove, lock/unlock, move multiple working directories
 - **Git LFS** - track patterns, pull/fetch/prune large files
 
@@ -191,7 +199,7 @@ the selected commit or changing branches. Classic is the default.
 - **7 AI Providers** - Ollama, LM Studio, OpenAI, Anthropic, GitHub Copilot, Google Gemini, and embedded local inference
 - **Adaptive Model Selection** - detects system VRAM/GPU and recommends optimal model (4 curated models)
 - **Embedded LLM (Default)** - runs entirely on your machine with Metal (macOS) or CUDA (Windows/Linux) GPU acceleration
-- **Offline-First** - default embedded model and local providers work completely offline
+- **Offline-First** - use the embedded model or a local provider offline once the model is installed
 - **Auto-Detection** - automatically discovers local LLM providers (Ollama, LM Studio)
 - **Provider Configuration** - test and configure AI providers with API key support
 
@@ -206,7 +214,7 @@ the selected commit or changing branches. Classic is the default.
 ### Minimum Requirements
 
 - **Operating System**:
-  - macOS 10.15 (Catalina) or later
+  - macOS 11 (Big Sur) or later on Apple Silicon
   - Windows 10 (64-bit) or later
   - Linux (kernel 4.4+) with GTK 3.24+
   
@@ -217,6 +225,13 @@ the selected commit or changing branches. Classic is the default.
   
 - **Software**:
   - Git 2.20+ (automatically uses system Git installation)
+  - Deepen and Fetch Full History require Git 2.31+. SHA-256 initialization
+    requires Git 2.29+ and pushing SHA-256 branches requires Git 2.32+.
+  - Mailbox imports require `git am --empty=keep` support to preserve empty commits.
+  - Subtree operations require the optional `git-subtree` command. Check with
+    `git subtree -h`; some distributions package it separately. If a pull
+    conflicts, resolve and commit the merge or abort it before retrying.
+  - Gitnado cannot open repositories that use the reftable reference format, even with Git 2.45+ installed.
   
 ### Recommended for AI Features
 
@@ -236,7 +251,7 @@ Pre-built binaries are available from the [Releases](https://github.com/hegsie/g
 |----------|----------|
 | macOS (Apple Silicon) | `.dmg` |
 | Windows | `.msi` or `.exe` |
-| Linux | `.deb` or `.AppImage` |
+| Linux | `.deb`, `.rpm` or `.AppImage` |
 | Arch Linux | [AUR](https://aur.archlinux.org/packages/gitnado-bin) (community) |
 
 On Linux, saved credentials use keyutils backed by Secret Service. A running and
@@ -286,8 +301,8 @@ This package is community-maintained and is not an official Gitnado release chan
 
 #### Prerequisites
 
-- [Node.js](https://nodejs.org/) 20+
-- [Rust](https://rustup.rs/) 1.95+
+- [Node.js](https://nodejs.org/) 22.13+ on the 22.x line or 24+ (CI uses 24)
+- [Rust](https://rustup.rs/) 1.97+ for the locked dependencies (CI uses stable)
 - Platform-specific dependencies (see below)
 
 #### macOS
@@ -319,10 +334,10 @@ Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cp
 ```bash
 # Clone the repository
 git clone https://github.com/hegsie/gitnado.git
-cd Gitnado
+cd gitnado
 
 # Install dependencies
-npm install
+npm ci
 
 # Build and run in development mode
 npm run tauri:dev
@@ -346,7 +361,7 @@ Production builds are output to `src-tauri/target/release/bundle/`.
 
 3. **Explore the Interface**:
    - **Left Sidebar**: Navigate between branches, tags, remotes, and stashes
-   - **Center Panel**: View commit history with interactive graph
+   - **Center Panel**: View commit history or open Settings in a separate tab
    - **Right Sidebar**: See changes, stage files, and write commit messages
    - **Bottom Panel**: View diffs with syntax highlighting
 
@@ -520,7 +535,7 @@ npm run localize:extract   # pull new msg() strings into src/i18n/xliff/*.xlf
 npm run localize:build     # regenerate src/i18n/generated/ from the translations
 ```
 
-Adoption is incremental: the welcome screen and the Settings dialog are
+Adoption is incremental: the welcome screen and the Settings tab are
 localised, the rest of the app is still English. See
 [docs/localisation.md](docs/localisation.md) for how to add a string, translate
 it, or add a locale.
@@ -557,8 +572,15 @@ Gitnado has a comprehensive testing strategy covering unit tests, integration te
 ### Running Tests
 
 ```bash
-# Run all unit tests
+# Install Chromium for browser and end-to-end tests
+npx playwright install chromium
+
+# Run frontend unit tests and contract checks
 npm test
+
+# Build frontend assets before running the Rust tests
+npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 
 # Run unit tests in watch mode (for development)
 npm run test:watch
@@ -618,13 +640,7 @@ See [.github/copilot-instructions.md](.github/copilot-instructions.md) for detai
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) for planned features including:
-
-- Semantic git history search (natural language commit search)
-- AI-powered pre-commit code review ("Local Bouncer")
-- Predictive rebase with conflict preview ("Rebase Pilot")
-- Plugin/extension system
-- Additional workflow templates (GitHub Flow, GitLab Flow)
+See [ROADMAP.md](ROADMAP.md) for completed milestones and planned work.
 
 ## Troubleshooting
 
@@ -659,10 +675,10 @@ You can delete the model folder to re-download or free up space.
 A: Yes! Gitnado is open source under the MIT license. There are no subscription fees, account requirements, or feature paywalls.
 
 **Q: Does Gitnado send any data to external servers?**  
-A: No. Gitnado has zero telemetry and no analytics. The only network requests are Git operations (push/pull/fetch), optional integrations (GitHub, GitLab, etc.) that you explicitly configure, and — if you turn on the "Show Avatars" setting, which is off by default — author avatar images from gravatar.com, each request carrying an MD5 hash of that commit author's email address. Offline Mode and the remote allowlist block all of them.
+A: Gitnado has no telemetry or analytics. It can contact GitHub for scheduled update checks, download models and connect to Git remotes, hosted integrations and cloud AI providers you use. If you enable "Show Avatars" (off by default), Gravatar receives an MD5 hash of each commit author's email address. See the [privacy policy](https://gitnado.dev/privacy/).
 
 **Q: Can I use Gitnado offline?**  
-A: Absolutely. Gitnado works perfectly offline. All features work locally, including AI commit message generation (after initial model download).
+A: Yes. Local Git operations and installed local AI models work offline. Remote operations, hosted integrations, cloud AI, updates, avatar requests and model downloads need a network connection.
 
 **Q: How does Gitnado compare to other Git clients?**  
 A: See the [comparison table](#why-gitnado) above. Gitnado focuses on privacy, performance, and being fully open source.
@@ -670,7 +686,7 @@ A: See the [comparison table](#why-gitnado) above. Gitnado focuses on privacy, p
 ### Technical Questions
 
 **Q: Which Git operations use libgit2 vs system Git?**  
-A: Gitnado uses libgit2 for most operations (staging, commits, branches, status, diffs) for speed and portability. Complex operations like interactive rebase and submodules use system Git for compatibility.
+A: Gitnado uses libgit2 for most operations, including staging, commits, branches, status and diffs. Examples that use system Git include interactive rebase, SHA-256 branch pushes, shallow history updates, submodules, subtrees, worktrees, bisect and mailbox patches.
 
 **Q: Does Gitnado support Git LFS?**  
 A: Yes! Gitnado has built-in support for Git LFS including tracking patterns, pull/fetch/prune operations.
@@ -712,7 +728,7 @@ A: Yes! Gitnado has full support for GPG signing of commits and tags, including 
 ### Platform-Specific
 
 **Q: Why isn't there an installer for my Linux distribution?**  
-A: Gitnado provides `.deb` packages (Debian/Ubuntu) and `.AppImage` (universal). Additional formats (Flatpak, Snap, RPM) are on the roadmap.
+A: Gitnado publishes `.deb`, `.rpm` and `.AppImage` downloads for x64 Linux. Arch users can also install the community-maintained AUR package.
 
 **Q: Does Gitnado work on Apple Silicon (M1/M2/M3)?**  
 A: Yes! Gitnado builds are Apple Silicon (ARM64) only — Metal GPU acceleration for AI features works out of the box. There is no Intel or universal build, and none is planned: Apple is winding down Intel support across macOS.
@@ -771,12 +787,12 @@ Contributions are welcome! Gitnado is built by the community, for the community.
 1. **Fork the repository**
 2. **Clone your fork**:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/Gitnado.git
-   cd Gitnado
+   git clone https://github.com/YOUR_USERNAME/gitnado.git
+   cd gitnado
    ```
 3. **Install dependencies**:
    ```bash
-   npm install
+   npm ci
    ```
 4. **Start development mode**:
    ```bash
@@ -833,7 +849,7 @@ Contributions are welcome! Gitnado is built by the community, for the community.
 
 ### Coding Standards
 
-- **TypeScript**: Use ESLint rules defined in `.eslintrc.cjs`
+- **TypeScript**: Use ESLint rules defined in `eslint.config.mjs`
 - **Rust**: Follow `rustfmt` and `clippy` recommendations
 - **Testing**: Aim for good test coverage of new features
 - **Documentation**: Document public APIs and complex logic

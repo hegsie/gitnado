@@ -548,6 +548,7 @@ pub fn run() {
             commands::staging::get_sorted_file_status,
             commands::remote::get_remotes,
             commands::remote::get_fetch_remote,
+            commands::remote::get_history_fetch_target,
             commands::remote::get_pull_remote,
             commands::remote::get_push_remote,
             commands::remote::add_remote,

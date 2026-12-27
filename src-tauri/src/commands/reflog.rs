@@ -16,7 +16,13 @@ use crate::error::Result;
 pub(crate) fn ensure_resettable(repo: &git2::Repository) -> Result<()> {
     use git2::RepositoryState::*;
     match repo.state() {
-        Rebase | RebaseInteractive | RebaseMerge | ApplyMailbox | ApplyMailboxOrRebase => {
+        ApplyMailbox => Err(crate::error::GitnadoError::OperationFailed(
+            "Cannot reset during a mailbox application. Run 'git am --continue', 'git am --skip' or 'git am --abort' first.".into(),
+        )),
+        ApplyMailboxOrRebase => Err(crate::error::GitnadoError::OperationFailed(
+            "Cannot reset during a mailbox application or rebase. Check 'git status' and finish or abort the indicated operation first.".into(),
+        )),
+        Rebase | RebaseInteractive | RebaseMerge => {
             Err(crate::error::GitnadoError::OperationFailed(
                 "Cannot reset while a rebase is in progress. Finish or abort the rebase (git rebase --continue or --abort) first.".to_string(),
             ))
@@ -174,6 +180,23 @@ pub async fn reset_to_reflog(
 mod tests {
     use super::*;
     use crate::test_utils::TestRepo;
+
+    #[test]
+    fn mailbox_reset_advice_distinguishes_ambiguous_state() {
+        let target = TestRepo::with_initial_commit();
+        let repo = target.repo();
+        let dir = repo.path().join("rebase-apply");
+        std::fs::create_dir(&dir).unwrap();
+        let ambiguous = ensure_resettable(&repo).unwrap_err().to_string();
+        assert!(ambiguous.contains("git status"));
+        std::fs::write(dir.join("applying"), "").unwrap();
+        let mailbox = ensure_resettable(&repo).unwrap_err().to_string();
+        assert!(mailbox.contains("git am --abort"));
+        assert!(!mailbox.contains("git rebase"));
+        std::fs::rename(dir.join("applying"), dir.join("rebasing")).unwrap();
+        let rebase = ensure_resettable(&repo).unwrap_err().to_string();
+        assert!(rebase.contains("git rebase --continue"));
+    }
 
     #[tokio::test]
     async fn test_get_reflog_empty_repo() {

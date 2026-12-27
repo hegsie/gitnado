@@ -20,8 +20,8 @@ pub use rebase_ops::*;
 #[cfg(test)]
 use rebase_ops::{append_rewritten, skipped_count_path, take_rewritten, take_skipped};
 pub(crate) use rebase_ops::{append_skipped, commit_or_skip_empty, ensure_libgit2_rewritten_file};
-pub(crate) use update_refs::preserve_paused_update_refs;
 pub use update_refs::run_update_refs_editor;
+pub(crate) use update_refs::{preserve_paused_update_refs, todo_comment};
 
 use std::path::Path;
 use tauri::command;

@@ -8,6 +8,7 @@ import {
   fetch as gitFetch,
   pull as gitPull,
   push as gitPush,
+  pushToMultipleRemotes,
   resetAdoGitCredentialSyncCache,
 } from '../git.service.ts';
 import { unifiedProfileStore } from '../../stores/unified-profile.store.ts';
@@ -849,6 +850,27 @@ describe('git.service - getRepoToken repo-aware account resolution', () => {
     await gitPush({ path: '/repo', silent: true });
 
     expect(fetchToken, "a GitHub PAT must not be sent to git.other.test").to.be.undefined;
+  });
+
+  it('binds push credentials to the selected URL without reusing them for other hosts', async () => {
+    const { work } = setupGitHubAccounts();
+    installMock({
+      detectGitHub: GH_REPO,
+      remotes: FORK_REMOTES,
+      assignedProfile: { id: 'profile-work' },
+      preferredAccount: work,
+    });
+    const request = { path: '/repo', remote: 'origin', silent: true };
+    await gitPush(request);
+    expect(lastInvokedArgs).to.include({ token: 'work-tok', tokenUrl: GH_URL });
+    expect(request).not.to.have.property('token');
+    await pushToMultipleRemotes({
+      path: '/repo', remotes: ['upstream', 'origin'], silent: true,
+      force: false, forceWithLease: false, pushTags: false,
+    });
+    expect(lastInvokedArgs).to.have.deep.property('credentials', [
+      undefined, { token: 'work-tok', url: GH_URL },
+    ]);
   });
 
   it('still authenticates a pull to the resolved remote on the same host', async () => {

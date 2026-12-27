@@ -2669,12 +2669,30 @@ mod tests {
         );
         let _guard = test_support::offline();
 
+        let app = crate::commands::remote::history_app();
         expect_blocked(
-            crate::commands::remote::deepen_repository(repo.path_str(), 10).await,
+            crate::commands::remote::deepen_repository(
+                app.handle().clone(),
+                repo.path_str(),
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await,
             "deepen_repository",
         );
         expect_blocked(
-            crate::commands::remote::unshallow_repository(repo.path_str()).await,
+            crate::commands::remote::unshallow_repository(
+                app.handle().clone(),
+                repo.path_str(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await,
             "unshallow_repository",
         );
         expect_blocked(
@@ -3221,9 +3239,31 @@ mod tests {
         let repo = fork_layout_tracking_upstream();
         let _guard = test_support::allowlist(&["github.com"]);
 
-        let refused = blocked(crate::commands::remote::deepen_repository(repo.path_str(), 5).await);
+        let app = crate::commands::remote::history_app();
+        let refused = blocked(
+            crate::commands::remote::deepen_repository(
+                app.handle().clone(),
+                repo.path_str(),
+                5,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await,
+        );
         assert!(refused.contains("gitlab.com"), "got: {refused}");
-        let refused = blocked(crate::commands::remote::unshallow_repository(repo.path_str()).await);
+        let refused = blocked(
+            crate::commands::remote::unshallow_repository(
+                app.handle().clone(),
+                repo.path_str(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await,
+        );
         assert!(refused.contains("gitlab.com"), "got: {refused}");
     }
 

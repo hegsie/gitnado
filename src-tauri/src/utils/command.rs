@@ -205,6 +205,7 @@ fn is_read_only_form(subcommand: &str, rest: &[String]) -> bool {
         }
         "worktree" => first == Some("list"),
         "submodule" => matches!(first, Some("status" | "summary")),
+        "subtree" => rest == ["-h"],
         "bisect" => matches!(first, Some("log" | "visualize" | "view")),
         "bundle" => first == Some("list-heads"),
         "sparse-checkout" => first == Some("list"),
@@ -705,7 +706,7 @@ fn ssh_remote_host(remote_url: &str) -> Option<String> {
 /// children ask git for https credentials for that host — so refusing to scope
 /// the token there left the common SSH-superproject case authenticating with
 /// nothing, which is the failure this whole path exists to fix.
-fn credential_url_key(remote_url: &str) -> Option<String> {
+pub(crate) fn credential_url_key(remote_url: &str) -> Option<String> {
     if let Some(host) = ssh_remote_host(remote_url) {
         return Some(format!("credential.https://{}.helper", host));
     }
@@ -761,6 +762,15 @@ fn credential_url_key(remote_url: &str) -> Option<String> {
 /// password would shadow a real authentication failure with a rejected login,
 /// giving the user a wronger error than no token at all.
 pub fn apply_token_credential_helper(cmd: &mut Command, token: &str, remote_url: &str) {
+    append_token_credential_helper(cmd, token, remote_url, 0);
+}
+
+pub(crate) fn append_token_credential_helper(
+    cmd: &mut Command,
+    token: &str,
+    remote_url: &str,
+    offset: usize,
+) {
     if token.trim().is_empty() {
         return;
     }
@@ -769,18 +779,19 @@ pub fn apply_token_credential_helper(cmd: &mut Command, token: &str, remote_url:
         return;
     };
 
-    cmd.env("GITNADO_GIT_TOKEN", token);
-    cmd.env("GIT_CONFIG_COUNT", "2");
-    cmd.env("GIT_CONFIG_KEY_0", &key);
-    cmd.env("GIT_CONFIG_VALUE_0", "");
-    cmd.env("GIT_CONFIG_KEY_1", &key);
-    // `git` as the username matches the git2 path's fallback; every provider we
-    // support authenticates a token as the password and ignores the username.
+    let (username, password) =
+        crate::services::credentials_service::token_credential_for(remote_url, None, token);
+    cmd.env("GITNADO_GIT_USERNAME", username);
+    cmd.env("GITNADO_GIT_TOKEN", password);
+    cmd.env("GIT_CONFIG_COUNT", (offset + 2).to_string());
+    cmd.env(format!("GIT_CONFIG_KEY_{offset}"), &key);
+    cmd.env(format!("GIT_CONFIG_VALUE_{offset}"), "");
+    cmd.env(format!("GIT_CONFIG_KEY_{}", offset + 1), &key);
     // The token stays in the environment and never enters the URL, so it cannot
     // leak into .git/config, the reflog, or a git error message.
     cmd.env(
-        "GIT_CONFIG_VALUE_1",
-        "!f() { echo username=git; echo \"password=$GITNADO_GIT_TOKEN\"; }; f",
+        format!("GIT_CONFIG_VALUE_{}", offset + 1),
+        "!f() { printf 'username=%s\\npassword=%s\\n' \"$GITNADO_GIT_USERNAME\" \"$GITNADO_GIT_TOKEN\"; }; f",
     );
 }
 
@@ -1994,6 +2005,7 @@ mod tests {
             vec!["lfs", "track"],
             vec!["worktree", "list", "--porcelain"],
             vec!["submodule", "status", "--", "vendor/dep"],
+            vec!["subtree", "-h"],
             vec!["bisect", "log"],
             vec!["bisect", "visualize"],
             vec!["bundle", "list-heads", "--", "/tmp/x.bundle"],

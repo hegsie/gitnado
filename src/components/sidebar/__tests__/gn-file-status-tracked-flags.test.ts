@@ -13,7 +13,7 @@ import { expect, fixture, html } from '@open-wc/testing';
 import type { GnFileStatus } from '../gn-file-status.ts';
 import type { StatusEntry } from '../../../types/git.types.ts';
 import { uiStore } from '../../../stores/ui.store.ts';
-import { tryAcquireRefOp, releaseRefOp } from '../../../utils/ref-lock.ts';
+import { isRefOpRunning, tryAcquireRefOp, releaseRefOp } from '../../../utils/ref-lock.ts';
 import { trackedFlagUpdateError } from '../../../services/git/tracked-flags.ts';
 import '../gn-file-status.ts';
 
@@ -145,6 +145,52 @@ describe('tracked file flags', () => {
     answer('Ok');
     await settle(el);
     expect(calls.filter((call) => call.command === 'set_tracked_flag')).to.have.length(0);
+  });
+
+  it('invalidates a pending confirmation after a same-repository refresh or reconnect', async () => {
+    const el = await render();
+    let answer!: (value: unknown) => void;
+    invoke = async (command) => command === 'plugin:dialog|message'
+      ? new Promise((resolve) => { answer = resolve; })
+      : command === 'get_status' ? entries : flags;
+    for (const refresh of [false, true]) {
+      await openMenu(el, file);
+      menuButton(el, 'Mark skip-worktree')!.click();
+      await settle(el);
+      expect(isRefOpRunning(repo)).to.equal(true);
+      if (refresh) {
+        entries = [];
+        await el.loadStatus();
+      } else {
+        const parent = el.parentNode!;
+        el.remove();
+        parent.appendChild(el);
+      }
+      answer('Ok');
+      await settle(el);
+      expect(isRefOpRunning(repo)).to.equal(false);
+    }
+    expect(calls.filter((call) => call.command === 'set_tracked_flag')).to.have.length(0);
+  });
+
+  it('does not refresh the new repository when an update finishes after switching tabs', async () => {
+    const el = await render();
+    let finish!: () => void;
+    invoke = async (command) => {
+      if (command === 'set_tracked_flag') return new Promise<void>((resolve) => { finish = resolve; });
+      if (command === 'plugin:dialog|message') return 'Ok';
+      return [];
+    };
+    await openMenu(el, file);
+    menuButton(el, 'Mark skip-worktree')!.click();
+    await settle(el);
+    el.repositoryPath = '/another-repo';
+    await settle(el);
+    calls.length = 0;
+    finish();
+    await settle(el);
+    expect(calls.some(({ command }) => command === 'get_status')).to.equal(false);
+    expect(isRefOpRunning(repo)).to.equal(false);
   });
 
   it('surfaces list and update failures and respects repository locks', async () => {

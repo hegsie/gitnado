@@ -11,35 +11,7 @@ use tauri::command;
 use crate::error::GitnadoError;
 use crate::error::Result;
 
-/// Refuse to reset while a multi-step operation (rebase, bisect, or a
-/// cherry-pick/revert *sequence*) is in progress. Canonical `git reset` leaves
-/// `.git/rebase-merge`, `.git/rebase-apply`, `.git/BISECT_LOG` and the sequencer
-/// directory in place, but libgit2's reset unconditionally runs
-/// `git_repository_state_cleanup` for MIXED/HARD resets and deletes them,
-/// silently destroying the in-progress operation. Mirror git by refusing.
-/// (A plain single-op Merge / CherryPick / Revert is intentionally allowed:
-/// `git reset` is the documented way to abort those, and clearing MERGE_HEAD /
-/// CHERRY_PICK_HEAD / REVERT_HEAD is exactly what git itself does.)
-fn ensure_resettable(repo: &git2::Repository) -> Result<()> {
-    use git2::RepositoryState::*;
-    match repo.state() {
-        Rebase | RebaseInteractive | RebaseMerge | ApplyMailbox | ApplyMailboxOrRebase => {
-            Err(GitnadoError::OperationFailed(
-                "Cannot reset while a rebase is in progress. Finish or abort the rebase (git rebase --continue or --abort) before undoing.".to_string(),
-            ))
-        }
-        Bisect => Err(GitnadoError::OperationFailed(
-            "Cannot reset while a bisect is in progress. Run 'git bisect reset' before undoing.".to_string(),
-        )),
-        CherryPickSequence => Err(GitnadoError::OperationFailed(
-            "Cannot reset while a cherry-pick sequence is in progress. Finish or abort it (git cherry-pick --continue or --abort) before undoing.".to_string(),
-        )),
-        RevertSequence => Err(GitnadoError::OperationFailed(
-            "Cannot reset while a revert sequence is in progress. Finish or abort it (git revert --continue or --abort) before undoing.".to_string(),
-        )),
-        _ => Ok(()),
-    }
-}
+use super::reflog::ensure_resettable;
 
 /// Parse the source ref of a checkout reflog message.
 /// Format: "checkout: moving from <from> to <to>".

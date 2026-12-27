@@ -63,6 +63,9 @@ const responses: Record<string, unknown> = {};
     // Shapes permissive enough that callers which post-process a result don't
     // throw before reaching their invoke.
     if (command === 'get_remotes') return Promise.resolve([]);
+    if (command === 'get_history_fetch_target') {
+      return Promise.resolve({ name: 'origin', url: 'https://example.test/x.git' });
+    }
     if (command === 'get_subtree_remote_url') return Promise.resolve('https://example.test/x.git');
     // A stored credential. `refreshAccountCachedUser` returns before any
     // provider check when the account has no token, so with a null keyring the
@@ -336,7 +339,7 @@ const LOCAL_COMMANDS = new Set([
   'get_conflict_details', 'get_conflicts', 'get_contributor_stats', 'get_conventional_types',
   'get_credential_helpers', 'get_current_git_identity',
   'get_custom_actions', 'get_diff', 'get_diff_tool', 'get_diff_with_options',
-  'get_editor_config', 'get_fetch_remote', 'get_fetch_status', 'get_file_at_commit',
+  'get_editor_config', 'get_fetch_remote', 'get_fetch_status', 'get_file_at_commit', 'get_history_fetch_target',
   'get_file_blame', 'get_file_blame_ignoring_revisions', 'add_blame_ignored_revision',
   'get_file_diff', 'get_file_history', 'get_file_hunks', 'get_file_log', 'get_line_history',
   'get_file_path_for_copy', 'get_git_config', 'get_gitattributes', 'get_gitflow_config',

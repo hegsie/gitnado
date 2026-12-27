@@ -104,6 +104,45 @@ describe('gn-conflict-resolution-dialog', () => {
     setupDefaultMocks();
   });
 
+  it('does not offer mailbox recovery on a merge with no unmerged files', async () => {
+    setupDefaultMocks([]);
+    const el = await renderDialog('merge');
+    el.open = true;
+    await el.updateComplete;
+    await new Promise(r => setTimeout(r, 50));
+    expect(el.shadowRoot!.textContent).to.include('No conflicts to resolve');
+    expect(el.shadowRoot!.querySelector('[data-testid="pause-mailbox"]')).not.to.exist;
+  });
+
+  it('does not suggest manual patching when the selected file disappears but conflicts remain', async () => {
+    setupDefaultMocks([makeConflict('a.txt'), makeConflict('b.txt')]);
+    const el = await renderDialog('mailbox');
+    el.initialFilePath = 'b.txt';
+    el.open = true;
+    await el.updateComplete;
+    await new Promise(r => setTimeout(r, 50));
+    setupDefaultMocks([makeConflict('a.txt')]);
+    await (el as unknown as { loadConflicts(): Promise<void> }).loadConflicts();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.include('Select a file to resolve');
+    expect(el.shadowRoot!.querySelector('[data-testid="pause-mailbox"]')).not.to.exist;
+  });
+
+  it('allows manual recovery without aborting a paused mailbox with no unmerged files', async () => {
+    setupDefaultMocks([]);
+    const el = await renderDialog('mailbox');
+    el.open = true;
+    await el.updateComplete;
+    await new Promise(r => setTimeout(r, 50));
+    expect(el.shadowRoot!.textContent).to.include('git am --show-current-patch');
+    let paused = false;
+    el.addEventListener('operation-paused', () => { paused = true; });
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-testid="pause-mailbox"]')!.click();
+    expect(paused).to.be.true;
+    expect(el.open).to.be.false;
+    expect(invokeHistory.some(c => c.command === 'apply_mailbox')).to.be.false;
+  });
+
   it('continues and aborts a mailbox through git am', async () => {
     setupDefaultMocks([]);
     const continued = await renderDialog('mailbox');

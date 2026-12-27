@@ -54,7 +54,8 @@ fn map_range_to_head(diff: &str, start: u32, end: u32) -> Result<(u32, u32)> {
                     .into(),
             ));
         }
-        if i64::from(start) > new_start + new_count - 1 {
+        // A zero-length hunk names the unchanged line before the deletion.
+        if i64::from(start) > new_start + new_count.max(1) - 1 {
             offset += old_count - new_count;
         }
     }
@@ -82,15 +83,16 @@ fn map_worktree_range(
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
-        "--find-renames",
         "--unified=0",
     ]);
+    // Compare just these two blobs, even when another file occupies the old path.
+    command.arg(format!("HEAD:{head_file_path}"));
     if matches!(source, LineSource::Index) {
-        command.arg("--cached");
+        command.arg(format!(":0:{file_path}"));
+    } else {
+        command.args(["--", file_path]);
     }
-    let output = command
-        .args(["HEAD", "--", head_file_path, file_path])
-        .output()?;
+    let output = command.output()?;
     if !output.status.success() {
         return Err(GitnadoError::OperationFailed(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
@@ -106,7 +108,11 @@ fn head_path(repo: &git2::Repository, file_path: &str) -> Result<String> {
         return Ok(file_path.to_owned());
     }
     let mut diff = repo.diff_tree_to_index(Some(&tree), Some(&repo.index()?), None)?;
-    diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
+    diff.find_similar(Some(
+        git2::DiffFindOptions::new()
+            .renames(true)
+            .renames_from_rewrites(true),
+    ))?;
     for delta in diff.deltas() {
         if delta.status() == git2::Delta::Renamed && delta.new_file().path() == Some(path) {
             if let Some(old_path) = delta.old_file().path().and_then(|path| path.to_str()) {
@@ -117,6 +123,20 @@ fn head_path(repo: &git2::Repository, file_path: &str) -> Result<String> {
     Err(GitnadoError::OperationFailed(
         "The selected file has no committed history at HEAD".into(),
     ))
+}
+
+fn function_range(pattern: &str) -> String {
+    // Git splits -L at the first unescaped colon, before compiling the regex.
+    let mut range = String::from(":");
+    let mut escaped = false;
+    for ch in pattern.chars() {
+        if ch == ':' && !escaped {
+            range.push('\\');
+        }
+        range.push(ch);
+        escaped = ch == '\\' && !escaped;
+    }
+    range
 }
 
 fn parse_line_history(output: &str) -> Result<Vec<LineHistoryEntry>> {
@@ -195,7 +215,7 @@ pub async fn get_line_history(
             (None, None, Some(function))
                 if !function.trim().is_empty() && !function.contains(['\n', '\r', '\0']) =>
             {
-                format!(":{function}")
+                function_range(&function)
             }
             _ => {
                 return Err(GitnadoError::OperationFailed(
@@ -359,6 +379,39 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn keeps_the_line_before_a_deletion_at_its_original_position() {
+        let deletion = "@@ -4,2 +3,0 @@\n-old\n-old\n";
+        assert_eq!(map_range_to_head(deletion, 3, 3).unwrap(), (3, 3));
+        assert_eq!(map_range_to_head(deletion, 2, 3).unwrap(), (2, 3));
+        assert_eq!(map_range_to_head(deletion, 4, 5).unwrap(), (6, 7));
+        assert!(map_range_to_head(deletion, 3, 4).is_err());
+    }
+
+    #[tokio::test]
+    async fn follows_qualified_function_patterns() {
+        let repo = TestRepo::with_initial_commit();
+        repo.create_commit(
+            "method",
+            &[("code.cpp", "int Widget::size() {\n  return 1;\n}\n")],
+        );
+        for pattern in ["Widget::size", r"Widget\:\:size"] {
+            let entries = get_line_history(
+                repo.path_str(),
+                "code.cpp".into(),
+                None,
+                None,
+                Some(pattern.into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(entries[0].subject, "method");
+        }
+        assert_eq!(function_range(r"foo\\:bar"), r":foo\\\:bar");
     }
 
     #[test]
@@ -582,6 +635,32 @@ mod tests {
         .await
         .unwrap();
         assert!(result[0].patch.contains("+second"));
+    }
+
+    #[tokio::test]
+    async fn follows_renames_when_the_old_path_is_reused() {
+        let repo = TestRepo::with_initial_commit();
+        let original = "first\nsecond\nthird\n";
+        repo.create_commit("original", &[("old.c", original)]);
+        repo.create_file("new.c", original);
+        repo.stage_file("new.c");
+        repo.create_file("old.c", "unrelated replacement\n");
+        repo.stage_file("old.c");
+        repo.create_file("new.c", &format!("inserted\n{original}"));
+        for (source, line) in [(LineSource::Index, 2), (LineSource::Worktree, 3)] {
+            let entries = get_line_history(
+                repo.path_str(),
+                "new.c".into(),
+                Some(line),
+                Some(line),
+                None,
+                None,
+                Some(source),
+            )
+            .await
+            .unwrap();
+            assert!(entries[0].patch.contains("+second"));
+        }
     }
 
     #[cfg(unix)]

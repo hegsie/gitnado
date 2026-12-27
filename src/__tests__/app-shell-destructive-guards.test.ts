@@ -264,6 +264,42 @@ describe('app-shell destructive guards', () => {
     });
   });
 
+  describe('mailbox banner recovery', () => {
+    for (const action of ['abort', 'skip'] as const) {
+      it(`confirms mailbox ${action} without unmerged files and honors cancellation`, async () => {
+        const el = shellOnRepo('apply-mailbox') as any;
+        const run = () => action === 'abort' ? el.handleAbortOperation() : el.handleSkipOperation();
+        mockResponses['plugin:dialog|message'] = () => 'Cancel';
+        await run();
+        expect(JSON.stringify(invokeCallArgs)).to.include('other uncommitted changes');
+        expect(invokeCallArgs.some(c => c.command === 'apply_mailbox')).to.be.false;
+        mockResponses['plugin:dialog|message'] = () => 'Ok';
+        await run();
+        expect(invokeCallArgs.find(c => c.command === 'apply_mailbox')?.args)
+          .to.deep.equal({ path: '/repo/one', action, patchPath: undefined });
+        expect(isRefOpRunning('/repo/one')).to.be.false;
+      });
+    }
+
+    it('refreshes when a skip stops at another mailbox patch', async () => {
+      const el = shellOnRepo('apply-mailbox') as any;
+      const refreshed: string[] = [];
+      el.refreshConflictDialogRepo = (path: string) => refreshed.push(path);
+      mockResponses['plugin:dialog|message'] = () => 'Ok';
+      mockResponses.apply_mailbox = () => Promise.reject(new Error('Next patch failed'));
+      await el.handleSkipOperation();
+      expect(refreshed).to.deep.equal(['/repo/one']);
+      expect(isRefOpRunning('/repo/one')).to.be.false;
+    });
+
+    it('does not guess a command for ambiguous operations', async () => {
+      const el = shellOnRepo('apply-mailbox-or-rebase') as any;
+      await el.handleAbortOperation();
+      await el.handleSkipOperation();
+      expect(invokeCallArgs.some(c => c.command === 'apply_mailbox')).to.be.false;
+    });
+  });
+
   describe('the Abort banner double-click guard', () => {
     it('a double-click raises one confirm and runs one abort', async () => {
       // The flag used to be claimed after the confirm, and there is an IPC

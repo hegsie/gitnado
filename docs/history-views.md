@@ -105,6 +105,20 @@ are capped at 50; only the versioned view preference survives closing the tab.
 distinguishes an object hidden by branch visibility from one absent from the
 loaded page. Absence alone does not prove a rewrite or a shallow boundary.
 
+For a shallow clone, **Deepen** fetches an additional number of commits and
+**Fetch full history** requests the remaining history. Both use the current
+branch's fetch remote (otherwise the sole remote or `origin`), its configured
+account, and the network timeout. When a remote has several URLs, confirmation
+and account selection use Git's first effective fetch URL. Changing the remote
+after confirmation cannot redirect a running fetch. The selected remote's
+tracking refspecs, pruning settings, tag options, proxy, upload-pack command and
+partial-clone filter still apply. Fetching full history in a blobless clone
+does not download every historical file version.
+
+Cancel from the progress row. If Git leaves `shallow.lock` behind, wait for
+all Git processes in every linked worktree to finish. Only after confirming
+the lock is stale, move that lock file aside and retry. Keep `shallow` intact.
+
 The host emits `commit-selected` with the primary `commit` (or `null`), the
 ordered `commits` array and the primary commit's `refs`. `resolveSelection()`
 looks these up without sorting by layout order or substituting another primary.
