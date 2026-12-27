@@ -1068,18 +1068,61 @@ pub async fn list_tracked_files(path: String) -> Result<Vec<String>> {
     .await
 }
 
+fn supports_sha256_git(version: &str) -> bool {
+    let Some(version) = version.strip_prefix("git version ") else {
+        return false;
+    };
+    let mut parts = version.split('.');
+    let major = parts.next().and_then(|part| part.parse::<u32>().ok());
+    let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+    matches!((major, minor), (Some(major), Some(minor)) if major > 2 || (major == 2 && minor >= 29))
+}
+
+fn require_sha256_git(version: std::io::Result<std::process::Output>) -> Result<()> {
+    let unavailable = || {
+        GitnadoError::Custom(
+            "SHA-256 repositories require Git 2.29 or newer. Install or update Git first.".into(),
+        )
+    };
+    let version = version.map_err(|_| unavailable())?;
+    if !version.status.success() || !supports_sha256_git(&String::from_utf8_lossy(&version.stdout))
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 /// Initialize a new repository
 #[command]
 pub async fn init_repository(
     path: String,
     bare: Option<bool>,
     initial_branch: Option<String>,
+    object_format: Option<String>,
 ) -> Result<Repository> {
     crate::utils::blocking_git(move || {
         let path = Path::new(&path);
 
         let mut opts = git2::RepositoryInitOptions::new();
         opts.bare(bare.unwrap_or(false));
+        let selected = if let Some(format) = object_format.as_deref() {
+            let selected = match format {
+                "sha1" => git2::ObjectFormat::Sha1,
+                "sha256" => git2::ObjectFormat::Sha256,
+                _ => {
+                    return Err(GitnadoError::Custom(format!(
+                        "Unsupported object format: {format}"
+                    )))
+                }
+            };
+            if selected == git2::ObjectFormat::Sha256 {
+                require_sha256_git(create_command("git").arg("--version").output())?;
+            }
+            opts.object_format(selected);
+            Some(selected)
+        } else {
+            None
+        };
 
         // libgit2 writes the initial_head into HEAD verbatim and validates nothing,
         // so a bad name here would produce a repository git itself cannot use.
@@ -1111,7 +1154,26 @@ pub async fn init_repository(
             opts.initial_head(&full_ref);
         }
 
-        let repo = git2::Repository::init_opts(path, &opts)?;
+        // Serialize Gitnado initializers across processes, including callers
+        // that omit the format. Never remove a lock owned by another caller.
+        std::fs::create_dir_all(path)?;
+        let _claim = tempfile::Builder::new()
+            .prefix(".gitnado-init.lock")
+            .rand_bytes(0)
+            .tempfile_in(path)?;
+        let repo = match git2::Repository::open(path) {
+            Ok(repo) if selected.is_some_and(|format| repo.object_format() != format) => {
+                return Err(GitnadoError::Custom(
+                    "Cannot change the object format of an existing repository".into(),
+                ));
+            }
+            Ok(repo) => repo,
+            Err(error) if error.code() == git2::ErrorCode::NotFound => {
+                opts.no_reinit(true);
+                git2::Repository::init_opts(path, &opts)?
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         let name = path
             .file_name()
@@ -1215,6 +1277,48 @@ mod tests {
         assert!(!has_reftable_refs(&ordinary.path));
         assert!(open_repository(ordinary.path_str()).await.is_ok());
         assert!(!has_reftable_refs(Path::new("invalid\0path")));
+    }
+
+    #[test]
+    fn recognizes_git_versions_with_sha256_support() {
+        for version in [
+            "git version 2.29.0",
+            "git version 2.50.1.windows.1",
+            "git version 3.0.0",
+        ] {
+            assert!(supports_sha256_git(version));
+        }
+        for version in [
+            "git version 2.28.0",
+            "git version 1.99.0",
+            "git version 2.bad",
+            "git version 2",
+            "git version bad.1",
+            "unknown",
+        ] {
+            assert!(!supports_sha256_git(version));
+        }
+    }
+
+    #[test]
+    fn validates_sha256_git_availability() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let output = |success: bool, version: &str| std::process::Output {
+            #[cfg(unix)]
+            status: std::process::ExitStatus::from_raw(if success { 0 } else { 1 << 8 }),
+            #[cfg(windows)]
+            status: std::process::ExitStatus::from_raw(if success { 0 } else { 1 }),
+            stdout: version.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(require_sha256_git(Ok(output(true, "git version 2.29.0"))).is_ok());
+        assert!(require_sha256_git(Err(std::io::Error::other("missing"))).is_err());
+        assert!(require_sha256_git(Ok(output(true, "git version 2.28.0"))).is_err());
+        assert!(require_sha256_git(Ok(output(false, "git version 2.29.0"))).is_err());
     }
 
     /// Feeds a canned transcript in small pieces so `drain_clone_stderr` has to
@@ -2545,7 +2649,7 @@ mod tests {
         let path = dir.path().join("new-repo");
         std::fs::create_dir(&path).expect("Failed to create dir");
 
-        let result = init_repository(path.to_string_lossy().to_string(), None, None).await;
+        let result = init_repository(path.to_string_lossy().to_string(), None, None, None).await;
         assert!(result.is_ok());
         let repo_info = result.unwrap();
         assert!(repo_info.is_valid);
@@ -2562,7 +2666,8 @@ mod tests {
         let path = dir.path().join("bare-repo");
         std::fs::create_dir(&path).expect("Failed to create dir");
 
-        let result = init_repository(path.to_string_lossy().to_string(), Some(true), None).await;
+        let result =
+            init_repository(path.to_string_lossy().to_string(), Some(true), None, None).await;
         assert!(result.is_ok());
         let repo_info = result.unwrap();
         assert!(repo_info.is_valid);
@@ -2570,6 +2675,115 @@ mod tests {
 
         // Bare repos have HEAD directly in the path, no .git directory
         assert!(path.join("HEAD").exists());
+    }
+
+    #[tokio::test]
+    async fn init_respects_another_initializers_claim() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().display().to_string();
+        let claim = directory.path().join(".gitnado-init.lock");
+        std::fs::write(&claim, b"owned").unwrap();
+        assert!(
+            init_repository(path.clone(), None, None, Some("sha256".into()))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&claim).unwrap(), b"owned");
+        assert!(!directory.path().join(".git").exists());
+        std::fs::remove_file(&claim).unwrap();
+        init_repository(path.clone(), None, None, None)
+            .await
+            .unwrap();
+        assert!(!claim.exists());
+        init_repository(path, None, None, None).await.unwrap();
+        assert!(!claim.exists());
+    }
+
+    #[tokio::test]
+    async fn init_refuses_to_rewrite_an_unreadable_repository() {
+        let target = TestRepo::with_initial_commit();
+        let config = target.path.join(".git/config");
+        let contents =
+            b"[core]\nrepositoryformatversion = 1\n[extensions]\nunknownExtension = true\n";
+        std::fs::write(&config, contents).unwrap();
+        let error = init_repository(target.path_str(), None, None, Some("sha256".into()))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, GitnadoError::Git(_)));
+        assert_eq!(std::fs::read(config).unwrap(), contents);
+    }
+
+    #[tokio::test]
+    async fn init_repository_selects_object_format_and_preserves_existing_repositories() {
+        let dir = TempDir::new().unwrap();
+        for (format, expected) in [
+            ("sha1", git2::ObjectFormat::Sha1),
+            ("sha256", git2::ObjectFormat::Sha256),
+        ] {
+            for bare in [false, true] {
+                let path = dir.path().join(format!("{format}-{bare}"));
+                init_repository(
+                    path.display().to_string(),
+                    Some(bare),
+                    Some("trunk".into()),
+                    Some(format.into()),
+                )
+                .await
+                .unwrap();
+                let repo = git2::Repository::open(&path).unwrap();
+                assert_eq!(repo.object_format(), expected);
+                assert_eq!(head_symbolic_target(&path), "refs/heads/trunk");
+                let git_dir = if bare {
+                    path.clone()
+                } else {
+                    path.join(".git")
+                };
+                let git_format = create_command("git")
+                    .arg("--git-dir")
+                    .arg(git_dir)
+                    .args(["rev-parse", "--show-object-format"])
+                    .output()
+                    .unwrap();
+                assert!(
+                    git_format.status.success(),
+                    "{format}, bare={bare}: {}",
+                    String::from_utf8_lossy(&git_format.stderr)
+                );
+                assert_eq!(String::from_utf8_lossy(&git_format.stdout).trim(), format);
+                init_repository(
+                    path.display().to_string(),
+                    Some(bare),
+                    None,
+                    Some(format.into()),
+                )
+                .await
+                .unwrap();
+                assert_eq!(head_symbolic_target(&path), "refs/heads/trunk");
+                let other = if format == "sha1" { "sha256" } else { "sha1" };
+                assert!(init_repository(
+                    path.display().to_string(),
+                    Some(bare),
+                    None,
+                    Some(other.into())
+                )
+                .await
+                .is_err());
+                assert_eq!(
+                    git2::Repository::open(&path).unwrap().object_format(),
+                    expected
+                );
+            }
+        }
+        let invalid = dir.path().join("invalid");
+        assert!(init_repository(
+            invalid.display().to_string(),
+            None,
+            None,
+            Some("bad".into())
+        )
+        .await
+        .is_err());
+        assert!(!invalid.exists());
     }
 
     /// Resolve the symbolic target of HEAD (`refs/heads/<name>`) for an
@@ -2593,6 +2807,7 @@ mod tests {
             path.to_string_lossy().to_string(),
             None,
             Some("trunk".to_string()),
+            None,
         )
         .await
         .expect("init should succeed");
@@ -2610,6 +2825,7 @@ mod tests {
             path.to_string_lossy().to_string(),
             Some(true),
             Some("trunk".to_string()),
+            None,
         )
         .await
         .expect("init should succeed");
@@ -2628,6 +2844,7 @@ mod tests {
             path.to_string_lossy().to_string(),
             None,
             Some("bad name".to_string()),
+            None,
         )
         .await;
 
@@ -2651,6 +2868,7 @@ mod tests {
             path.to_string_lossy().to_string(),
             None,
             Some("   ".to_string()),
+            None,
         )
         .await
         .expect("blank branch name should fall back to git's default");
@@ -2683,6 +2901,7 @@ mod tests {
             path.to_string_lossy().to_string(),
             None,
             Some("refs/tags/v1".to_string()),
+            None,
         )
         .await;
 
@@ -2708,6 +2927,7 @@ mod tests {
             path.to_string_lossy().to_string(),
             None,
             Some("refs/heads/trunk".to_string()),
+            None,
         )
         .await
         .expect("a fully qualified branch ref should be accepted");
@@ -2721,7 +2941,7 @@ mod tests {
         let path = dir.path().join("clean-repo");
         std::fs::create_dir(&path).expect("Failed to create dir");
 
-        let result = init_repository(path.to_string_lossy().to_string(), None, None)
+        let result = init_repository(path.to_string_lossy().to_string(), None, None, None)
             .await
             .unwrap();
         assert!(matches!(result.state, RepositoryState::Clean));

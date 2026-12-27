@@ -106,7 +106,22 @@ describe('gn-init-dialog initial branch', () => {
       path: '/tmp/repo',
       bare: false,
       initialBranch: 'trunk',
+      objectFormat: 'sha1',
     });
+  });
+
+  it('initializes SHA-256 when selected and resets to SHA-1 on reopen', async () => {
+    el.open();
+    await el.updateComplete;
+    const format = el.shadowRoot!.querySelector('#object-format') as HTMLSelectElement;
+    expect(format.value).to.equal('sha1');
+    format.value = 'sha256';
+    format.dispatchEvent(new Event('change'));
+    await fillAndInit(el, '/tmp/repo', 'main');
+    expect(initArgs().objectFormat).to.equal('sha256');
+    el.open();
+    await el.updateComplete;
+    expect((el.shadowRoot!.querySelector('#object-format') as HTMLSelectElement).value).to.equal('sha1');
   });
 
   it('omits initialBranch when the field is cleared', async () => {

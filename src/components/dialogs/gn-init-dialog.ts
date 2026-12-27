@@ -37,7 +37,8 @@ export class GnInitDialog extends LitElement {
         color: var(--color-text-secondary);
       }
 
-      .field input {
+      .field input,
+      .field select {
         padding: var(--spacing-sm) var(--spacing-md);
         border: 1px solid var(--color-border);
         border-radius: var(--radius-md);
@@ -183,6 +184,7 @@ export class GnInitDialog extends LitElement {
   @state() private path = '';
   @state() private initialBranch = '';
   @state() private bare = false;
+  @state() private objectFormat: 'sha1' | 'sha256' = 'sha1';
   @state() private isInitializing = false;
   @state() private error = '';
 
@@ -214,6 +216,7 @@ export class GnInitDialog extends LitElement {
     this.path = '';
     this.initialBranch = '';
     this.bare = false;
+    this.objectFormat = 'sha1';
     this.isInitializing = false;
     this.error = '';
   }
@@ -265,6 +268,7 @@ export class GnInitDialog extends LitElement {
         bare: this.bare,
         // Blank means "let git decide" — never send an empty branch name.
         initialBranch: this.initialBranch.trim() || undefined,
+        objectFormat: this.objectFormat,
       });
 
       if (result.success && result.data) {
@@ -346,6 +350,18 @@ export class GnInitDialog extends LitElement {
             >
               Browse...
             </button>
+          </div>
+
+          <div class="field">
+            <label for="object-format">Object format</label>
+            <select id="object-format" .value=${this.objectFormat}
+              @change=${(e: Event) => {
+                this.objectFormat = (e.target as HTMLSelectElement).value as 'sha1' | 'sha256';
+              }}
+              ?disabled=${this.isInitializing}>
+              <option value="sha1">SHA-1 (default)</option>
+              <option value="sha256">SHA-256</option>
+            </select>
           </div>
 
           <div class="field">
