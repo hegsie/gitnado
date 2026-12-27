@@ -121,9 +121,8 @@ export class GnAiRoutingLedger extends LitElement {
 
       .tier-row {
         display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--spacing-md);
+        flex-direction: column;
+        gap: var(--spacing-sm);
         padding: var(--spacing-sm) 0;
         border-bottom: 1px solid var(--color-border);
       }
@@ -136,8 +135,7 @@ export class GnAiRoutingLedger extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 2px;
-        flex: 1;
-        min-width: 0;
+        overflow-wrap: anywhere;
       }
 
       .tier-name {
@@ -161,10 +159,12 @@ export class GnAiRoutingLedger extends LitElement {
       .tier-provider-pills {
         display: flex;
         flex-wrap: wrap;
+        min-width: 0;
         gap: 4px;
       }
 
       .tier-provider-btn {
+        overflow-wrap: anywhere;
         padding: 3px 8px;
         background: var(--color-bg-tertiary);
         border: 1px solid var(--color-border);
@@ -187,6 +187,8 @@ export class GnAiRoutingLedger extends LitElement {
       }
 
       input[type='text'] {
+        max-width: 100%;
+        box-sizing: border-box;
         padding: 5px 8px;
         background: var(--color-bg-tertiary);
         border: 1px solid var(--color-border);
