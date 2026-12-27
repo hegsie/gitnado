@@ -146,6 +146,8 @@ function setupDefaultMocks(opts: {
         return diff;
       case 'get_commit_file_diff':
         return diff;
+      case 'get_line_history':
+        return [];
       case 'read_file_content':
         if (opts.readFails) throw opts.readFails;
         return opts.fileContent ?? 'file content here';
@@ -164,7 +166,7 @@ function setupDefaultMocks(opts: {
 
 async function renderDiffView(props: {
   file?: StatusEntry | null;
-  commitFile?: { commitOid: string; filePath: string } | null;
+  commitFile?: { commitOid: string; filePath: string; parentOid?: string } | null;
   hasPartialStaging?: boolean;
 } = {}): Promise<GnDiffView> {
   const file = props.file !== undefined ? props.file : makeStatusEntry();
@@ -223,6 +225,50 @@ describe('gn-diff-view', () => {
     settingsStore.getState().setDiffIgnoreWhitespace('none');
     settingsStore.getState().setDiffContextLines(3);
     localStorage.removeItem('gitnado-diff-word-wrap');
+  });
+
+  it('opens line history with the correct working and historical sides', async () => {
+    const working = await renderDiffView();
+    (working as unknown as { selectedLines: Set<string> }).selectedLines = new Set(['0-0', '0-1', '0-2']);
+    const added = working.shadowRoot!.querySelector('.line.code-addition') as HTMLElement;
+    added.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    await working.updateComplete;
+    [...working.shadowRoot!.querySelectorAll<HTMLButtonElement>('.context-menu-item')]
+      .find((button) => button.textContent?.includes('Show line history'))!.click();
+    await working.updateComplete;
+    const dialog = working.shadowRoot!.querySelector('gn-line-history-dialog')!;
+    expect(dialog.target).to.deep.equal({
+      path: REPO_PATH, filePath: 'src/main.ts', revision: null, source: 'worktree', startLine: 1, endLine: 2,
+    });
+
+    setupDefaultMocks({ diff: makeDiffFile({ oldPath: 'src/old.ts' }) });
+    const committed = await renderDiffView({ file: null, commitFile: { commitOid: 'abc', filePath: 'src/main.ts', parentOid: 'parent' } });
+    (committed as unknown as { selectedLines: Set<string> }).selectedLines = new Set(['0-1', '0-2', '0-3', '9-9']);
+    const deleted = committed.shadowRoot!.querySelector('.line.code-deletion') as HTMLElement;
+    deleted.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    await committed.updateComplete;
+    [...committed.shadowRoot!.querySelectorAll<HTMLButtonElement>('.context-menu-item')]
+      .find((button) => button.textContent?.includes('Show line history'))!.click();
+    await committed.updateComplete;
+    expect(committed.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.deep.equal({
+      path: REPO_PATH, filePath: 'src/old.ts', revision: 'parent', source: 'commit', startLine: 2, endLine: 3,
+    });
+    committed.shadowRoot!.querySelector('gn-line-history-dialog')!.dispatchEvent(new CustomEvent('close'));
+    await committed.updateComplete;
+    expect(committed.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
+    const view = committed as unknown as {
+      contextMenu: { line: DiffLine | null; hunk: DiffHunk | null };
+      handleLineHistory: () => void;
+    };
+    view.contextMenu = { ...view.contextMenu, line: null };
+    view.handleLineHistory();
+    view.contextMenu = {
+      ...view.contextMenu,
+      line: makeDiffLine({ oldLineNo: null, newLineNo: null }),
+      hunk: makeDiffHunk(),
+    };
+    view.handleLineHistory();
+    expect(committed.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
   });
 
   describe('async diff context pinning', () => {

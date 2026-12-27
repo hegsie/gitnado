@@ -143,7 +143,8 @@ const NETWORK_COMMANDS = new Set([
   // `ssh -T` session to the remote's host when the remote is an SSH one. All
   // three were absent from this list, so the sweep called them, they invoked,
   // and it stayed green - this file's own documented failure mode.
-  'deepen_repository', 'unshallow_repository', 'test_credentials',
+  'deepen_repository', 'unshallow_repository', 'deepen_repository_with_progress',
+  'unshallow_repository_with_progress', 'test_credentials',
   // hosting-provider APIs
   'check_ado_connection', 'check_github_connection', 'check_gitlab_connection',
   'create_ado_pull_request', 'create_azure_devops_work_item',
@@ -308,7 +309,7 @@ const LOCAL_COMMANDS = new Set([
   'bundle_list_heads', 'bundle_unbundle', 'bundle_verify', 'cancel_clone', 'check_ignore',
   'check_ignore_verbose', 'checkout', 'checkout_file_from_branch', 'checkout_file_from_commit',
   'checkout_with_autostash', 'cherry_pick', 'cherry_pick_from_branch', 'cherry_pick_range',
-  'clean_all', 'clean_files', 'commit_merge', 'compare_branches', 'continue_cherry_pick',
+  'clean_all', 'clean_files', 'commit_merge', 'compare_branches', 'compare_ranges', 'continue_cherry_pick',
   'continue_rebase', 'continue_revert', 'convert_file_encoding', 'create_archive',
   'create_branch', 'create_commit', 'create_orphan_branch', 'create_patch', 'create_stash',
   'create_tag', 'deinit_submodule', 'delete_alias', 'delete_branch', 'delete_branch_rule',
@@ -333,7 +334,8 @@ const LOCAL_COMMANDS = new Set([
   'get_credential_helpers', 'get_current_git_identity',
   'get_custom_actions', 'get_diff', 'get_diff_tool', 'get_diff_with_options',
   'get_editor_config', 'get_fetch_remote', 'get_fetch_status', 'get_file_at_commit',
-  'get_file_blame', 'get_file_diff', 'get_file_history', 'get_file_hunks', 'get_file_log',
+  'get_file_blame', 'get_file_blame_ignoring_revisions', 'add_blame_ignored_revision',
+  'get_file_diff', 'get_file_history', 'get_file_hunks', 'get_file_log', 'get_line_history',
   'get_file_path_for_copy', 'get_git_config', 'get_gitattributes', 'get_gitflow_config',
   'get_gitignore', 'get_gitignore_templates', 'get_global_account', 'get_global_accounts',
   'get_global_accounts_by_type', 'get_gpg_config', 'get_gpg_keys', 'get_hook', 'get_hooks',
@@ -556,6 +558,17 @@ function drivenCalls(): SweptCall[] {
   });
 
   const extra: SweptCall[] = [
+    ...[
+      ['deepen', gitService.deepenRepository, ['/repo', 10]],
+      ['deepen with progress', gitService.deepenRepository, ['/repo', 10, 'op']],
+      ['unshallow', gitService.unshallowRepository, ['/repo']],
+      ['unshallow with progress', gitService.unshallowRepository, ['/repo', 'op']],
+    ].map(([name, fn, args]) => ({
+      label: 'git.service',
+      name: name as string,
+      fn: fn as (...a: unknown[]) => unknown,
+      args: args as unknown[],
+    })),
     {
       // The grab-bag's first argument is an object, and an issuer URL is a
       // string the service reads as one — so without this the call throws
@@ -1267,6 +1280,8 @@ describe('network gate coverage', () => {
       // frontend until they were classified above.
       'deepen_repository',
       'unshallow_repository',
+      'deepen_repository_with_progress',
+      'unshallow_repository_with_progress',
       'test_credentials',
       // The one hosting-provider API left on the ungated wrapper. It was in
       // neither classification set, so the sweep called it, watched it reach

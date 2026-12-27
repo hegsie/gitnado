@@ -468,6 +468,21 @@ test.describe('Diff View - Text Content Verification', () => {
     expect(delCount).toBeGreaterThan(0);
   });
 
+  test('opens history for a selected diff line', async ({ page }) => {
+    await injectCommandMock(page, {
+      get_line_history: [{ oid: 'abc123456', author: 'Alice', date: '2025-01-01', subject: 'Earlier change', patch: '+line' }],
+    });
+    await startCommandCapture(page);
+    await rightPanel.getUnstagedFile('src/app.ts').click();
+    await page.locator('gn-diff-view .line.code-addition').first().click({ button: 'right' });
+    await page.locator('gn-diff-view .context-menu-item', { hasText: 'Show line history' }).click();
+    await expect(page.locator('gn-line-history-dialog')).toContainText('Earlier change');
+    const calls = await findCommand(page, 'get_line_history');
+    expect(calls.at(-1)?.args).toMatchObject({
+      filePath: 'src/app.ts', source: 'worktree', revision: null, startLine: 2, endLine: 2,
+    });
+  });
+
   test('should show hunk header in diff view', async ({ page }) => {
     const file = rightPanel.getUnstagedFile('src/app.ts');
     await file.click();

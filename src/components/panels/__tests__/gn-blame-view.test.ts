@@ -21,7 +21,7 @@ let mockInvoke: MockInvoke = () => Promise.resolve(null);
 };
 
 // ── Imports (after Tauri mock) ─────────────────────────────────────────────
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { uiStore } from '../../../stores/ui.store.ts';
 import type { BlameResult } from '../../../types/git.types.ts';
 import type { GnBlameView } from '../gn-blame-view.ts';
@@ -72,6 +72,157 @@ function blameResultAged(secondsAgo: number): BlameResult {
 describe('gn-blame-view', () => {
   beforeEach(() => {
     uiStore.setState({ toasts: [] });
+  });
+
+  it('opens line history against the current blame snapshot', async () => {
+    mockInvoke = async (command) => command === 'get_file_blame' ? blameResultAged(10) : [];
+    const el = await renderBlame();
+    const openHistory = async () => {
+      el.shadowRoot!.querySelector<HTMLElement>('.blame-line')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      await el.updateComplete;
+      [...el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.context-menu-item')]
+        .find((button) => button.textContent?.includes('Show line history'))!.click();
+      await el.updateComplete;
+      return el.shadowRoot!.querySelector('gn-line-history-dialog')!;
+    };
+    expect((await openHistory()).target).to.deep.equal({
+      path: REPO_PATH, filePath: 'src/main.ts', revision: null, source: 'worktree', startLine: 1, endLine: 1,
+    });
+    el.commitOid = 'deadbeef';
+    await el.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await el.updateComplete;
+    expect((await openHistory()).target).to.deep.equal({
+      path: REPO_PATH, filePath: 'src/main.ts', revision: 'deadbeef', source: 'commit', startLine: 1, endLine: 1,
+    });
+    el.shadowRoot!.querySelector('gn-line-history-dialog')!.dispatchEvent(new CustomEvent('close'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
+    const view = el as unknown as { contextMenu: { line: null }; handleLineHistory: () => void };
+    view.contextMenu = { ...view.contextMenu, line: null };
+    view.handleLineHistory();
+    expect(el.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
+  });
+
+  describe('ignored revisions', () => {
+    it('toggles ignored revisions and can recover from a Git error', async () => {
+      const calls: string[] = [];
+      let failIgnored = false;
+      mockInvoke = async (command: string) => {
+        calls.push(command);
+        if (command === 'get_file_blame_ignoring_revisions' && failIgnored) {
+          throw { code: 'BLAME_ERROR', message: 'Bad ignore file' };
+        }
+        return blameResultAged(10);
+      };
+      const el = await renderBlame();
+      el.shadowRoot!.querySelector<HTMLInputElement>('.ignore-revisions-toggle input')!.click();
+      await waitUntil(() => calls.includes('get_file_blame_ignoring_revisions'));
+      await waitUntil(() => !(el as unknown as { isLoading: boolean }).isLoading);
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector<HTMLInputElement>('.ignore-revisions-toggle input')!.checked).to.be.true;
+      failIgnored = true;
+      el.shadowRoot!.querySelector<HTMLInputElement>('.ignore-revisions-toggle input')!.click();
+      await waitUntil(() => calls.filter((c) => c === 'get_file_blame').length === 2);
+      await waitUntil(() => !(el as unknown as { isLoading: boolean }).isLoading);
+      await el.updateComplete;
+      el.shadowRoot!.querySelector<HTMLInputElement>('.ignore-revisions-toggle input')!.click();
+      await waitUntil(() => Boolean(el.shadowRoot!.querySelector('.error')));
+      expect(el.shadowRoot!.querySelector('.error')!.textContent).to.include('Bad ignore file');
+      el.shadowRoot!.querySelector<HTMLInputElement>('.ignore-revisions-toggle input')!.click();
+      await waitUntil(() => Boolean(el.shadowRoot!.querySelector('.blame-line')));
+      expect(calls.filter((c) => c === 'get_file_blame').length).to.equal(3);
+    });
+
+    for (const added of [true, false]) {
+      it(added ? 'adds a commit and reloads ignored blame' : 'reports an already ignored commit', async () => {
+        const calls: Array<{ command: string; args: unknown }> = [];
+        mockInvoke = async (command: string, args?: unknown) => {
+          calls.push({ command, args });
+          return command === 'add_blame_ignored_revision' ? added : blameResultAged(10);
+        };
+        const el = await renderBlame();
+        el.shadowRoot!.querySelector<HTMLElement>('.blame-line')!
+          .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+        await el.updateComplete;
+        el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-ignore-menu-item')!.click();
+        await waitUntil(() => calls.some((call) => call.command === 'get_file_blame_ignoring_revisions'));
+        const addedCall = calls.find((call) => call.command === 'add_blame_ignored_revision');
+        expect(addedCall?.args).to.deep.equal({
+          path: REPO_PATH,
+          commitOid: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+        });
+        expect(uiStore.getState().toasts.some((toast) =>
+          toast.type === 'success' && toast.message.includes(added ? 'Added commit' : 'already ignored')
+        )).to.be.true;
+      });
+    }
+
+    it('reports add failures without enabling the toggle', async () => {
+      mockInvoke = async (command: string) => {
+        if (command === 'add_blame_ignored_revision') {
+          throw { code: 'ERROR', message: 'Cannot write ignore file' };
+        }
+        return blameResultAged(10);
+      };
+      const el = await renderBlame();
+      el.shadowRoot!.querySelector<HTMLElement>('.blame-line')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      await el.updateComplete;
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-ignore-menu-item')!.click();
+      await waitUntil(() => uiStore.getState().toasts.some((toast) => toast.type === 'error'));
+      expect(uiStore.getState().toasts[0].message).to.include('Cannot write ignore file');
+      expect(el.shadowRoot!.querySelector<HTMLInputElement>('.ignore-revisions-toggle input')!.checked).to.be.false;
+    });
+
+    it('does not offer ignoring uncommitted lines', async () => {
+      let additions = 0;
+      mockInvoke = async () => {
+        const result = blameResultAged(10);
+        result.lines[0].commitOid = '0'.repeat(40);
+        return result;
+      };
+      const el = await renderBlame();
+      el.shadowRoot!.querySelector<HTMLElement>('.blame-line')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.blame-ignore-menu-item')).to.be.null;
+      const state = el as unknown as {
+        contextMenu: { group: unknown };
+        groups: unknown[];
+        handleContextIgnoreCommit: () => Promise<void>;
+      };
+      mockInvoke = async () => { additions++; return true; };
+      state.contextMenu = { group: null };
+      await state.handleContextIgnoreCommit();
+      state.contextMenu = { group: state.groups[0] };
+      await state.handleContextIgnoreCommit();
+      expect(additions).to.equal(0);
+    });
+
+    it('does not reload or notify the wrong repository after an add finishes', async () => {
+      let finishAdd: (value: unknown) => void = () => {};
+      let ignoredLoads = 0;
+      mockInvoke = async (command: string) => {
+        if (command === 'add_blame_ignored_revision') {
+          return new Promise((resolve) => { finishAdd = resolve; });
+        }
+        if (command === 'get_file_blame_ignoring_revisions') ignoredLoads++;
+        return blameResultAged(10);
+      };
+      const el = await renderBlame();
+      el.shadowRoot!.querySelector<HTMLElement>('.blame-line')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      await el.updateComplete;
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.blame-ignore-menu-item')!.click();
+      el.repositoryPath = '/another/repo';
+      await el.updateComplete;
+      finishAdd(true);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(ignoredLoads).to.equal(0);
+      expect(uiStore.getState().toasts).to.deep.equal([]);
+    });
   });
 
   describe('error handling', () => {

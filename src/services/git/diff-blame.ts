@@ -187,6 +187,61 @@ export async function getFileBlame(
   });
 }
 
+export interface LineHistoryEntry {
+  oid: string;
+  author: string;
+  date: string;
+  subject: string;
+  patch: string;
+}
+
+export interface LineHistoryTarget {
+  path: string;
+  filePath: string;
+  revision: string | null;
+  source: 'commit' | 'index' | 'worktree';
+  startLine: number;
+  endLine: number;
+}
+
+export async function getLineHistory(
+  target: LineHistoryTarget,
+  functionName?: string,
+): Promise<CommandResult<LineHistoryEntry[]>> {
+  return invokeCommand<LineHistoryEntry[]>('get_line_history', {
+    path: target.path,
+    filePath: target.filePath,
+    revision: target.revision,
+    source: target.source,
+    startLine: functionName ? null : target.startLine,
+    endLine: functionName ? null : target.endLine,
+    function: functionName ?? null,
+  });
+}
+
+export async function getFileBlameIgnoringRevisions(
+  repoPath: string,
+  filePath: string,
+  commitOid?: string,
+  startLine?: number,
+  endLine?: number,
+): Promise<CommandResult<BlameResult>> {
+  return invokeCommand<BlameResult>("get_file_blame_ignoring_revisions", {
+    path: repoPath,
+    filePath,
+    commitOid,
+    startLine,
+    endLine,
+  });
+}
+
+export async function addBlameIgnoredRevision(
+  path: string,
+  commitOid: string,
+): Promise<CommandResult<boolean>> {
+  return invokeCommand<boolean>("add_blame_ignored_revision", { path, commitOid });
+}
+
 /**
  * Get image versions for comparison (old and new base64-encoded data)
  */
@@ -594,6 +649,27 @@ export async function compareBranches(
     includeCommits: options?.includeCommits ?? false,
     includeFiles: options?.includeFiles ?? false,
   });
+}
+
+export interface RangeDiffSide {
+  position: number;
+  oid: string;
+}
+
+export interface RangeDiffEntry {
+  old: RangeDiffSide | null;
+  new: RangeDiffSide | null;
+  change: '=' | '!' | '<' | '>';
+  subject: string;
+  metaDiff: string;
+}
+
+export async function compareRanges(
+  path: string,
+  oldRange: string,
+  newRange: string,
+): Promise<CommandResult<RangeDiffEntry[]>> {
+  return invokeCommand<RangeDiffEntry[]>('compare_ranges', { path, oldRange, newRange });
 }
 
 // ============================================================================

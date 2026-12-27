@@ -21,6 +21,7 @@ import { containsDeepActiveElement } from '../../utils/focus.ts';
 import type { GnModal } from './gn-modal.ts';
 import './gn-modal.ts';
 import '../panels/gn-ai-explain-drawer.ts';
+import '../panels/gn-range-diff.ts';
 
 /** A ref the branch list does not contain, with the label to show for it. */
 export interface CompareExtraRef {
@@ -33,6 +34,7 @@ export interface CompareOpenOptions {
   baseRef?: string;
   /** Preselect the compare (right) side. */
   compareRef?: string;
+  rangeDiff?: boolean;
   /**
    * Refs that are not branches — commit oids from the graph's multi-selection
    * — added to both pickers so this dialog can compare things the branch list
@@ -299,6 +301,7 @@ export class GnCompareBranchesDialog extends LitElement {
   @state() private error = '';
   @state() private comparison: BranchComparison | null = null;
   @state() private showAiExplain = false;
+  @state() private showRangeDiff = false;
 
   @query('gn-modal') private modal!: GnModal;
   @query('#compare-ref-select') private compareSelect?: HTMLSelectElement;
@@ -338,6 +341,9 @@ export class GnCompareBranchesDialog extends LitElement {
     // the command palette fires even while the dialog has focus. Re-aim only
     // if a new target was named.
     if (this.isOpen) {
+      if (opts.compareRef || opts.baseRef || opts.rangeDiff) {
+        this.showRangeDiff = opts.rangeDiff ?? false;
+      }
       if (opts.compareRef || opts.baseRef) {
         this.addExtraRefs(opts.extraRefs);
         if (opts.baseRef) this.baseRef = opts.baseRef;
@@ -361,6 +367,7 @@ export class GnCompareBranchesDialog extends LitElement {
     if (opts.compareRef) {
       this.compareRef = opts.compareRef;
     }
+    this.showRangeDiff = opts.rangeDiff ?? false;
 
     void this.updateComplete.then(() => {
       if (!this.isOpen) return;
@@ -406,6 +413,7 @@ export class GnCompareBranchesDialog extends LitElement {
     this.error = '';
     this.comparison = null;
     this.showAiExplain = false;
+    this.showRangeDiff = false;
   }
 
   /**
@@ -785,6 +793,15 @@ export class GnCompareBranchesDialog extends LitElement {
               </select>
             </div>
           </div>
+
+          <button class="btn btn-secondary" type="button"
+            @click=${() => { this.showRangeDiff = !this.showRangeDiff; }}>
+            ${this.showRangeDiff ? 'Hide commit series comparison' : 'Compare commit series'}
+          </button>
+          ${this.showRangeDiff
+            ? html`<gn-range-diff .repositoryPath=${this.pinnedRepoPath}
+                .baseRef=${this.baseRef} .compareRef=${this.compareRef}></gn-range-diff>`
+            : nothing}
 
           ${this.error ? html`<div class="error-message" role="alert">${this.error}</div>` : nothing}
 
