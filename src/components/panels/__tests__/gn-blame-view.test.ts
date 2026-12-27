@@ -74,6 +74,37 @@ describe('gn-blame-view', () => {
     uiStore.setState({ toasts: [] });
   });
 
+  it('opens line history against the current blame snapshot', async () => {
+    mockInvoke = async (command) => command === 'get_file_blame' ? blameResultAged(10) : [];
+    const el = await renderBlame();
+    const openHistory = async () => {
+      el.shadowRoot!.querySelector<HTMLElement>('.blame-line')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      await el.updateComplete;
+      [...el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.context-menu-item')]
+        .find((button) => button.textContent?.includes('Show line history'))!.click();
+      await el.updateComplete;
+      return el.shadowRoot!.querySelector('gn-line-history-dialog')!;
+    };
+    expect((await openHistory()).target).to.deep.equal({
+      path: REPO_PATH, filePath: 'src/main.ts', revision: null, source: 'worktree', startLine: 1, endLine: 1,
+    });
+    el.commitOid = 'deadbeef';
+    await el.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await el.updateComplete;
+    expect((await openHistory()).target).to.deep.equal({
+      path: REPO_PATH, filePath: 'src/main.ts', revision: 'deadbeef', source: 'commit', startLine: 1, endLine: 1,
+    });
+    el.shadowRoot!.querySelector('gn-line-history-dialog')!.dispatchEvent(new CustomEvent('close'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
+    const view = el as unknown as { contextMenu: { line: null }; handleLineHistory: () => void };
+    view.contextMenu = { ...view.contextMenu, line: null };
+    view.handleLineHistory();
+    expect(el.shadowRoot!.querySelector('gn-line-history-dialog')!.target).to.equal(null);
+  });
+
   describe('error handling', () => {
     it('surfaces the backend error message from a failed CommandResult', async () => {
       mockInvoke = async (command: string) => {

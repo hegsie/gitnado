@@ -4,6 +4,7 @@ import {
   startCommandCaptureWithMocks,
   injectCommandError,
   openAppDialog,
+  findCommand,
 } from '../fixtures/test-helpers';
 
 /**
@@ -74,6 +75,7 @@ async function openBlameView(page: import('@playwright/test').Page): Promise<voi
   // Set up command capture with mock for blame data
   await startCommandCaptureWithMocks(page, {
     get_file_blame: BLAME_MOCK_DATA,
+    get_line_history: [{ oid: 'abc123456', author: 'Alice', date: '2025-01-01', subject: 'Initial change', patch: '+line' }],
   });
 
   // Show the blame view. blameFile/blameCommitOid are still app-shell fields
@@ -164,6 +166,18 @@ test.describe('Blame View', () => {
     const contextMenu = page.locator('gn-blame-view .context-menu');
     await contextMenu.waitFor({ state: 'visible' });
     await expect(contextMenu).toBeVisible();
+  });
+
+  test('opens line history for the selected blame line', async ({ page }) => {
+    await openBlameView(page);
+    await page.locator('gn-blame-view .blame-line').nth(2).click({ button: 'right' });
+    await page.locator('gn-blame-view .context-menu-item', { hasText: 'Show line history' }).click();
+    const dialog = page.locator('gn-line-history-dialog');
+    await expect(dialog).toContainText('Initial change');
+    const calls = await findCommand(page, 'get_line_history');
+    expect(calls.at(-1)?.args).toMatchObject({
+      filePath: 'src/main.ts', source: 'worktree', revision: null, startLine: 3, endLine: 3,
+    });
   });
 
   test('context menu contains "Show commit details" option', async ({ page }) => {
