@@ -79,6 +79,7 @@ pub mod staging;
 pub mod stash;
 pub mod stats;
 pub mod submodule;
+pub mod subtree;
 pub mod tags;
 pub mod templates;
 pub mod terminal;

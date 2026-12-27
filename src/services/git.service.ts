@@ -17,6 +17,7 @@ export * from "./git/branches-tags.ts";
 export * from "./git/diff-blame.ts";
 export * from "./git/merge-rebase.ts";
 export * from "./git/remotes.ts";
+export * from "./git/subtree.ts";
 export * from "./git/security-credentials.ts";
 export * from "./git/providers.ts";
 export * from "./git/ai-workspace.ts";

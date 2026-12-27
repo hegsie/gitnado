@@ -1658,6 +1658,50 @@ describe('app-shell multi-repo behavior', () => {
       }
     });
 
+    it('opens the subtree dialog and refreshes the originating repository', async () => {
+      const el = createAppShell();
+      document.body.appendChild(el);
+      try {
+        repositoryStore.getState().addRepository(mockRepo('/repo/a', 'a'), { activate: true });
+        repositoryStore.getState().addRepository(mockRepo('/repo/b', 'b'));
+        await el.updateComplete;
+
+        const command = (el as any).getPaletteCommands().find((item: { id: string }) => item.id === 'subtrees');
+        command.action();
+        await el.updateComplete;
+        expect(dialogs.isOpen('subtrees')).to.be.true;
+        const dialog = el.shadowRoot!.querySelector('gn-subtree-dialog')!;
+        const paths: Array<string | null> = [];
+        (el as any).refreshConflictDialogRepo = (path: string | null) => paths.push(path);
+        dialog.dispatchEvent(new CustomEvent('subtrees-changed', { detail: { repositoryPath: '/repo/b' } }));
+        dialog.dispatchEvent(new CustomEvent('subtrees-changed', { detail: {} }));
+        expect(paths).to.deep.equal(['/repo/b', null]);
+        dialog.dispatchEvent(new CustomEvent('close'));
+        expect(dialogs.isOpen('subtrees')).to.be.false;
+      } finally {
+        el.remove();
+      }
+    });
+
+    it('dismisses an idle subtree dialog when its repository closes', async () => {
+      const el = createAppShell();
+      document.body.appendChild(el);
+      try {
+        repositoryStore.getState().addRepository(mockRepo('/repo/a', 'a'), { activate: true });
+        repositoryStore.getState().addRepository(mockRepo('/repo/b', 'b'));
+        repositoryStore.getState().setActiveByPath('/repo/b');
+        await el.updateComplete;
+        dialogs.open('subtrees');
+        await el.updateComplete;
+        stubPinnedDialog(el, 'gn-subtree-dialog', '/repo/a', false);
+        repositoryStore.getState().removeRepository('/repo/a');
+        await el.updateComplete;
+        expect(dialogs.isOpen('subtrees')).to.be.false;
+      } finally {
+        el.remove();
+      }
+    });
+
     it('gitflow-operation on a background-tabbed repo refreshes the PINNED repo, not the active one', async () => {
       const el = createAppShell();
       document.body.appendChild(el);
@@ -1892,6 +1936,7 @@ describe('app-shell multi-repo behavior', () => {
       const cases: Array<[string, DialogId, string]> = [
         ['gn-worktree-dialog', 'worktrees', 'worktree removal'],
         ['gn-submodule-dialog', 'submodules', 'submodule removal'],
+        ['gn-subtree-dialog', 'subtrees', 'subtree operation'],
         ['gn-lfs-dialog', 'lfs', 'LFS prune'],
         ['gn-reflog-dialog', 'reflog', 'reset'],
       ];

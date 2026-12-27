@@ -63,6 +63,7 @@ const responses: Record<string, unknown> = {};
     // Shapes permissive enough that callers which post-process a result don't
     // throw before reaching their invoke.
     if (command === 'get_remotes') return Promise.resolve([]);
+    if (command === 'get_subtree_remote_url') return Promise.resolve('https://example.test/x.git');
     // A stored credential. `refreshAccountCachedUser` returns before any
     // provider check when the account has no token, so with a null keyring the
     // whole of unified-profile.service would be swept without ever reaching an
@@ -136,7 +137,7 @@ const NETWORK_COMMANDS = new Set([
   'clone_repository', 'fetch', 'pull', 'push', 'push_tag', 'delete_remote_tag',
   'delete_remote_branch',
   'push_to_multiple_remotes', 'fetch_all_remotes', 'add_submodule',
-  'update_submodules', 'lfs_pull', 'lfs_fetch',
+  'update_submodules', 'lfs_pull', 'lfs_fetch', 'add_subtree', 'pull_subtree', 'push_subtree',
   'prune_remote_tracking_branches', 'start_auto_fetch',
   // `deepen_repository` and `unshallow_repository` both shell out to
   // `git fetch` (`--deepen` / `--unshallow`); `test_credentials` opens an
@@ -249,6 +250,8 @@ const LOCAL_COMMANDS = new Set([
   'lfs_prune',
   'init_submodules',
   'sync_submodules',
+  'get_subtree_remote_url',
+  'split_subtree',
   'get_remote_status',
   'detect_github_repo',
   'detect_gitlab_repo',
@@ -563,6 +566,11 @@ function drivenCalls(): SweptCall[] {
       ['deepen with progress', gitService.deepenRepository, ['/repo', 10, 'op']],
       ['unshallow', gitService.unshallowRepository, ['/repo']],
       ['unshallow with progress', gitService.unshallowRepository, ['/repo', 'op']],
+      ...(['add', 'pull', 'push', 'split'] as const).map((operation) => [
+        `subtree ${operation}`,
+        gitService.runSubtree,
+        [operation, { path: '/repo', prefix: 'vendor/lib', remote: 'origin', branch: 'main', squash: true }],
+      ]),
     ].map(([name, fn, args]) => ({
       label: 'git.service',
       name: name as string,
