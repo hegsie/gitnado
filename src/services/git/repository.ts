@@ -1,8 +1,10 @@
 import { invokeCommand } from "../tauri-api.ts";
+import { redactSecrets } from "../git-command-format.ts";
 import { showConfirm } from "../dialog.service.ts";
 import { settingsStore } from "../../stores/settings.store.ts";
 import type {
   Repository,
+  Remote,
   Commit,
   StatusEntry,
   FileHunks,
@@ -36,9 +38,11 @@ import type {
 import {
   blockedResult,
   checkNetworkPermission,
+  adoUrlOrganization,
+  cloneUrlHost,
+  cloneUrlIsCredentialSafe,
   getCloneToken,
-  getRemoteToken,
-  resolveRemoteUrl,
+  resolveRepoAccount,
   surfaceBackendRefusal,
 } from "./shared.ts";
 
@@ -144,6 +148,25 @@ export async function getCloneFilterInfo(
   return invokeCommand<CloneFilterInfo>("get_clone_filter_info", { path });
 }
 
+// The provider detectors read libgit2's URL, which need not be the first URL
+// Git fetches. Resolve the account against the confirmed URL instead.
+async function historyToken(path: string, remote: string, url: string): Promise<string | undefined> {
+  const host = cloneUrlHost(url);
+  if (!host || !cloneUrlIsCredentialSafe(url)) return undefined;
+  const provider = host === 'github.com' ? 'github'
+    : host === 'dev.azure.com' || host === 'ssh.dev.azure.com' || host.endsWith('.visualstudio.com')
+      ? 'azure-devops' : 'gitlab';
+  const { account, repoSpecific } = await resolveRepoAccount(path, provider, remote, url);
+  if (!repoSpecific) return getCloneToken(url);
+  if (!account || account.integrationType !== provider || account.config.type !== provider) return undefined;
+  const config = account.config;
+  if (config.type === 'gitlab' && cloneUrlHost(config.instanceUrl) !== host) return undefined;
+  if (config.type === 'azure-devops' &&
+    config.organization.toLowerCase() !== adoUrlOrganization(url, host)?.toLowerCase()) return undefined;
+  const { getFreshTokenForAccount } = await import('../credential.service.ts');
+  return (await getFreshTokenForAccount(account)) ?? undefined;
+}
+
 /** Pin the same fetch destination through confirmation, account lookup and IPC. */
 async function fetchHistory(
   path: string,
@@ -151,17 +174,17 @@ async function fetchHistory(
   operationId?: string,
   isCancelled?: () => boolean,
 ): Promise<CommandResult<void>> {
-  const resolved = await invokeCommand<string>('get_fetch_remote', { path });
+  const resolved = await invokeCommand<Remote>('get_history_fetch_target', { path });
   if (!resolved.success || !resolved.data) return { success: false, error: resolved.error };
-  const remote = resolved.data;
-  const remoteUrl = await resolveRemoteUrl(path, remote);
-  const action = depth === undefined ? 'unshallow' : 'deepen';
-  if (!await checkNetworkPermission(action, path, remote, remoteUrl)) return blockedResult();
+  const { name: remote, url: remoteUrl } = resolved.data;
   if (!remoteUrl) {
     return { success: false, error: { code: 'REMOTE_NOT_FOUND', message: `Cannot resolve ${remote}` } };
   }
+  const action = depth === undefined ? 'unshallow' : 'deepen';
+  const label = `${remote} (${redactSecrets(remoteUrl)})`;
+  if (!await checkNetworkPermission(action, path, label, remoteUrl)) return blockedResult();
   if (isCancelled?.()) return cancelledResult();
-  const token = await getRemoteToken(path, remote);
+  const token = await historyToken(path, remote, remoteUrl);
   if (isCancelled?.()) return cancelledResult();
   const timeoutSecs = settingsStore.getState().networkOperationTimeout;
   const args = { path, remote, remoteUrl, token, timeoutSecs, operationId, depth };

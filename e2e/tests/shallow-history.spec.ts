@@ -6,6 +6,7 @@ test('offers history actions only for shallow repositories', async ({ page }) =>
   const repository = { ...defaultMockData.repository, isShallow: true };
   await setupOpenRepository(page, { repository });
   await startCommandCaptureWithMocks(page, {
+    get_history_fetch_target: defaultMockData.remotes[0],
     deepen_repository_with_progress: null,
     unshallow_repository_with_progress: null,
   });

@@ -108,7 +108,9 @@ loaded page. Absence alone does not prove a rewrite or a shallow boundary.
 For a shallow clone, **Deepen** fetches an additional number of commits and
 **Fetch full history** requests the remaining history. Both use the current
 branch's fetch remote (otherwise the sole remote or `origin`), its configured
-account, and the network timeout. Cancel the fetch from the progress row.
+account, and the network timeout. When a remote has several URLs, confirmation
+and account selection use Git's first effective fetch URL. Changing the remote
+after confirmation cannot redirect a running fetch. Cancel from the progress row.
 
 The host emits `commit-selected` with the primary `commit` (or `null`), the
 ordered `commits` array and the primary commit's `refs`. `resolveSelection()`
