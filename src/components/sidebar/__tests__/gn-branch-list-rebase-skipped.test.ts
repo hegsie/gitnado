@@ -53,7 +53,7 @@ function defaultMockInvoke(command: string): Promise<unknown> {
   if (command === 'plugin:dialog|confirm' || command === 'plugin:dialog|message') {
     return Promise.resolve('Ok');
   }
-  if (command === 'rebase') return Promise.resolve(skipped);
+  if (command === 'rebase') return Promise.resolve({ skipped, updatedRefs: [] });
   // The drop-onto-a-non-HEAD-branch arm checks the target out first; without
   // this it takes the checkout-failed branch and never reaches the rebase.
   if (command === 'checkout_with_autostash') {

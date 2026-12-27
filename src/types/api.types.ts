@@ -320,6 +320,12 @@ export interface AbortMergeCommand {
 export interface RebaseCommand {
   path: string;
   onto: string;
+  updateRefs?: boolean;
+}
+
+export interface RebaseOutcome {
+  skipped: number;
+  updatedRefs: string[];
 }
 
 export interface ContinueRebaseCommand {
@@ -486,6 +492,7 @@ export interface InteractiveRebaseOutcome {
   /** True when the rebase stopped at a breakpoint and the repo is still
    * mid-rebase awaiting `git rebase --continue`. */
   paused: boolean;
+  updatedRefs: string[];
 }
 
 export interface PushTagCommand {

@@ -447,6 +447,7 @@ pub async fn get_common_settings(path: String) -> Result<Vec<ConfigEntry>> {
         "merge.ff",
         "merge.conflictstyle",
         "rebase.autoStash",
+        "rebase.updateRefs",
         "diff.colorMoved",
         "init.defaultBranch",
         "credential.helper",
@@ -861,7 +862,7 @@ mod tests {
 
         assert_eq!(
             settings.len(),
-            15,
+            16,
             "every common key must be reported, configured or not: {:?}",
             settings.iter().map(|e| &e.key).collect::<Vec<_>>()
         );

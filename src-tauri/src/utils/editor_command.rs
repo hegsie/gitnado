@@ -36,6 +36,16 @@ pub fn copy_file_editor_command(source: &Path) -> String {
     copy_file_editor_command_for(source, cfg!(target_os = "windows"))
 }
 
+pub fn update_refs_editor_command(executable: &Path, repo: &Path, plan: &Path) -> String {
+    let windows = cfg!(target_os = "windows");
+    format!(
+        "{} --internal-update-refs-editor {} {}",
+        shell_quote(&shell_path(executable, windows)),
+        shell_quote(&shell_path(repo, windows)),
+        shell_quote(&shell_path(plan, windows))
+    )
+}
+
 fn copy_file_editor_command_for(source: &Path, windows: bool) -> String {
     format!("cp -- {}", shell_quote(&shell_path(source, windows)))
 }
@@ -88,6 +98,18 @@ pub fn todo_action_editor_command(short_oid: &str, action: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_refs_command_quotes_all_paths() {
+        assert_eq!(
+            update_refs_editor_command(
+                Path::new("/tmp/gitnado app"),
+                Path::new("/tmp/repo's name"),
+                Path::new("/tmp/rebase plan")
+            ),
+            "'/tmp/gitnado app' --internal-update-refs-editor '/tmp/repo'\\''s name' '/tmp/rebase plan'"
+        );
+    }
 
     #[test]
     fn copy_command_quotes_windows_paths() {

@@ -32,6 +32,10 @@ export function skippedCommitsSuffix(skipped?: number | null): string {
   return skipped ? `, skipped ${skipped} commit(s) already applied upstream` : '';
 }
 
+export function updatedRefsSuffix(refs?: string[] | null): string {
+  return refs?.length ? `; updated ${refs.join(', ')}` : '';
+}
+
 /**
  * The one wording for "the rebase finished" across the four surfaces that
  * start one (branch context menu, the two drag-drop arms, and the graph's ref
@@ -39,7 +43,8 @@ export function skippedCommitsSuffix(skipped?: number | null): string {
  */
 export function rebasedOntoMessage(
   target: string,
-  skipped?: number | null
+  skipped?: number | null,
+  updatedRefs?: string[] | null
 ): string {
-  return `Rebased onto ${target}${skippedCommitsSuffix(skipped)}`;
+  return `Rebased onto ${target}${skippedCommitsSuffix(skipped)}${updatedRefsSuffix(updatedRefs)}`;
 }
