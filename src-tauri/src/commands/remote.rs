@@ -48,8 +48,8 @@ fn progress_sink<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> ProgressSink {
 
 /// The monitor a user-initiated remote operation runs under: cancellable via
 /// `operation_id`, and reporting progress to the row that id belongs to.
-fn operation_monitor(
-    app_handle: &AppHandle,
+fn operation_monitor<R: tauri::Runtime>(
+    app_handle: &AppHandle<R>,
     operation_id: Option<String>,
     message: impl Into<String>,
     token: crate::services::cancellation::CancellationToken,

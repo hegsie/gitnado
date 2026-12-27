@@ -762,6 +762,15 @@ fn credential_url_key(remote_url: &str) -> Option<String> {
 /// password would shadow a real authentication failure with a rejected login,
 /// giving the user a wronger error than no token at all.
 pub fn apply_token_credential_helper(cmd: &mut Command, token: &str, remote_url: &str) {
+    append_token_credential_helper(cmd, token, remote_url, 0);
+}
+
+pub(crate) fn append_token_credential_helper(
+    cmd: &mut Command,
+    token: &str,
+    remote_url: &str,
+    offset: usize,
+) {
     if token.trim().is_empty() {
         return;
     }
@@ -771,16 +780,16 @@ pub fn apply_token_credential_helper(cmd: &mut Command, token: &str, remote_url:
     };
 
     cmd.env("GITNADO_GIT_TOKEN", token);
-    cmd.env("GIT_CONFIG_COUNT", "2");
-    cmd.env("GIT_CONFIG_KEY_0", &key);
-    cmd.env("GIT_CONFIG_VALUE_0", "");
-    cmd.env("GIT_CONFIG_KEY_1", &key);
+    cmd.env("GIT_CONFIG_COUNT", (offset + 2).to_string());
+    cmd.env(format!("GIT_CONFIG_KEY_{offset}"), &key);
+    cmd.env(format!("GIT_CONFIG_VALUE_{offset}"), "");
+    cmd.env(format!("GIT_CONFIG_KEY_{}", offset + 1), &key);
     // `git` as the username matches the git2 path's fallback; every provider we
     // support authenticates a token as the password and ignores the username.
     // The token stays in the environment and never enters the URL, so it cannot
     // leak into .git/config, the reflog, or a git error message.
     cmd.env(
-        "GIT_CONFIG_VALUE_1",
+        format!("GIT_CONFIG_VALUE_{}", offset + 1),
         "!f() { echo username=git; echo \"password=$GITNADO_GIT_TOKEN\"; }; f",
     );
 }

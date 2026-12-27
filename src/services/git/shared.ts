@@ -1091,6 +1091,13 @@ export async function getRemoteToken(
   repoPath: string,
   remoteName: string,
 ): Promise<string | undefined> {
+  return (await getRemoteCredential(repoPath, remoteName))?.token;
+}
+
+export async function getRemoteCredential(
+  repoPath: string,
+  remoteName: string,
+): Promise<{ token: string; url: string } | undefined> {
   let resolved = await resolveRepoToken(repoPath, remoteName);
   if (!resolved.token && !resolved.refused) {
     resolved = await resolveRepoToken(repoPath);
@@ -1109,7 +1116,7 @@ export async function getRemoteToken(
     (!resolved.credentialHost || resolved.credentialHost === targetHost) &&
     targetUrl &&
     cloneUrlIsCredentialSafe(targetUrl)
-    ? resolved.token
+    ? { token: resolved.token, url: targetUrl }
     : undefined;
 }
 

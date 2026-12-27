@@ -1801,6 +1801,395 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn push_commands_accept_scoped_credentials() {
+        use tauri::Manager;
+        let _policy = crate::services::security::test_support::no_policy();
+        let (source, _origin) = repo_with_bare_origin();
+        let app = tauri::test::mock_builder()
+            .manage(RemoteOpRegistry::default())
+            .manage(CancellationRegistry::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        for tags in [false, true] {
+            push(
+                app.handle().clone(),
+                app.state(),
+                app.state(),
+                source.path_str(),
+                Some("origin".into()),
+                None,
+                None,
+                None,
+                Some(tags),
+                None,
+                Some("fixture".into()),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let result = push_to_multiple_remotes(
+                app.handle().clone(),
+                source.path_str(),
+                vec!["origin".into()],
+                None,
+                false,
+                false,
+                tags,
+                Some("fixture".into()),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.total_success, 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sha256_push_falls_back_to_cli_for_smart_transport() {
+        let _policy = crate::services::security::test_support::no_policy();
+        use std::os::fd::OwnedFd;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let origin = root.path().join("origin.git");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.object_format(git2::ObjectFormat::Sha256);
+        let repo = git2::Repository::init_opts(&source, &options).unwrap();
+        options.bare(true);
+        git2::Repository::init_opts(&origin, &options).unwrap();
+        git_in(&source, &["config", "user.name", "Test User"]);
+        git_in(&source, &["config", "user.email", "test@example.com"]);
+        git_in(&source, &["checkout", "-b", "main"]);
+        std::fs::write(source.join("file.txt"), "hello\n").unwrap();
+        git_in(&source, &["add", "file.txt"]);
+        git_in(&source, &["commit", "-m", "initial"]);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop_server = stopped.clone();
+        let base = root.path().to_path_buf();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !stop_server.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((socket, _)) => {
+                        let input: OwnedFd = socket.try_clone().unwrap().into();
+                        let output: OwnedFd = socket.into();
+                        let mut child = crate::utils::create_command("git")
+                            .args([
+                                "daemon",
+                                "--inetd",
+                                "--export-all",
+                                "--enable=receive-pack",
+                                "--init-timeout=5",
+                                "--timeout=5",
+                            ])
+                            .arg(format!("--base-path={}", base.display()))
+                            .stdin(std::process::Stdio::from(input))
+                            .stdout(std::process::Stdio::from(output))
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .unwrap();
+                        child.wait().unwrap();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("listener failed: {error}"),
+                }
+            }
+        });
+        let remote_url = format!("git://127.0.0.1:{port}/origin.git");
+        repo.remote("origin", &remote_url).unwrap();
+        let cli_result = push_branch(
+            source.to_str().unwrap(),
+            Some("origin".into()),
+            Some("main".into()),
+            false,
+            false,
+            false,
+            false,
+            Some(
+                serde_json::from_value(serde_json::json!({
+                    "token": "fixture", "url": "https://example.test"
+                }))
+                .unwrap(),
+            ),
+            TransferMonitor::disabled(),
+        );
+        stopped.store(true, Ordering::Release);
+        server.join().unwrap();
+
+        cli_result.unwrap();
+        assert_eq!(
+            git2::Repository::open(&origin)
+                .unwrap()
+                .refname_to_id("refs/heads/main")
+                .unwrap(),
+            repo.refname_to_id("refs/heads/main").unwrap()
+        );
+    }
+
+    #[test]
+    fn sha256_pushes_use_git_and_reach_both_remote_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let origin = root.path().join("origin.git");
+        let mirror = root.path().join("mirror.git");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.object_format(git2::ObjectFormat::Sha256);
+        let repo = git2::Repository::init_opts(&source, &options).unwrap();
+        options.bare(true);
+        git2::Repository::init_opts(&origin, &options).unwrap();
+        git2::Repository::init_opts(&mirror, &options).unwrap();
+        let _policy = crate::services::security::test_support::no_policy();
+
+        git_in(&source, &["config", "user.name", "Test User"]);
+        git_in(&source, &["config", "user.email", "test@example.com"]);
+        git_in(&source, &["checkout", "-b", "main"]);
+        std::fs::write(source.join("file.txt"), "hello\n").unwrap();
+        git_in(&source, &["add", "file.txt"]);
+        git_in(&source, &["commit", "-m", "initial"]);
+        git_in(&source, &["tag", "main"]);
+        repo.remote("origin", origin.to_str().unwrap()).unwrap();
+        repo.remote("mirror", mirror.to_str().unwrap()).unwrap();
+
+        push_branch(
+            source.to_str().unwrap(),
+            Some("origin".into()),
+            Some("main".into()),
+            false,
+            false,
+            false,
+            false,
+            None,
+            TransferMonitor::disabled(),
+        )
+        .unwrap();
+        push_single_remote(
+            source.to_str().unwrap(),
+            "mirror",
+            "main",
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        let expected = repo.refname_to_id("refs/heads/main").unwrap();
+        assert_eq!(
+            repo.refname_to_id("refs/remotes/origin/main").unwrap(),
+            expected
+        );
+        assert_eq!(
+            repo.config()
+                .unwrap()
+                .get_string("branch.main.remote")
+                .unwrap(),
+            "origin"
+        );
+        for explicit in [false, true] {
+            push_branch(
+                source.to_str().unwrap(),
+                Some("origin".into()),
+                Some("main".into()),
+                true,
+                false,
+                false,
+                explicit,
+                None,
+                TransferMonitor::disabled(),
+            )
+            .unwrap();
+        }
+        git_in(&source, &["config", "protocol.file.allow", "never"]);
+        for lease in [false, true] {
+            assert!(push_branch(
+                source.to_str().unwrap(),
+                Some("origin".into()),
+                Some("main".into()),
+                false,
+                lease,
+                false,
+                false,
+                None,
+                TransferMonitor::disabled(),
+            )
+            .is_err());
+        }
+        let denied = push_single_remote(
+            source.to_str().unwrap(),
+            "mirror",
+            "main",
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(denied.contains("not allowed"), "{denied}");
+        git_in(&source, &["config", "--unset", "protocol.file.allow"]);
+        drop(_policy);
+        {
+            let _offline = crate::services::security::test_support::offline();
+            git_in(
+                &source,
+                &["config", "lfs.pushurl", "https://example.test/info/lfs"],
+            );
+            assert!(matches!(
+                push_branch(
+                    source.to_str().unwrap(),
+                    Some("origin".into()),
+                    Some("main".into()),
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    TransferMonitor::disabled(),
+                ),
+                Err(GitnadoError::NetworkBlocked(_))
+            ));
+            git_in(&source, &["config", "--unset", "lfs.pushurl"]);
+        }
+        let _policy = crate::services::security::test_support::no_policy();
+        git_in(&source, &["config", "--unset-all", "remote.mirror.fetch"]);
+        git_in(
+            &source,
+            &["config", "remote.mirror.push", "refs/heads/main"],
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let hook = repo.path().join("hooks/pre-push");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, "#!/bin/sh\ncat >/dev/null\nexit 1\n").unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(push_single_remote(
+                source.to_str().unwrap(),
+                "mirror",
+                "main",
+                false,
+                false,
+                false,
+                None,
+            )
+            .is_err());
+            std::fs::write(
+                &hook,
+                "#!/bin/sh\ncat >/dev/null\ngit config remote.mirror.url ../missing.git\n",
+            )
+            .unwrap();
+        }
+        push_single_remote(
+            source.to_str().unwrap(),
+            "mirror",
+            "main",
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(repo.path().join("hooks/pre-push")).unwrap();
+            assert_eq!(
+                repo.config()
+                    .unwrap()
+                    .get_string("remote.mirror.url")
+                    .unwrap(),
+                "../missing.git"
+            );
+        }
+        for path in [&origin, &mirror] {
+            let remote = git2::Repository::open(path).unwrap();
+            assert_eq!(remote.refname_to_id("refs/heads/main").unwrap(), expected);
+        }
+
+        let receiver = root.path().join("receiver");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.object_format(git2::ObjectFormat::Sha256);
+        let receiver_repo = git2::Repository::init_opts(&receiver, &options).unwrap();
+        receiver_repo
+            .remote("origin", origin.to_str().unwrap())
+            .unwrap();
+        fetch_internal(
+            receiver.to_str().unwrap(),
+            "origin",
+            false,
+            None,
+            None,
+            TransferMonitor::disabled(),
+        )
+        .unwrap();
+        assert_eq!(
+            receiver_repo
+                .refname_to_id("refs/remotes/origin/main")
+                .unwrap(),
+            expected
+        );
+
+        git_in(&source, &["commit", "--allow-empty", "-m", "second"]);
+        git_in(
+            &source,
+            &["push", "origin", "refs/heads/main:refs/heads/main"],
+        );
+        let shallow = root.path().join("shallow");
+        let remote = url::Url::from_file_path(&origin).unwrap();
+        git_in(
+            root.path(),
+            &[
+                "clone",
+                "--depth=1",
+                "--branch=main",
+                remote.as_str(),
+                "shallow",
+            ],
+        );
+        let clone = git2::Repository::open(&shallow).unwrap();
+        assert!(clone.is_shallow());
+        git_in(&shallow, &["checkout", "-b", "topic"]);
+        git_in(
+            &shallow,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "topic",
+            ],
+        );
+        push_single_remote(
+            shallow.to_str().unwrap(),
+            "origin",
+            "topic",
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            git2::Repository::open(&origin)
+                .unwrap()
+                .refname_to_id("refs/heads/topic")
+                .unwrap(),
+            clone.refname_to_id("refs/heads/topic").unwrap()
+        );
+    }
+
     /// A colleague pushes, THEN the app's auto-fetch runs, THEN the user force
     /// pushes. The force push must be refused.
     ///
@@ -1936,10 +2325,7 @@ mod tests {
         );
     }
 
-    /// Force push is the ONLY route through `push_via_cli`, and it is the one
-    /// path that hands a token to the git CLI. Every other test here pushes
-    /// with `None`, so the token's host scoping — the part that decides whether
-    /// a token-authenticated force push works at all — went uncovered.
+    /// CLI pushes must scope credentials to the actual push URL.
     #[test]
     fn test_push_remote_url_prefers_the_push_url() {
         let repo = TestRepo::with_initial_commit();

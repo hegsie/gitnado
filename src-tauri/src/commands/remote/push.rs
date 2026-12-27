@@ -15,6 +15,28 @@ use crate::services::remote_ops::{self, RemoteOp, RemoteOpRegistry};
 use crate::services::transfer_monitor::TransferMonitor;
 use crate::utils::{create_command, reject_flag_like};
 
+#[path = "sha256_push.rs"]
+mod sha256_push;
+
+#[derive(Clone, serde::Deserialize)]
+pub struct PushCredential {
+    token: String,
+    url: Option<String>,
+}
+
+impl PushCredential {
+    fn for_destination(self, destination: &str) -> Option<String> {
+        if let Some(source) = self.url {
+            let source = url::Url::parse(&source).ok()?;
+            let target = url::Url::parse(destination).ok()?;
+            if source.scheme() != "https" || source.origin() != target.origin() {
+                return None;
+            }
+        }
+        Some(self.token)
+    }
+}
+
 /// The remote a push would target, without performing it.
 #[tauri::command]
 pub async fn get_push_remote(path: String, remote: Option<String>) -> Result<String> {
@@ -112,7 +134,7 @@ pub(crate) fn push_branch(
     use_force_with_lease: bool,
     use_push_tags: bool,
     set_upstream_val: bool,
-    token: Option<String>,
+    credential: Option<PushCredential>,
     monitor: TransferMonitor,
 ) -> Result<(String, String)> {
     // A cancel that arrived while the push was still queued must not reach the
@@ -196,9 +218,28 @@ pub(crate) fn push_branch(
             use_force_with_lease,
             use_push_tags,
             should_set_upstream,
-            token,
+            credential.map(|c| c.token),
             &monitor,
         )?;
+    } else if repo.object_format() == git2::ObjectFormat::Sha256 {
+        sha256_push::publish(
+            &repo,
+            &remote_for_task,
+            &branch_name,
+            force_val,
+            credential,
+            &monitor,
+        )?;
+        if should_set_upstream {
+            let recorded = repo
+                .find_branch(&branch_name, git2::BranchType::Local)
+                .and_then(|mut branch| {
+                    branch.set_upstream(Some(&format!("{remote_for_task}/{branch_name}")))
+                });
+            if set_upstream_val {
+                recorded?;
+            }
+        }
     } else {
         // Run pre-push like canonical git — the git2 push path
         // otherwise bypasses it. A non-zero exit aborts the push.
@@ -214,8 +255,10 @@ pub(crate) fn push_branch(
             .find_remote(&remote_for_task)
             .map_err(|_| GitnadoError::RemoteNotFound(remote_for_task.clone()))?;
 
-        let (mut push_opts, abort) =
-            credentials_service::get_push_options_with_monitor(token, monitor);
+        let (mut push_opts, abort) = credentials_service::get_push_options_with_monitor(
+            credential.map(|c| c.token),
+            monitor,
+        );
 
         let refspec = if force_val {
             format!("+refs/heads/{}:refs/heads/{}", branch_name, branch_name)
@@ -271,8 +314,8 @@ fn push_message(
 /// Push to remote
 #[allow(clippy::too_many_arguments)]
 #[command]
-pub async fn push(
-    app_handle: AppHandle,
+pub async fn push<R: tauri::Runtime>(
+    app_handle: AppHandle<R>,
     remote_ops_registry: State<'_, RemoteOpRegistry>,
     cancellation_registry: State<'_, CancellationRegistry>,
     path: String,
@@ -283,6 +326,7 @@ pub async fn push(
     push_tags: Option<bool>,
     set_upstream: Option<bool>,
     token: Option<String>,
+    token_url: Option<String>,
     timeout_secs: Option<u64>,
     operation_id: Option<String>,
 ) -> Result<()> {
@@ -341,7 +385,10 @@ pub async fn push(
             use_force_with_lease,
             use_push_tags,
             set_upstream_val,
-            token,
+            token.map(|token| PushCredential {
+                token,
+                url: token_url,
+            }),
             monitor,
         )
     });
@@ -687,7 +734,7 @@ pub(super) fn push_single_remote(
     force: bool,
     force_with_lease: bool,
     push_tags: bool,
-    token: Option<String>,
+    credential: Option<PushCredential>,
 ) -> std::result::Result<(), String> {
     // The same branch-rule gate the single-remote `push` command applies. A
     // protection enforced on only some of the paths that reach a force push is
@@ -715,7 +762,7 @@ pub(super) fn push_single_remote(
             force_with_lease,
             push_tags,
             false,
-            token,
+            credential.map(|c| c.token),
             // The multi-remote push has no progress row and no operation id of
             // its own, so nothing can cancel it — see `push_to_multiple_remotes`.
             &TransferMonitor::disabled(),
@@ -723,6 +770,18 @@ pub(super) fn push_single_remote(
         .map_err(|e| e.to_string())
     } else {
         let repo = git2::Repository::open(Path::new(path)).map_err(|e| e.message().to_string())?;
+
+        if repo.object_format() == git2::ObjectFormat::Sha256 {
+            return sha256_push::publish(
+                &repo,
+                remote_name,
+                branch_name,
+                force,
+                credential,
+                &TransferMonitor::disabled(),
+            )
+            .map_err(|error| error.to_string());
+        }
 
         // Run pre-push like canonical git; a non-zero exit aborts the push.
         crate::commands::hooks::run_pre_push_branch(&repo, remote_name, branch_name)
@@ -732,7 +791,7 @@ pub(super) fn push_single_remote(
             .find_remote(remote_name)
             .map_err(|_| format!("Remote '{}' not found", remote_name))?;
 
-        let mut push_opts = credentials_service::get_push_options(token);
+        let mut push_opts = credentials_service::get_push_options(credential.map(|c| c.token));
 
         let refspec = if force {
             format!("+refs/heads/{}:refs/heads/{}", branch_name, branch_name)
@@ -751,8 +810,8 @@ pub(super) fn push_single_remote(
 /// Push to multiple remotes
 #[allow(clippy::too_many_arguments)]
 #[command]
-pub async fn push_to_multiple_remotes(
-    app_handle: AppHandle,
+pub async fn push_to_multiple_remotes<R: tauri::Runtime>(
+    app_handle: AppHandle<R>,
     path: String,
     remotes: Vec<String>,
     branch: Option<String>,
@@ -760,6 +819,7 @@ pub async fn push_to_multiple_remotes(
     force_with_lease: bool,
     push_tags: bool,
     token: Option<String>,
+    credentials: Option<Vec<Option<PushCredential>>>,
 ) -> Result<MultiPushResult> {
     // Reject branch and remote names that could be parsed as flags.
     if let Some(ref b) = branch {
@@ -776,7 +836,8 @@ pub async fn push_to_multiple_remotes(
     let path_for_task = path.clone();
     let remotes_for_task = remotes.clone();
     let branch_for_task = branch.clone();
-    let token_for_task = token.clone();
+    let explicit = token.map(|token| PushCredential { token, url: None });
+    let credentials = credentials.unwrap_or_default();
 
     let (results, total_success, total_failed) =
         tokio::task::spawn_blocking(move || -> Result<(Vec<RemotePushResult>, u32, u32)> {
@@ -799,7 +860,7 @@ pub async fn push_to_multiple_remotes(
             let mut total_success: u32 = 0;
             let mut total_failed: u32 = 0;
 
-            for remote_name in &remotes_for_task {
+            for (index, remote_name) in remotes_for_task.iter().enumerate() {
                 match push_single_remote(
                     &path_for_task,
                     remote_name,
@@ -807,7 +868,11 @@ pub async fn push_to_multiple_remotes(
                     force,
                     force_with_lease,
                     push_tags,
-                    token_for_task.clone(),
+                    credentials
+                        .get(index)
+                        .cloned()
+                        .flatten()
+                        .or_else(|| explicit.clone()),
                 ) {
                     Ok(()) => {
                         let mut message = format!("Pushed to {}/{}", remote_name, branch_name);

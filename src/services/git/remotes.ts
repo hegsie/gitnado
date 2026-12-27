@@ -33,6 +33,7 @@ import {
   cloneUrlIsCredentialSafe,
   findGitLabAccountForHost,
   getCloneToken,
+  getRemoteCredential,
   getRemoteToken,
   getRepoToken,
   isNetworkPolicyActive,
@@ -256,23 +257,17 @@ export async function push(
     return blockedResult();
   }
 
-  // If no token is provided, try to find one for the repository
-  if (args && !args.token) {
-    const token = args.remote
-      ? await getRemoteToken(args.path, args.remote)
-      : await getRepoToken(args.path);
-    if (token) {
-      args.token = token;
-    }
-  }
-
-  // Apply network operation timeout from settings
+  const credential = args?.remote && !args.token
+    ? await getRemoteCredential(args.path, args.remote)
+    : undefined;
   const timeoutSecs = settingsStore.getState().networkOperationTimeout;
   if (args && timeoutSecs > 0) {
     args.timeoutSecs = timeoutSecs;
   }
 
-  const result = await invokeCommand<void>("push", args);
+  const result = await invokeCommand<void>("push", credential
+    ? { ...args, token: credential.token, tokenUrl: credential.url }
+    : args);
   if (!args?.silent) {
     if (result.success) {
       showToast("Push completed successfully", "success");
@@ -332,17 +327,11 @@ export async function pushToMultipleRemotes(
   ) {
     return blockedResult();
   }
-  // If no token is provided, try to find one for the repository
-  if (args && !args.token) {
-    const token = await getRepoToken(args.path);
-    if (token) {
-      args.token = token;
-    }
-  }
-
+  const credentials = await Promise.all(remotes.map(async (name) =>
+    args.token ? null : await getRemoteCredential(args.path, name)));
   const result = await invokeCommand<MultiPushResult>(
     "push_to_multiple_remotes",
-    args,
+    { ...args, credentials },
   );
   if (!args?.silent) {
     if (result.success && result.data) {

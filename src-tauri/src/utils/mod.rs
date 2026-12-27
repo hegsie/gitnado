@@ -10,6 +10,7 @@ pub mod oid;
 
 pub use blocking::blocking_git;
 pub use cli_safety::reject_flag_like;
+pub(crate) use command::append_token_credential_helper;
 #[cfg(test)]
 pub(crate) use command::test_sink;
 pub use command::{
