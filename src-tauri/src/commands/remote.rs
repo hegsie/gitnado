@@ -743,9 +743,11 @@ fn stop_history_fetch(
     // Give Git's signal handler a chance to roll back its own shallow.lock.
     // Never unlink it here: it might belong to another process.
     #[cfg(unix)]
-    let _ = crate::utils::create_command("/bin/kill")
-        .args(["-TERM", &format!("-{}", child.id())])
-        .output();
+    use rustix::process::{kill_process_group, Pid, Signal};
+    #[cfg(unix)]
+    let group = Pid::from_child(child);
+    #[cfg(unix)]
+    let _ = kill_process_group(group, Signal::TERM);
     #[cfg(windows)]
     let _ = crate::utils::create_command("taskkill")
         .args(["/T", "/PID", &child.id().to_string()])
@@ -761,9 +763,7 @@ fn stop_history_fetch(
         }
     }
     #[cfg(unix)]
-    let _ = crate::utils::create_command("/bin/kill")
-        .args(["-9", &format!("-{}", child.id())])
-        .output();
+    let _ = kill_process_group(group, Signal::KILL);
     #[cfg(windows)]
     let _ = crate::utils::create_command("taskkill")
         .args(["/F", "/T", "/PID", &child.id().to_string()])

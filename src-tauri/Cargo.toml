@@ -94,6 +94,9 @@ tauri-plugin-window-state = "2"
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["windows-native", "linux-native-sync-persistent"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 llama-cpp-2 = { version = "0.1", default-features = false, features = ["metal"] }
 candle-core = { version = "0.11", features = ["metal", "accelerate"] }

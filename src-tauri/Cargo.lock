@@ -2375,6 +2375,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rusqlite",
  "rust-ini",
+ "rustix",
  "same-file",
  "serde",
  "serde_json",
