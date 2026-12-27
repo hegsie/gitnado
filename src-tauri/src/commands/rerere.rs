@@ -303,28 +303,26 @@ mod tests {
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
+        let request = |command: &str, body: serde_json::Value| tauri::webview::InvokeRequest {
+            cmd: command.into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: if cfg!(any(windows, target_os = "android")) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .unwrap(),
+            body: tauri::ipc::InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.to_string(),
+        };
         let invoke = |command: &str, body: serde_json::Value| {
-            tauri::test::get_ipc_response(
-                &webview,
-                tauri::webview::InvokeRequest {
-                    cmd: command.into(),
-                    callback: tauri::ipc::CallbackFn(0),
-                    error: tauri::ipc::CallbackFn(1),
-                    url: if cfg!(any(windows, target_os = "android")) {
-                        "http://tauri.localhost"
-                    } else {
-                        "tauri://localhost"
-                    }
-                    .parse()
-                    .unwrap(),
-                    body: tauri::ipc::InvokeBody::Json(body),
-                    headers: Default::default(),
-                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
-                },
-            )
-            .unwrap()
-            .deserialize::<serde_json::Value>()
-            .unwrap()
+            tauri::test::get_ipc_response(&webview, request(command, body))
+                .unwrap()
+                .deserialize::<serde_json::Value>()
+                .unwrap()
         };
         let path = repo.path_str();
         invoke(
@@ -338,6 +336,23 @@ mod tests {
             "run_rerere_action",
             serde_json::json!({"path": path, "action": "gc", "filePath": null}),
         );
+        for (command, body) in [
+            ("get_rerere_state", serde_json::json!({})),
+            ("set_rerere_setting", serde_json::json!({})),
+            ("set_rerere_setting", serde_json::json!({"path": path})),
+            (
+                "set_rerere_setting",
+                serde_json::json!({"path": path, "autoUpdate": false}),
+            ),
+            ("run_rerere_action", serde_json::json!({})),
+            ("run_rerere_action", serde_json::json!({"path": path})),
+            (
+                "run_rerere_action",
+                serde_json::json!({"path": path, "action": "invalid"}),
+            ),
+        ] {
+            assert!(tauri::test::get_ipc_response(&webview, request(command, body)).is_err());
+        }
     }
 
     #[test]
