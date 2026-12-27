@@ -2083,9 +2083,13 @@ mod tests {
                 None,
             )
             .is_err());
+            git_in(
+                &source,
+                &["commit", "--allow-empty", "-m", "advance mirror"],
+            );
             std::fs::write(
                 &hook,
-                "#!/bin/sh\ncat >/dev/null\ngit config remote.mirror.url ../missing.git\n",
+                "#!/bin/sh\ntest \"$1\" = mirror || exit 1\ncat >.git/updates\ngit config remote.mirror.url ../missing.git\n",
             )
             .unwrap();
         }
@@ -2102,6 +2106,18 @@ mod tests {
         #[cfg(unix)]
         {
             std::fs::remove_file(repo.path().join("hooks/pre-push")).unwrap();
+            let next = repo.refname_to_id("refs/heads/main").unwrap();
+            assert_eq!(
+                std::fs::read_to_string(repo.path().join("updates")).unwrap(),
+                format!("refs/heads/main {next} refs/heads/main {expected}\n")
+            );
+            assert_eq!(
+                git2::Repository::open(&mirror)
+                    .unwrap()
+                    .refname_to_id("refs/heads/main")
+                    .unwrap(),
+                next
+            );
             assert_eq!(
                 repo.config()
                     .unwrap()
@@ -2110,10 +2126,8 @@ mod tests {
                 "../missing.git"
             );
         }
-        for path in [&origin, &mirror] {
-            let remote = git2::Repository::open(path).unwrap();
-            assert_eq!(remote.refname_to_id("refs/heads/main").unwrap(), expected);
-        }
+        let remote = git2::Repository::open(&origin).unwrap();
+        assert_eq!(remote.refname_to_id("refs/heads/main").unwrap(), expected);
 
         let receiver = root.path().join("receiver");
         let mut options = git2::RepositoryInitOptions::new();

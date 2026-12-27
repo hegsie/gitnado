@@ -74,6 +74,42 @@ fn apply_settings(
     Ok(())
 }
 
+// Let Git supply the negotiated ref updates on stdin. A tracking ref can be
+// stale or absent, especially when the push URL differs from the fetch URL.
+fn forward_pre_push(
+    repo: &git2::Repository,
+    isolated: &git2::Repository,
+    cmd: &mut crate::utils::GitCommand,
+    name: &str,
+) -> Result<()> {
+    let hook = crate::commands::hooks::resolve_hooks_dir(repo).join("pre-push");
+    if !hook.is_file() {
+        return Ok(());
+    }
+    let hooks = isolated.path().join("hooks");
+    std::fs::create_dir_all(&hooks)?;
+    let bridge = hooks.join("pre-push");
+    std::fs::write(
+        &bridge,
+        r#"#!/bin/sh
+unset GIT_DIR GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_INDEX_FILE GIT_COMMON_DIR
+unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GITNADO_GIT_TOKEN
+cd "$GITNADO_PUSH_ROOT" || exit 1
+test -x "$GITNADO_PUSH_HOOK" || exit 0
+exec "$GITNADO_PUSH_HOOK" "$GITNADO_PUSH_REMOTE" "$2"
+"#,
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bridge, std::fs::Permissions::from_mode(0o700))?;
+    }
+    cmd.env("GITNADO_PUSH_ROOT", repo.workdir().unwrap_or(repo.path()))
+        .env("GITNADO_PUSH_HOOK", hook)
+        .env("GITNADO_PUSH_REMOTE", name);
+    Ok(())
+}
+
 pub(super) fn publish(
     repo: &git2::Repository,
     name: &str,
@@ -100,10 +136,6 @@ pub(super) fn publish(
         .transpose()?
         .filter(|key| key.starts_with("refs/remotes/"));
     let previous = tracked.and_then(|key| repo.refname_to_id(key).ok());
-    let old = previous
-        .map(|id| id.to_string())
-        .unwrap_or_else(|| crate::utils::zero_oid_str(repo).into());
-    let input = format!("{reference} {oid} {reference} {old}\n");
 
     let temporary = tempfile::tempdir()?;
     let mut options = git2::RepositoryInitOptions::new();
@@ -112,6 +144,8 @@ pub(super) fn publish(
         .external_template(false)
         .object_format(git2::ObjectFormat::Sha256);
     let isolated = git2::Repository::init_opts(temporary.path(), &options)?;
+    isolated.set_odb(&repo.odb()?)?;
+    isolated.reference(&reference, oid, false, "snapshot local push ref")?;
     if repo.is_shallow() {
         std::fs::copy(
             repo.commondir().join("shallow"),
@@ -139,12 +173,12 @@ pub(super) fn publish(
     if force {
         cmd.arg("--force");
     }
-    cmd.args(["--", "destination", &format!("{oid}:{reference}")]);
+    cmd.args(["--", "destination", &format!("{reference}:{reference}")]);
     crate::commands::lfs::guard_lfs_upload(
         root.to_str().ok_or(GitnadoError::RepositoryNotOpen)?,
         Some(name),
     )?;
-    crate::commands::hooks::run_hook_blocking(repo, "pre-push", &[name, &url], Some(&input))?;
+    forward_pre_push(repo, &isolated, &mut cmd, name)?;
     let output = run_push_command(cmd, monitor)?;
     if !output.status.success() {
         return Err(GitnadoError::OperationFailed(format!(

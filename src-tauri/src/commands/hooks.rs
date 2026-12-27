@@ -94,7 +94,7 @@ fn record_hook_execution(
 ///   against the repo's top-level working tree).
 /// - otherwise `<commondir>/hooks` (using `commondir()`, NOT `path()`, so
 ///   linked worktrees share the main repo's hooks like git).
-fn resolve_hooks_dir(repo: &git2::Repository) -> PathBuf {
+pub(super) fn resolve_hooks_dir(repo: &git2::Repository) -> PathBuf {
     if let Ok(config) = repo.config() {
         if let Ok(hooks_path) = config.get_string("core.hooksPath") {
             if !hooks_path.is_empty() {
