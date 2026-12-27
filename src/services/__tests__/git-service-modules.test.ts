@@ -16,6 +16,7 @@ import * as securityCredentialsModule from "../git/security-credentials.ts";
 import * as providersModule from "../git/providers.ts";
 import * as aiWorkspaceModule from "../git/ai-workspace.ts";
 import * as checkpointsModule from "../git/checkpoints.ts";
+import * as rerereModule from "../git/rerere.ts";
 
 describe("git service domain modules", () => {
   it("shared.ts exports network gate and shared helper functions", () => {
@@ -411,6 +412,7 @@ describe("git service domain modules", () => {
       providersModule,
       aiWorkspaceModule,
       checkpointsModule,
+      rerereModule,
     ];
 
     let totalDomainExports = 0;
