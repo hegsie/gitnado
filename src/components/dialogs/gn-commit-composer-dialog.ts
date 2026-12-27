@@ -194,7 +194,7 @@ export class GnCommitComposerDialog extends GnRepoScopedDialogBase {
       this.applied = null;
       this.error = null;
       void this.load();
-      void aiService.isAiAvailable().then((ok) => {
+      void aiService.isAiAvailable('reasoning_merge').then((ok) => {
         if (openGen === this.openGeneration && this.open) {
           this.aiAvailable = ok;
         }

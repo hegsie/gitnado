@@ -110,10 +110,29 @@ describe('push guardrail', () => {
     expect(toasts()).to.deep.equal([]);
   });
 
-  it('warns about a push too large to scan fully', async () => {
+  it('asks for confirmation on a truncated clean push in warn mode, and blocks in block mode', async () => {
     responses.scan_outgoing_changes = { ...CLEAN, truncated: true };
+    responses['plugin:dialog|message'] = 'Cancel';
+    expect(await checkPushGuardrail(REPO)).to.be.false;
+    expect(confirmText()).to.contain('agent/fix was too large to scan completely for secrets');
+
+    responses['plugin:dialog|message'] = 'Ok';
     expect(await checkPushGuardrail(REPO)).to.be.true;
-    expect(toasts()).to.deep.equal(['warning:agent/fix: the push was too large to scan completely']);
+
+    settingsStore.setState({ pushGuardrail: 'block' });
+    expect(await checkPushGuardrail(REPO)).to.be.false;
+    expect(toasts()).to.include('error:Push blocked: agent/fix was too large to scan completely for secrets');
+  });
+
+  it('notes incomplete scan when findings and truncation occur together', async () => {
+    responses.scan_outgoing_changes = { ...LEAK, truncated: true };
+    responses['plugin:dialog|message'] = 'Cancel';
+    expect(await checkPushGuardrail(REPO)).to.be.false;
+    expect(confirmText()).to.contain('scan was truncated; additional secrets may be present');
+
+    settingsStore.setState({ pushGuardrail: 'block' });
+    expect(await checkPushGuardrail(REPO)).to.be.false;
+    expect(toasts()[0]).to.contain('scan was truncated; additional secrets may be present');
   });
 
   it('warn mode asks, naming each finding and file, and follows the answer', async () => {

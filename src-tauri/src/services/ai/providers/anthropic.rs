@@ -38,7 +38,12 @@ struct ContentBlock {
 }
 
 /// Available Anthropic models
-const ANTHROPIC_MODELS: &[&str] = &["claude-sonnet-5", "claude-opus-4-8", "claude-haiku-4-5"];
+const ANTHROPIC_MODELS: &[&str] = &[
+    "claude-haiku-5-5",
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
+    "claude-fable-5-2",
+];
 
 /// Anthropic Claude provider implementation
 pub struct AnthropicProvider {
@@ -53,13 +58,18 @@ impl AnthropicProvider {
         Self {
             endpoint,
             api_key,
-            client: reqwest::Client::new(),
+            client: super::build_ai_http_client(),
         }
     }
 
     /// Build the messages endpoint URL
     fn messages_url(&self) -> String {
         format!("{}/v1/messages", self.endpoint.trim_end_matches('/'))
+    }
+
+    /// Build the models endpoint URL used for lightweight credential verification
+    fn models_url(&self) -> String {
+        format!("{}/v1/models", self.endpoint.trim_end_matches('/'))
     }
 }
 
@@ -78,8 +88,35 @@ impl AiProvider for AnthropicProvider {
         self.api_key.is_some()
     }
 
+    async fn verify_connection(&self) -> Result<bool, String> {
+        let Some(api_key) = self.api_key.as_deref() else {
+            return Ok(false);
+        };
+        let key_header = super::sensitive_header(api_key)?;
+
+        let response = self
+            .client
+            .get(self.models_url())
+            .header("x-api-key", key_header)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to connect to Anthropic: {}", e))?;
+
+        if response.status().is_success() {
+            Ok(true)
+        } else if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            || response.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            Ok(false)
+        } else {
+            Err(format!("Anthropic API returned {}", response.status()))
+        }
+    }
+
     async fn list_models(&self) -> Result<Vec<String>, String> {
-        // Anthropic doesn't have a models list endpoint, return static list
+        // Return curated list so opening Settings never fires an unprompted network probe.
         Ok(ANTHROPIC_MODELS.iter().map(|s| s.to_string()).collect())
     }
 
@@ -253,22 +290,97 @@ fn parse_commit_message(text: &str) -> Result<GeneratedCommitMessage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    async fn spawn_status_server(
+        status_line: &'static str,
+        extra_headers: &'static str,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let raw_req = super::super::read_http_request_head(&mut socket).await;
+                let _ = tx.send(raw_req);
+                let response = format!(
+                    "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://{}", addr), rx)
+    }
 
     #[test]
     fn test_anthropic_models() {
-        assert!(ANTHROPIC_MODELS.contains(&"claude-sonnet-5"));
-        assert!(ANTHROPIC_MODELS.contains(&"claude-opus-4-8"));
+        assert!(ANTHROPIC_MODELS.contains(&"claude-haiku-5-5"));
+        assert!(ANTHROPIC_MODELS.contains(&"claude-sonnet-5-6"));
+        assert!(ANTHROPIC_MODELS.contains(&"claude-opus-5-6"));
+        assert!(ANTHROPIC_MODELS.contains(&"claude-fable-5-2"));
         // Guard against regressions to retired model ids that 404 at the API.
         assert!(!ANTHROPIC_MODELS.contains(&"claude-sonnet-4-20250514"));
     }
 
     #[test]
     fn test_default_model_is_current() {
-        // The default must be a non-retired id, since there is no model-selection UI.
         assert_eq!(
             AiProviderType::Anthropic.default_model(),
-            "claude-haiku-4-5"
+            "claude-haiku-5-5"
         );
+    }
+
+    #[tokio::test]
+    async fn test_verify_connection_checks_credentials_against_models_endpoint() {
+        let missing = AnthropicProvider::new("http://127.0.0.1:1".to_string(), None);
+        assert!(!missing.verify_connection().await.unwrap());
+
+        let (ok_url, ok_req) = spawn_status_server("200 OK", "").await;
+        let ok_provider = AnthropicProvider::new(ok_url, Some("sk-ant-valid".to_string()));
+        assert!(ok_provider.verify_connection().await.unwrap());
+        let raw_req = ok_req.await.unwrap();
+        assert!(raw_req.starts_with("GET /v1/models "));
+        let lower = raw_req.to_ascii_lowercase();
+        assert!(lower.contains("x-api-key: sk-ant-valid"));
+        assert!(lower.contains(&format!("anthropic-version: {}", ANTHROPIC_VERSION)));
+
+        let (unauth_url, _) = spawn_status_server("401 Unauthorized", "").await;
+        let unauth_provider = AnthropicProvider::new(unauth_url, Some("bad".to_string()));
+        assert!(!unauth_provider.verify_connection().await.unwrap());
+
+        let (forbidden_url, _) = spawn_status_server("403 Forbidden", "").await;
+        let forbidden_provider = AnthropicProvider::new(forbidden_url, Some("bad".to_string()));
+        assert!(!forbidden_provider.verify_connection().await.unwrap());
+
+        let (err_url, _) = spawn_status_server("500 Internal Server Error", "").await;
+        let err_provider = AnthropicProvider::new(err_url, Some("sk-ant-valid".to_string()));
+        assert!(err_provider.verify_connection().await.is_err());
+
+        // Redirects must never be followed (prevents leaking x-api-key cross-host)
+        let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sink_addr = sink.local_addr().unwrap();
+        let sink_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sink_hit_clone = sink_hit.clone();
+        let sink_task = tokio::spawn(async move {
+            if sink.accept().await.is_ok() {
+                sink_hit_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let loc: &'static str =
+            Box::leak(format!("Location: http://{}/steal\r\n", sink_addr).into_boxed_str());
+        let (redir_url, _) = spawn_status_server("302 Found", loc).await;
+        let redir_provider = AnthropicProvider::new(redir_url, Some("sk-ant-secret".to_string()));
+        assert!(redir_provider.verify_connection().await.is_err());
+        sink_task.abort();
+        assert!(
+            !sink_hit.load(std::sync::atomic::Ordering::SeqCst),
+            "redirect target must not receive any connection or header"
+        );
+
+        let unreachable =
+            AnthropicProvider::new("http://127.0.0.1:1".to_string(), Some("k".to_string()));
+        assert!(unreachable.verify_connection().await.is_err());
     }
 
     #[test]

@@ -446,6 +446,25 @@ describe('app-shell graph multi-selection', () => {
   });
 
   describe('batch patch and compare', () => {
+    it('routes branch and series comparison events to the comparison dialog', async () => {
+      const el = shellOnRepo();
+      const opened: unknown[] = [];
+      stubDialog(el, 'compareBranchesDialog', (opts) => opened.push(opts));
+      document.body.appendChild(el);
+      try {
+        await el.updateComplete;
+        const panel = el.renderRoot.querySelector('.left-panel')!;
+        panel.dispatchEvent(new CustomEvent('compare-branch', {
+          detail: { compareRef: 'feature' }, bubbles: true,
+        }));
+        const options = { baseRef: 'main', compareRef: 'feature', rangeDiff: true };
+        panel.dispatchEvent(new CustomEvent('compare-branch', { detail: options, bubbles: true }));
+        expect(opened).to.deep.equal(['feature', options]);
+      } finally {
+        el.remove();
+      }
+    });
+
     it('deep-links every selected commit into the export dialog', async () => {
       const el = shellOnRepo();
       let opened: unknown = null;

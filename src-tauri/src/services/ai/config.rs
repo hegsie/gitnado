@@ -144,6 +144,51 @@ pub struct AiConfig {
     pub key_errors: HashMap<AiProviderType, String>,
 }
 
+/// Map known retired cloud model IDs to their provider's current default so
+/// existing user configs don't keep hitting 404s after a model catalog refresh.
+fn migrate_retired_model(provider: AiProviderType, model: &str) -> Option<&'static str> {
+    let retired = match provider {
+        AiProviderType::Anthropic => matches!(
+            model,
+            "claude-haiku-4-5" | "claude-sonnet-4-20250514" | "claude-sonnet-5" | "claude-opus-4-8"
+        ),
+        AiProviderType::GoogleGemini => matches!(
+            model,
+            "gemini-2.0-flash" | "gemini-2.0-flash-lite" | "gemini-1.5-pro" | "gemini-1.5-flash"
+        ),
+        AiProviderType::GithubCopilot => matches!(
+            model,
+            "o1-preview"
+                | "o1-mini"
+                | "gpt-4o"
+                | "gpt-4o-mini"
+                | "gpt-5.4"
+                | "gpt-5.4-mini"
+                | "gpt-5.4-nano"
+        ),
+        _ => false,
+    };
+    retired.then(|| provider.default_model())
+}
+
+/// Clear saved provider endpoints that point to permanently retired hosts
+/// (such as GitHub Models, retired July 30, 2026) so the provider falls back
+/// to its current default endpoint.
+fn is_retired_endpoint(provider: AiProviderType, endpoint: &str) -> bool {
+    if provider != AiProviderType::GithubCopilot {
+        return false;
+    }
+    reqwest::Url::parse(endpoint.trim())
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|host| {
+                host.eq_ignore_ascii_case("models.inference.ai.azure.com")
+                    || host.eq_ignore_ascii_case("models.github.ai")
+            })
+        })
+        .unwrap_or(false)
+}
+
 impl AiConfig {
     /// Load configuration from disk, with API keys resolved from the OS keyring
     pub fn load(config_dir: &Path) -> Result<Self, String> {
@@ -171,6 +216,20 @@ impl AiConfig {
         let mut migrated = false;
         let mut migration_error = None;
         for (provider, settings) in config.providers.iter_mut() {
+            if settings
+                .endpoint
+                .as_deref()
+                .is_some_and(|ep| is_retired_endpoint(*provider, ep))
+            {
+                settings.endpoint = None;
+                migrated = true;
+            }
+            if let Some(ref model) = settings.model {
+                if let Some(replacement) = migrate_retired_model(*provider, model) {
+                    settings.model = Some(replacement.to_string());
+                    migrated = true;
+                }
+            }
             if !provider.requires_api_key() {
                 if settings.api_key.take().is_some() {
                     // This provider cannot use API keys. Drop any legacy value
@@ -208,6 +267,15 @@ impl AiConfig {
                         settings.api_key = None;
                     }
                 },
+            }
+        }
+
+        for route in config.task_routes.values_mut() {
+            if let Some(ref model) = route.model {
+                if let Some(replacement) = migrate_retired_model(route.provider, model) {
+                    route.model = Some(replacement.to_string());
+                    migrated = true;
+                }
             }
         }
 
@@ -254,6 +322,70 @@ impl AiConfig {
 pub(crate) mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_config_migrates_retired_cloud_models_on_load() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_dir = temp_dir.path();
+        let raw = r#"{
+            "activeProvider": "anthropic",
+            "providers": {
+                "anthropic": { "enabled": true, "model": "claude-haiku-4-5" },
+                "google_gemini": { "enabled": true, "model": "gemini-2.0-flash" },
+                "github_copilot": { "enabled": true, "endpoint": "https://models.inference.ai.azure.com", "model": "gpt-4o" },
+                "open_ai": { "enabled": true, "model": "gpt-5.4-mini" }
+            },
+            "taskRoutes": {
+                "fast_text": { "provider": "google_gemini", "model": "gemini-1.5-flash" },
+                "code_review": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" },
+                "reasoning_merge": { "provider": "github_copilot", "model": "gpt-4o-mini" }
+            }
+        }"#;
+        std::fs::write(config_dir.join(CONFIG_FILE), raw).unwrap();
+
+        let store = MemorySecretStore::default();
+        let loaded = AiConfig::load_with(config_dir, &store).unwrap();
+        assert_eq!(
+            loaded.providers[&AiProviderType::Anthropic]
+                .model
+                .as_deref(),
+            Some(AiProviderType::Anthropic.default_model())
+        );
+        assert_eq!(
+            loaded.providers[&AiProviderType::GoogleGemini]
+                .model
+                .as_deref(),
+            Some(AiProviderType::GoogleGemini.default_model())
+        );
+        assert_eq!(
+            loaded.providers[&AiProviderType::GithubCopilot]
+                .model
+                .as_deref(),
+            Some(AiProviderType::GithubCopilot.default_model())
+        );
+        assert_eq!(
+            loaded.providers[&AiProviderType::GithubCopilot].endpoint,
+            None
+        );
+        assert_eq!(
+            loaded.providers[&AiProviderType::OpenAi].model.as_deref(),
+            Some("gpt-5.4-mini")
+        );
+        assert_eq!(
+            loaded.task_routes[&AiTaskTier::FastText].model.as_deref(),
+            Some(AiProviderType::GoogleGemini.default_model())
+        );
+        assert_eq!(
+            loaded.task_routes[&AiTaskTier::CodeReview].model.as_deref(),
+            Some(AiProviderType::Anthropic.default_model())
+        );
+        assert_eq!(
+            loaded.task_routes[&AiTaskTier::ReasoningMerge]
+                .model
+                .as_deref(),
+            Some(AiProviderType::GithubCopilot.default_model())
+        );
+    }
 
     #[test]
     fn test_config_save_and_load() {
@@ -523,5 +655,53 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join(CONFIG_FILE), "{not json").unwrap();
         let err = AiConfig::load_with(dir.path(), &MemorySecretStore::default()).unwrap_err();
         assert!(matches!(err, ConfigLoadError::Parse(_)));
+    }
+
+    #[test]
+    fn test_retired_copilot_endpoints_and_models_migrate() {
+        for retired_ep in [
+            "https://models.inference.ai.azure.com",
+            "https://models.inference.ai.azure.com/",
+            "https://models.github.ai",
+            "https://models.github.ai/inference",
+            "https://models.github.ai/orgs/acme/inference?api-version=2026",
+        ] {
+            assert!(
+                is_retired_endpoint(AiProviderType::GithubCopilot, retired_ep),
+                "expected retired endpoint to match: {retired_ep}"
+            );
+        }
+        assert!(!is_retired_endpoint(
+            AiProviderType::GithubCopilot,
+            "https://api.githubcopilot.com"
+        ));
+        assert!(!is_retired_endpoint(
+            AiProviderType::OpenAi,
+            "https://models.github.ai/inference"
+        ));
+
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            r#"{"activeProvider":"github_copilot","providers":{"github_copilot":{"enabled":true,"endpoint":"https://models.github.ai/inference","model":"gpt-5.4-mini"}}}"#,
+        )
+        .unwrap();
+        let config = AiConfig::load_with(dir.path(), &MemorySecretStore::default()).unwrap();
+        let gh = &config.providers[&AiProviderType::GithubCopilot];
+        assert!(gh.endpoint.is_none());
+        assert_eq!(gh.model.as_deref(), Some("gpt-6-luna"));
+
+        for old_model in [
+            "gpt-5.4",
+            "gpt-5.4-mini",
+            "gpt-5.4-nano",
+            "gpt-4o",
+            "o1-mini",
+        ] {
+            assert_eq!(
+                migrate_retired_model(AiProviderType::GithubCopilot, old_model),
+                Some("gpt-6-luna")
+            );
+        }
     }
 }

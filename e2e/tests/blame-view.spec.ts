@@ -2,9 +2,9 @@ import { test, expect } from '@playwright/test';
 import { setupOpenRepository } from '../fixtures/tauri-mock';
 import {
   startCommandCaptureWithMocks,
+  findCommand,
   injectCommandError,
   openAppDialog,
-  findCommand,
 } from '../fixtures/test-helpers';
 
 /**
@@ -76,6 +76,8 @@ async function openBlameView(page: import('@playwright/test').Page): Promise<voi
   await startCommandCaptureWithMocks(page, {
     get_file_blame: BLAME_MOCK_DATA,
     get_line_history: [{ oid: 'abc123456', author: 'Alice', date: '2025-01-01', subject: 'Initial change', patch: '+line' }],
+    get_file_blame_ignoring_revisions: BLAME_MOCK_DATA,
+    add_blame_ignored_revision: true,
   });
 
   // Show the blame view. blameFile/blameCommitOid are still app-shell fields
@@ -178,6 +180,19 @@ test.describe('Blame View', () => {
     expect(calls.at(-1)?.args).toMatchObject({
       filePath: 'src/main.ts', source: 'worktree', revision: null, startLine: 3, endLine: 3,
     });
+  });
+
+  test('toggles ignored revisions and adds a commit from the context menu', async ({ page }) => {
+    await openBlameView(page);
+    const toggle = page.locator('gn-blame-view .ignore-revisions-toggle input');
+    await toggle.check();
+    await expect.poll(async () => (await findCommand(page, 'get_file_blame_ignoring_revisions')).length).toBe(1);
+    await page.locator('gn-blame-view .blame-line').first().click({ button: 'right' });
+    await page.locator('gn-blame-view .blame-ignore-menu-item').click();
+    await expect.poll(async () => (await findCommand(page, 'add_blame_ignored_revision')).length).toBe(1);
+    const calls = await findCommand(page, 'add_blame_ignored_revision');
+    expect(calls[0].args).toMatchObject({ commitOid: 'abc123def456' });
+    await expect(page.locator('gn-blame-view .ignore-revisions-toggle input')).toBeChecked();
   });
 
   test('context menu contains "Show commit details" option', async ({ page }) => {

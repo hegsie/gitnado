@@ -21,7 +21,7 @@ let mockInvoke: MockInvoke = () => Promise.resolve(null);
 };
 
 // ── Imports (after Tauri mock) ─────────────────────────────────────────────
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import type { DiffFile, DiffHunk, DiffLine, StatusEntry } from '../../../types/git.types.ts';
 import type { GnDiffView } from '../gn-diff-view.ts';
 
@@ -3506,6 +3506,32 @@ describe('gn-diff-view', () => {
 
       expect([...view.selectedLines]).to.have.members(['0-2', '0-4']);
       expect(findCommands('stage_hunk').length).to.equal(0);
+    });
+  });
+
+  describe('external diff tool refresh on settings-changed', () => {
+    it('re-checks diff tool availability when settings-changed fires while mounted', async () => {
+      let checks = 0;
+      let configured = false;
+      mockInvoke = async (command: string) => {
+        if (command === 'get_diff_tool') {
+          checks++;
+          return configured ? { tool: 'meld', cmd: null } : { tool: null, cmd: null };
+        }
+        return null;
+      };
+      const el = await fixture<GnDiffView>(html`<gn-diff-view .repositoryPath=${REPO_PATH}></gn-diff-view>`);
+      await el.updateComplete;
+      await waitUntil(() => checks >= 1, 'initial diff tool check completed');
+      expect((el as unknown as { hasDiffTool: boolean }).hasDiffTool).to.be.false;
+
+      configured = true;
+      window.dispatchEvent(new CustomEvent('settings-changed'));
+      await waitUntil(
+        () => (el as unknown as { hasDiffTool: boolean }).hasDiffTool === true,
+        'diff tool availability refreshed after settings-changed',
+      );
+      expect((el as unknown as { hasDiffTool: boolean }).hasDiffTool).to.be.true;
     });
   });
 

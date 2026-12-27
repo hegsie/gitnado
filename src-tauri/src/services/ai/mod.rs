@@ -48,7 +48,7 @@ impl AiProviderType {
             AiProviderType::LmStudio => "LM Studio",
             AiProviderType::OpenAi => "OpenAI",
             AiProviderType::Anthropic => "Anthropic Claude",
-            AiProviderType::GithubCopilot => "GitHub Models",
+            AiProviderType::GithubCopilot => "GitHub Copilot",
             AiProviderType::GoogleGemini => "Google Gemini",
             AiProviderType::LocalInference => "Local AI (Embedded)",
         }
@@ -60,7 +60,7 @@ impl AiProviderType {
             AiProviderType::LmStudio => "http://localhost:1234/v1",
             AiProviderType::OpenAi => "https://api.openai.com/v1",
             AiProviderType::Anthropic => "https://api.anthropic.com",
-            AiProviderType::GithubCopilot => "https://models.inference.ai.azure.com",
+            AiProviderType::GithubCopilot => "https://api.githubcopilot.com",
             AiProviderType::GoogleGemini => "https://generativelanguage.googleapis.com",
             AiProviderType::LocalInference => "",
         }
@@ -80,12 +80,12 @@ impl AiProviderType {
 
     pub fn default_model(&self) -> &'static str {
         match self {
-            AiProviderType::Ollama => "llama3.2",
+            AiProviderType::Ollama => "qwen3:4b",
             AiProviderType::LmStudio => "local-model",
-            AiProviderType::OpenAi => "gpt-4o-mini",
-            AiProviderType::Anthropic => "claude-haiku-4-5",
-            AiProviderType::GithubCopilot => "gpt-4o",
-            AiProviderType::GoogleGemini => "gemini-2.0-flash",
+            AiProviderType::OpenAi => "gpt-5.4-mini",
+            AiProviderType::Anthropic => "claude-haiku-5-5",
+            AiProviderType::GithubCopilot => "gpt-6-luna",
+            AiProviderType::GoogleGemini => "gemini-3.5-flash-lite",
             AiProviderType::LocalInference => "local",
         }
     }
@@ -182,6 +182,16 @@ pub trait AiProvider: Send + Sync {
 
     /// Check if the provider is available (e.g., service is running)
     async fn is_available(&self) -> bool;
+
+    /// Actively verify credentials and connectivity when the user clicks Test.
+    ///
+    /// Defaults to [`is_available`], which already probes local servers and
+    /// OpenAI-compatible endpoints. Cloud providers whose `is_available` only
+    /// checks local key presence override this to perform a lightweight
+    /// authenticated probe.
+    async fn verify_connection(&self) -> Result<bool, String> {
+        Ok(self.is_available().await)
+    }
 
     /// List available models from the provider
     async fn list_models(&self) -> Result<Vec<String>, String>;
@@ -512,7 +522,7 @@ pub struct AiService {
     /// a legacy plaintext key still on disk is not overwritten and lost. The
     /// parsed non-secret settings remain in `config` for the UI.
     secret_error: Option<String>,
-    providers: HashMap<AiProviderType, Box<dyn AiProvider>>,
+    providers: HashMap<AiProviderType, std::sync::Arc<dyn AiProvider>>,
     /// Shared reference to the local inference provider (for loading models)
     local_provider: LocalInferenceProvider,
     /// Shared local AI state for lazy model loading
@@ -570,7 +580,7 @@ impl AiService {
                 .unwrap_or_else(|| AiProviderType::Ollama.default_endpoint().to_string()),
         );
         self.providers
-            .insert(AiProviderType::Ollama, Box::new(ollama));
+            .insert(AiProviderType::Ollama, std::sync::Arc::new(ollama));
 
         // LM Studio provider (OpenAI compatible)
         let lm_settings = self
@@ -588,7 +598,7 @@ impl AiService {
             None, // No API key for local
         );
         self.providers
-            .insert(AiProviderType::LmStudio, Box::new(lm_studio));
+            .insert(AiProviderType::LmStudio, std::sync::Arc::new(lm_studio));
 
         // OpenAI provider
         let openai_settings = self
@@ -606,7 +616,7 @@ impl AiService {
             openai_settings.api_key,
         );
         self.providers
-            .insert(AiProviderType::OpenAi, Box::new(openai));
+            .insert(AiProviderType::OpenAi, std::sync::Arc::new(openai));
 
         // Anthropic provider
         let anthropic_settings = self
@@ -622,7 +632,7 @@ impl AiService {
             anthropic_settings.api_key,
         );
         self.providers
-            .insert(AiProviderType::Anthropic, Box::new(anthropic));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(anthropic));
 
         // GitHub Copilot provider
         let copilot_settings = self
@@ -638,7 +648,7 @@ impl AiService {
             copilot_settings.api_key,
         );
         self.providers
-            .insert(AiProviderType::GithubCopilot, Box::new(copilot));
+            .insert(AiProviderType::GithubCopilot, std::sync::Arc::new(copilot));
 
         // Google Gemini provider
         let gemini_settings = self
@@ -654,12 +664,12 @@ impl AiService {
             gemini_settings.api_key,
         );
         self.providers
-            .insert(AiProviderType::GoogleGemini, Box::new(gemini));
+            .insert(AiProviderType::GoogleGemini, std::sync::Arc::new(gemini));
 
         // Local inference provider — reuse shared instance to preserve loaded engine
         self.providers.insert(
             AiProviderType::LocalInference,
-            Box::new(self.local_provider.clone()),
+            std::sync::Arc::new(self.local_provider.clone()),
         );
     }
 
@@ -692,7 +702,64 @@ impl AiService {
     /// at all (the embedded model) never leaves the machine and stays usable
     /// with offline mode on — that is the whole point of running one.
     pub fn provider_network_allowed(&self, provider_type: AiProviderType) -> bool {
-        crate::services::security::endpoint_allowed(&self.endpoint_for(provider_type))
+        let endpoint = self.endpoint_for(provider_type);
+        if !crate::services::security::endpoint_allowed(&endpoint) {
+            return false;
+        }
+        if provider_type == AiProviderType::GithubCopilot
+            && providers::github_copilot::uses_github_token_exchange(&endpoint)
+        {
+            return crate::services::security::endpoint_allowed(
+                providers::github_copilot::COPILOT_TOKEN_EXCHANGE_URL,
+            );
+        }
+        true
+    }
+
+    /// Guard every outbound endpoint required for `provider_type` at `endpoint`.
+    pub(crate) fn guard_provider_endpoints(
+        provider_type: AiProviderType,
+        endpoint: &str,
+    ) -> crate::error::Result<()> {
+        crate::services::security::guard_endpoint(endpoint)?;
+        if provider_type == AiProviderType::GithubCopilot
+            && providers::github_copilot::uses_github_token_exchange(endpoint)
+        {
+            crate::services::security::guard_endpoint(
+                providers::github_copilot::COPILOT_TOKEN_EXCHANGE_URL,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Guard every outbound endpoint required for the provider serving `tier`
+    /// (explicit task route if set, else the active provider).
+    pub fn guard_tier_network(&self, tier: AiTaskTier) -> crate::error::Result<()> {
+        let provider_type = self
+            .config
+            .task_routes
+            .get(&tier)
+            .map(|r| r.provider)
+            .or(self.config.active_provider);
+        if let Some(pt) = provider_type {
+            let endpoint = self.endpoint_for(pt);
+            Self::guard_provider_endpoints(pt, &endpoint)?;
+        }
+        Ok(())
+    }
+
+    /// Return the specific endpoint that security settings are blocking for `provider_type`.
+    fn blocked_endpoint_for(&self, provider_type: AiProviderType) -> String {
+        let endpoint = self.endpoint_for(provider_type);
+        if !crate::services::security::endpoint_allowed(&endpoint) {
+            return endpoint;
+        }
+        if provider_type == AiProviderType::GithubCopilot
+            && providers::github_copilot::uses_github_token_exchange(&endpoint)
+        {
+            return providers::github_copilot::COPILOT_TOKEN_EXCHANGE_URL.to_string();
+        }
+        endpoint
     }
 
     /// The endpoint of the provider chosen in Settings, or `None` when nothing
@@ -731,18 +798,17 @@ impl AiService {
         tier: AiTaskTier,
         route: Option<AiTaskRoute>,
     ) -> Result<(), String> {
-        self.ensure_config_save_allowed()?;
-        let mut updated = self.config.clone();
+        let mut candidate = self.config.clone();
         match route {
             Some(r) => {
-                updated.task_routes.insert(tier, r);
+                candidate.task_routes.insert(tier, r);
             }
             None => {
-                updated.task_routes.remove(&tier);
+                candidate.task_routes.remove(&tier);
             }
         }
-        updated.save(&self.config_dir)?;
-        self.config = updated;
+        self.persist_config(&candidate)?;
+        self.config = candidate;
         Ok(())
     }
 
@@ -825,9 +891,11 @@ impl AiService {
 
     /// Set the active provider
     pub fn set_active_provider(&mut self, provider_type: AiProviderType) -> Result<(), String> {
-        self.ensure_config_save_allowed()?;
-        self.config.active_provider = Some(provider_type);
-        self.save_config()
+        let mut candidate = self.config.clone();
+        candidate.active_provider = Some(provider_type);
+        self.persist_config(&candidate)?;
+        self.config = candidate;
+        Ok(())
     }
 
     /// Set API key for a provider
@@ -842,6 +910,26 @@ impl AiService {
         let api_key = api_key.filter(|k| !k.trim().is_empty());
         let has_key = api_key.is_some();
 
+        // Build and persist config candidate before committing live state,
+        // keeping the keyring write first so keyring failures touch nothing.
+        let mut candidate = self.config.clone();
+        candidate.key_errors.remove(&provider_type);
+        let settings = candidate.providers.entry(provider_type).or_default();
+        settings.api_key = api_key.clone();
+
+        // Auto-select this provider if none is active and a key was provided
+        if has_key && candidate.active_provider.is_none() {
+            candidate.active_provider = Some(provider_type);
+        }
+
+        // Capture prior keyring state so a config persistence failure rolls back
+        // the keyring mutation cleanly instead of leaving keyring/config split-brain.
+        let prev_key = self
+            .config
+            .providers
+            .get(&provider_type)
+            .and_then(|s| s.api_key.clone());
+
         // Keyring first: if it fails, nothing changes and the error is surfaced.
         let account = api_key_account(provider_type);
         match &api_key {
@@ -850,18 +938,24 @@ impl AiService {
         }
         .map_err(|e| format!("Failed to update the API key in the OS keyring: {}", e))?;
 
-        self.config.key_errors.remove(&provider_type);
-        let settings = self.config.providers.entry(provider_type).or_default();
-        settings.api_key = api_key;
-
-        // Auto-select this provider if none is active and a key was provided
-        if has_key && self.config.active_provider.is_none() {
-            self.config.active_provider = Some(provider_type);
+        if let Err(err) = self.persist_config(&candidate) {
+            let rollback = match &prev_key {
+                Some(old) => self.secrets.set(&account, old),
+                None if api_key.is_some() => self.secrets.delete(&account),
+                None => Ok(()),
+            };
+            if let Err(rb_err) = rollback {
+                return Err(format!(
+                    "{}; additionally failed to roll back OS keyring: {}",
+                    err, rb_err
+                ));
+            }
+            return Err(err);
         }
-
+        self.config = candidate;
         // Reinitialize providers to pick up new key
         self.init_providers();
-        self.save_config()
+        Ok(())
     }
 
     /// Set the model for a provider
@@ -870,10 +964,11 @@ impl AiService {
         provider_type: AiProviderType,
         model: Option<String>,
     ) -> Result<(), String> {
-        self.ensure_config_save_allowed()?;
-        let settings = self.config.providers.entry(provider_type).or_default();
-        settings.model = model;
-        self.save_config()
+        let mut candidate = self.config.clone();
+        candidate.providers.entry(provider_type).or_default().model = model;
+        self.persist_config(&candidate)?;
+        self.config = candidate;
+        Ok(())
     }
 
     /// Set custom endpoint for a provider
@@ -882,13 +977,17 @@ impl AiService {
         provider_type: AiProviderType,
         endpoint: Option<String>,
     ) -> Result<(), String> {
-        self.ensure_config_save_allowed()?;
-        let settings = self.config.providers.entry(provider_type).or_default();
-        settings.endpoint = endpoint;
-
+        let mut candidate = self.config.clone();
+        candidate
+            .providers
+            .entry(provider_type)
+            .or_default()
+            .endpoint = endpoint;
+        self.persist_config(&candidate)?;
+        self.config = candidate;
         // Reinitialize providers to use new endpoint
         self.init_providers();
-        self.save_config()
+        Ok(())
     }
 
     /// Set the shared local AI state reference for lazy model loading.
@@ -984,6 +1083,21 @@ impl AiService {
             .any(|m| m.status == local::model_manager::ModelStatus::Downloaded)
     }
 
+    async fn loadable_local_model_name(&self) -> Option<String> {
+        if let Some(loaded) = self.get_loaded_model_name().await {
+            return Some(loaded);
+        }
+        let local_state = self.local_ai_state.as_ref()?;
+        let local = local_state.read().await;
+        local
+            .model_manager
+            .list_downloaded()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|m| m.status == local::model_manager::ModelStatus::Downloaded)
+            .map(|m| m.display_name)
+    }
+
     /// True when local inference is the provider a request would be served by:
     /// it is the choice made in Settings, or nothing has been chosen and the
     /// scan below tries local inference first.
@@ -1004,21 +1118,63 @@ impl AiService {
     /// chosen in Settings is never substituted, so a downloaded model does not
     /// make some other unavailable choice work.
     pub async fn unavailable_reason(&self) -> Option<String> {
-        match self.resolve_provider().await {
-            Ok(_) => None,
-            Err(reason) => {
-                if self.local_inference_would_serve() && self.has_loadable_local_model().await {
-                    None
-                } else {
-                    Some(reason)
-                }
-            }
+        if self.local_inference_would_serve()
+            && self.provider_network_allowed(AiProviderType::LocalInference)
+            && self.has_loadable_local_model().await
+        {
+            return None;
         }
+        self.resolve_provider_inner(false).await.err()
     }
 
     /// Whether an AI request would succeed right now.
     pub async fn has_available_provider(&self) -> bool {
         self.unavailable_reason().await.is_none()
+    }
+
+    /// Why an AI request for `tier` would fail right now, or `None` if it would succeed.
+    ///
+    /// Respects any explicit `task_routes` override for `tier` without probing or
+    /// loading the unrelated global `active_provider`. Availability checks never
+    /// lazily load a local GGUF model (reserving loading for actual inference so
+    /// explicit Unload stays unloaded).
+    pub async fn unavailable_reason_for_tier(&self, tier: AiTaskTier) -> Option<String> {
+        if let Some(route) = self.config.task_routes.get(&tier) {
+            if route.provider == AiProviderType::LocalInference
+                && self.provider_network_allowed(AiProviderType::LocalInference)
+                && self.has_loadable_local_model().await
+            {
+                return None;
+            }
+            return self
+                .resolve_provider_for_tier_inner(tier, false)
+                .await
+                .err();
+        }
+        self.unavailable_reason().await
+    }
+
+    /// Whether an AI request for `tier` would succeed right now.
+    pub async fn has_available_provider_for_tier(&self, tier: AiTaskTier) -> bool {
+        self.unavailable_reason_for_tier(tier).await.is_none()
+    }
+
+    /// Whether a provider has been explicitly chosen for `tier` (either via a
+    /// per-task route or via the global active provider).
+    pub fn has_provider_selected_for_tier(&self, tier: AiTaskTier) -> bool {
+        self.config.task_routes.contains_key(&tier) || self.config.active_provider.is_some()
+    }
+
+    /// Clone a handle to a registered provider so callers can run slow network
+    /// probes (like `verify_connection`) without holding the `AiState` lock.
+    pub fn provider_handle(
+        &self,
+        provider_type: AiProviderType,
+    ) -> Result<std::sync::Arc<dyn AiProvider>, String> {
+        self.providers
+            .get(&provider_type)
+            .cloned()
+            .ok_or_else(|| format!("Provider {:?} not found", provider_type))
     }
 
     /// Resolve the provider that will serve a request, loading the local model
@@ -1035,8 +1191,15 @@ impl AiService {
     /// scan below tries local inference first. The scan across every other
     /// provider applies only when nothing has been chosen.
     pub async fn resolve_provider(&self) -> Result<(&dyn AiProvider, AiProviderType), String> {
+        self.resolve_provider_inner(true).await
+    }
+
+    async fn resolve_provider_inner(
+        &self,
+        lazy_load_local: bool,
+    ) -> Result<(&dyn AiProvider, AiProviderType), String> {
         if let Some(pt) = self.config.active_provider {
-            if pt == AiProviderType::LocalInference {
+            if lazy_load_local && pt == AiProviderType::LocalInference {
                 // Deferred from startup to avoid races; loaded here since the
                 // user chose this provider explicitly.
                 if let Err(e) = self.ensure_local_model_loaded().await {
@@ -1058,7 +1221,7 @@ impl AiService {
                      Turn off offline mode or allowlist its host in Settings > Security, \
                      or select a local provider.",
                     pt.display_name(),
-                    self.endpoint_for(pt)
+                    self.blocked_endpoint_for(pt)
                 ));
             }
 
@@ -1077,8 +1240,10 @@ impl AiService {
         // Nothing chosen — use whatever is reachable. Local inference ranks
         // above every other fallback, so it gets first refusal: load it now,
         // deferred from startup to avoid races.
-        if let Err(e) = self.ensure_local_model_loaded().await {
-            tracing::debug!("Lazy model load skipped: {}", e);
+        if lazy_load_local {
+            if let Err(e) = self.ensure_local_model_loaded().await {
+                tracing::debug!("Lazy model load skipped: {}", e);
+            }
         }
         if let Some(provider) = self.providers.get(&AiProviderType::LocalInference) {
             if provider.is_available().await {
@@ -1120,64 +1285,159 @@ impl AiService {
 
     /// Resolve the provider and model for a specific [`AiTaskTier`].
     ///
-    /// Checks if `config.task_routes` has an override for `tier` whose provider
-    /// is available and permitted by `security::guard_endpoint`, otherwise falls
-    /// back to [`AiService::resolve_provider`].
+    /// When `config.task_routes` explicitly configures a provider for `tier`,
+    /// that route is authoritative and never silently substitutes a different
+    /// provider (preventing e.g. a local-only task route from leaking diffs to
+    /// a cloud default provider). When no override exists for `tier`, delegates
+    /// to [`AiService::resolve_provider`].
     pub async fn resolve_provider_for_tier(
         &self,
         tier: AiTaskTier,
     ) -> Result<(&dyn AiProvider, AiProviderType, Option<String>), String> {
+        self.resolve_provider_for_tier_inner(tier, true).await
+    }
+
+    async fn resolve_provider_for_tier_inner(
+        &self,
+        tier: AiTaskTier,
+        lazy_load_local: bool,
+    ) -> Result<(&dyn AiProvider, AiProviderType, Option<String>), String> {
         if let Some(route) = self.config.task_routes.get(&tier) {
             let pt = route.provider;
-            if pt == AiProviderType::LocalInference {
+            if lazy_load_local && pt == AiProviderType::LocalInference {
                 if let Err(e) = self.ensure_local_model_loaded().await {
                     tracing::debug!("Lazy model load for tier {:?} skipped: {}", tier, e);
                 }
             }
-            if crate::services::security::guard_endpoint(&self.endpoint_for(pt)).is_ok() {
-                if let Some(provider) = self.providers.get(&pt) {
-                    if provider.is_available().await {
-                        let model = route
-                            .model
-                            .clone()
-                            .filter(|m| !m.trim().is_empty())
-                            .or_else(|| {
-                                self.config.providers.get(&pt).and_then(|s| s.model.clone())
-                            });
-                        return Ok((provider.as_ref(), pt, model));
-                    }
+            if !self.provider_network_allowed(pt) {
+                return Err(format!(
+                    "{} is at {}, which your security settings do not allow reaching. \
+                     Turn off offline mode or allowlist its host in Settings > Security, \
+                     or change the task route in Settings.",
+                    pt.display_name(),
+                    self.blocked_endpoint_for(pt)
+                ));
+            }
+            if let Some(provider) = self.providers.get(&pt) {
+                if provider.is_available().await {
+                    let model = route
+                        .model
+                        .clone()
+                        .filter(|m| !m.trim().is_empty())
+                        .or_else(|| self.config.providers.get(&pt).and_then(|s| s.model.clone()));
+                    return Ok((provider.as_ref(), pt, model));
                 }
             }
+
+            let hint = match pt {
+                AiProviderType::LocalInference => {
+                    "Please download and load a model in Settings > Local AI, or change this task route in Settings."
+                }
+                _ if pt.requires_api_key() => {
+                    "Please check its API key in Settings, or change this task route in Settings."
+                }
+                _ => {
+                    "Please make sure it is running, or change this task route in Settings."
+                }
+            };
+            return Err(format!(
+                "{} (routed for this task) is not available. {}",
+                pt.display_name(),
+                hint
+            ));
         }
 
-        let (provider, pt) = self.resolve_provider().await?;
+        let (provider, pt) = self.resolve_provider_inner(lazy_load_local).await?;
         let model = self.config.providers.get(&pt).and_then(|s| s.model.clone());
         Ok((provider, pt, model))
+    }
+
+    async fn resolve_ledger_model_name(
+        &self,
+        provider_type: AiProviderType,
+        model_override: Option<&str>,
+    ) -> String {
+        if provider_type == AiProviderType::LocalInference {
+            return self
+                .get_loaded_model_name()
+                .await
+                .unwrap_or_else(|| provider_type.default_model().to_string());
+        }
+        model_override
+            .map(str::to_string)
+            .unwrap_or_else(|| provider_type.default_model().to_string())
+    }
+
+    /// Execute `op` while preventing concurrent local-model loads from starting,
+    /// returning an error if a local model load is currently in progress.
+    pub async fn run_while_local_model_not_loading<T, F>(&self, op: F) -> Result<T, String>
+    where
+        F: FnOnce() -> Result<T, String>,
+    {
+        self.local_provider.run_while_not_loading(op).await
+    }
+
+    /// Endpoint that a request for `tier` will target, preferring any explicit
+    /// per-task route over the global `active_provider`.
+    pub fn endpoint_for_tier(&self, tier: AiTaskTier) -> Option<String> {
+        if let Some(route) = self.config.task_routes.get(&tier) {
+            return Some(self.endpoint_for(route.provider));
+        }
+        self.active_provider_endpoint()
     }
 
     /// Return privacy & routing badge information for the active route (or for
     /// a specific task tier if `tier` is provided).
     pub async fn active_route_info(&self, tier: Option<AiTaskTier>) -> Option<AiPrivacyBadgeInfo> {
-        let (pt, model_opt) = match tier {
-            Some(t) => {
-                let (_provider, pt, model) = self.resolve_provider_for_tier(t).await.ok()?;
-                (pt, model)
+        if let Some(t) = tier {
+            if let Some(route) = self.config.task_routes.get(&t) {
+                if route.provider == AiProviderType::LocalInference {
+                    if !self.provider_network_allowed(AiProviderType::LocalInference) {
+                        return None;
+                    }
+                    let model = self.loadable_local_model_name().await?;
+                    return Some(AiPrivacyBadgeInfo {
+                        provider_type: AiProviderType::LocalInference,
+                        provider_name: AiProviderType::LocalInference.display_name().to_string(),
+                        model,
+                        is_local: true,
+                        tier,
+                    });
+                }
+                let (_provider, pt, model_opt) =
+                    self.resolve_provider_for_tier_inner(t, false).await.ok()?;
+                let model = self
+                    .resolve_ledger_model_name(pt, model_opt.as_deref())
+                    .await;
+                return Some(AiPrivacyBadgeInfo {
+                    provider_type: pt,
+                    provider_name: pt.display_name().to_string(),
+                    model,
+                    is_local: self.is_local_provider(pt),
+                    tier,
+                });
             }
-            None => {
-                let (_provider, pt) = self.resolve_provider().await.ok()?;
-                let model = self.config.providers.get(&pt).and_then(|s| s.model.clone());
-                (pt, model)
-            }
-        };
+        }
 
-        let model = if pt == AiProviderType::LocalInference {
-            self.get_loaded_model_name()
-                .await
-                .or(model_opt)
-                .unwrap_or_else(|| pt.default_model().to_string())
-        } else {
-            model_opt.unwrap_or_else(|| pt.default_model().to_string())
-        };
+        if self.local_inference_would_serve()
+            && self.provider_network_allowed(AiProviderType::LocalInference)
+        {
+            if let Some(model) = self.loadable_local_model_name().await {
+                return Some(AiPrivacyBadgeInfo {
+                    provider_type: AiProviderType::LocalInference,
+                    provider_name: AiProviderType::LocalInference.display_name().to_string(),
+                    model,
+                    is_local: true,
+                    tier,
+                });
+            }
+        }
+
+        let (_provider, pt) = self.resolve_provider_inner(false).await.ok()?;
+        let model_opt = self.config.providers.get(&pt).and_then(|s| s.model.clone());
+        let model = self
+            .resolve_ledger_model_name(pt, model_opt.as_deref())
+            .await;
 
         Some(AiPrivacyBadgeInfo {
             provider_type: pt,
@@ -1188,10 +1448,10 @@ impl AiService {
         })
     }
 
-    /// Save configuration to disk
-    fn save_config(&self) -> Result<(), String> {
+    /// Save a candidate configuration to disk without mutating live state on error
+    fn persist_config(&self, config: &AiConfig) -> Result<(), String> {
         self.ensure_config_save_allowed()?;
-        self.config.save(&self.config_dir)
+        config.save(&self.config_dir)
     }
 
     fn ensure_config_save_allowed(&self) -> Result<(), String> {
@@ -1201,14 +1461,14 @@ impl AiService {
         Ok(())
     }
 
-    /// Test if a provider is available
+    /// Test if a provider is available and its credentials are valid
     pub async fn test_provider(&self, provider_type: AiProviderType) -> Result<bool, String> {
         let provider = self
             .providers
             .get(&provider_type)
             .ok_or_else(|| format!("Provider {:?} not found", provider_type))?;
 
-        Ok(provider.is_available().await)
+        provider.verify_connection().await
     }
 
     /// Generate a commit message using the active (or `FastText` tier) provider
@@ -1232,9 +1492,9 @@ impl AiService {
             diff
         };
 
-        let model_name = model_override
-            .clone()
-            .unwrap_or_else(|| provider_type.default_model().to_string());
+        let model_name = self
+            .resolve_ledger_model_name(provider_type, model_override.as_deref())
+            .await;
         let is_local = self.is_local_provider(provider_type);
         let prompt_bytes = COMMIT_MESSAGE_PROMPT.len() + truncated_diff.len();
         let start = std::time::Instant::now();
@@ -1295,9 +1555,9 @@ impl AiService {
         let (provider, provider_type, model_override) =
             self.resolve_provider_for_tier(tier).await?;
 
-        let model_name = model_override
-            .clone()
-            .unwrap_or_else(|| provider_type.default_model().to_string());
+        let model_name = self
+            .resolve_ledger_model_name(provider_type, model_override.as_deref())
+            .await;
         let is_local = self.is_local_provider(provider_type);
         let prompt_bytes = system_prompt.len() + user_prompt.len();
         let start = std::time::Instant::now();
@@ -1489,6 +1749,92 @@ mod tests {
         assert_eq!(truncate_at_char_boundary(s, 6), "ab🎉");
     }
 
+    #[tokio::test]
+    async fn test_provider_handle_allows_concurrent_ai_state_write_during_verify() {
+        let _guard = crate::services::security::test_support::no_policy();
+        use std::sync::Arc;
+        use tokio::sync::{Notify, RwLock};
+
+        struct BlockingVerifyProvider {
+            entered: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl AiProvider for BlockingVerifyProvider {
+            fn provider_type(&self) -> AiProviderType {
+                AiProviderType::OpenAi
+            }
+            fn name(&self) -> &str {
+                "BlockingMock"
+            }
+            async fn is_available(&self) -> bool {
+                true
+            }
+            async fn verify_connection(&self) -> Result<bool, String> {
+                self.entered.notify_one();
+                self.release.notified().await;
+                Ok(true)
+            }
+            async fn list_models(&self) -> Result<Vec<String>, String> {
+                Ok(vec![])
+            }
+            async fn generate_commit_message(
+                &self,
+                _diff: &str,
+                _model: Option<&str>,
+            ) -> Result<GeneratedCommitMessage, String> {
+                unreachable!()
+            }
+            async fn generate_text(
+                &self,
+                _system: &str,
+                _user: &str,
+                _model: Option<&str>,
+                _max_tokens: Option<u32>,
+            ) -> Result<String, String> {
+                unreachable!()
+            }
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let mut svc =
+            AiService::new_with_store(dir.path().to_path_buf(), Arc::new(KeyringSecretStore));
+        svc.providers.insert(
+            AiProviderType::OpenAi,
+            Arc::new(BlockingVerifyProvider {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        );
+        let state: AiState = Arc::new(RwLock::new(svc));
+
+        // Invoke the production test_ai_provider_in path directly so any regression
+        // that holds the AiState read lock across verify_connection().await fails this test.
+        let state_for_verify = state.clone();
+        let verify_task = tokio::spawn(async move {
+            crate::commands::ai::test_ai_provider_in(&state_for_verify, AiProviderType::OpenAi)
+                .await
+                .unwrap()
+        });
+
+        entered.notified().await;
+
+        // While verify_connection() is actively awaiting network I/O, AiState::write() must succeed immediately
+        let write_result =
+            tokio::time::timeout(std::time::Duration::from_millis(200), state.write()).await;
+        assert!(
+            write_result.is_ok(),
+            "AiState write lock must not be blocked while verify_connection() is in flight"
+        );
+        drop(write_result);
+
+        release.notify_one();
+        assert!(verify_task.await.unwrap());
+    }
+
     #[test]
     fn test_truncate_at_char_boundary_returns_short_input_unchanged() {
         assert_eq!(truncate_at_char_boundary("abc", 10), "abc");
@@ -1633,7 +1979,7 @@ mod tests {
             .unwrap();
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let result = service
             .generate_commit_message("diff --git a/a b/a".to_string())
@@ -1658,7 +2004,7 @@ mod tests {
             .unwrap();
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let result = service.generate_text("sys", "user", Some(100)).await;
 
@@ -1706,7 +2052,7 @@ mod tests {
             .unwrap();
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let err = service
             .generate_commit_message("diff --git a/a b/a".to_string())
@@ -1736,7 +2082,7 @@ mod tests {
         // ...while a stale cloud key is still configured behind it.
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let err = service
             .generate_commit_message("diff --git a/a b/a".to_string())
@@ -2044,7 +2390,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_task_route_override_and_fallback() {
+    async fn test_task_route_override_and_refusal() {
         let _policy = no_policy();
         let dir = tempfile::tempdir().unwrap();
         let mut service = test_service(&dir);
@@ -2058,7 +2404,7 @@ mod tests {
                 AiTaskTier::FastText,
                 Some(AiTaskRoute {
                     provider: AiProviderType::GoogleGemini,
-                    model: Some("gemini-2.5-flash".to_string()),
+                    model: Some("gemini-4-neon".to_string()),
                 }),
             )
             .unwrap();
@@ -2068,36 +2414,212 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pt_fast, AiProviderType::GoogleGemini);
-        assert_eq!(model_fast.as_deref(), Some("gemini-2.5-flash"));
+        assert_eq!(model_fast.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(
+            service.endpoint_for_tier(AiTaskTier::FastText).as_deref(),
+            Some(AiProviderType::GoogleGemini.default_endpoint())
+        );
 
-        // CodeReview has no override, so it falls back to active provider (Anthropic)
+        // CodeReview has no override, so it uses active provider (Anthropic)
         let (_, pt_review, _) = service
             .resolve_provider_for_tier(AiTaskTier::CodeReview)
             .await
             .unwrap();
         assert_eq!(pt_review, AiProviderType::Anthropic);
+        assert_eq!(
+            service.endpoint_for_tier(AiTaskTier::CodeReview).as_deref(),
+            Some(AiProviderType::Anthropic.default_endpoint())
+        );
 
-        // If the routed provider for ReasoningMerge is unavailable, it falls back to active provider
+        // An explicitly routed provider that is unavailable MUST refuse rather
+        // than silently falling back to the global default (especially preventing
+        // local-only task routes from silently leaking diffs to a cloud provider).
         service
             .set_task_route(
                 AiTaskTier::ReasoningMerge,
                 Some(AiTaskRoute {
-                    provider: AiProviderType::OpenAi, // no API key configured
+                    provider: AiProviderType::LocalInference,
                     model: None,
                 }),
             )
             .unwrap();
-        let (_, pt_merge, _) = service
+        let err = match service
             .resolve_provider_for_tier(AiTaskTier::ReasoningMerge)
             .await
+        {
+            Ok((_, pt, _)) => panic!("expected refusal, got {:?}", pt),
+            Err(e) => e,
+        };
+        assert!(err.contains("Local AI (Embedded)"));
+        assert!(err.contains("Settings > Local AI"));
+
+        // API-key provider routed for a tier without a key refuses with key hint
+        service
+            .set_task_route(
+                AiTaskTier::ReasoningMerge,
+                Some(AiTaskRoute {
+                    provider: AiProviderType::OpenAi,
+                    model: None,
+                }),
+            )
             .unwrap();
-        assert_eq!(pt_merge, AiProviderType::Anthropic);
+        let api_err = match service
+            .resolve_provider_for_tier(AiTaskTier::ReasoningMerge)
+            .await
+        {
+            Ok((_, pt, _)) => panic!("expected refusal, got {:?}", pt),
+            Err(e) => e,
+        };
+        assert!(api_err.contains("OpenAI"));
+        assert!(api_err.contains("API key"));
+
+        // Local server provider (Ollama) routed for a tier when unreachable refuses with running hint
+        service
+            .set_endpoint(
+                AiProviderType::Ollama,
+                Some("http://127.0.0.1:1".to_string()),
+            )
+            .unwrap();
+        service
+            .set_task_route(
+                AiTaskTier::ReasoningMerge,
+                Some(AiTaskRoute {
+                    provider: AiProviderType::Ollama,
+                    model: None,
+                }),
+            )
+            .unwrap();
+        let local_err = match service
+            .resolve_provider_for_tier(AiTaskTier::ReasoningMerge)
+            .await
+        {
+            Ok((_, pt, _)) => panic!("expected refusal, got {:?}", pt),
+            Err(e) => e,
+        };
+        assert!(local_err.contains("Ollama"));
+        assert!(local_err.contains("running"));
+
+        // Cloud task route blocked by offline mode refuses with security explanation
+        drop(_policy);
+        let _offline = crate::services::security::test_support::offline();
+        let blocked_err = match service
+            .resolve_provider_for_tier(AiTaskTier::FastText)
+            .await
+        {
+            Ok((_, pt, _)) => panic!("expected security refusal, got {:?}", pt),
+            Err(e) => e,
+        };
+        assert!(blocked_err.contains("security settings"));
+        assert!(
+            !service
+                .has_available_provider_for_tier(AiTaskTier::FastText)
+                .await
+        );
 
         // Clearing a task route removes it and persists to disk
+        assert!(service
+            .get_task_routes()
+            .contains_key(&AiTaskTier::FastText));
         service.set_task_route(AiTaskTier::FastText, None).unwrap();
         assert!(!service
             .get_task_routes()
             .contains_key(&AiTaskTier::FastText));
+    }
+
+    #[tokio::test]
+    async fn test_copilot_partial_allowlist_blocks_with_network_blocked_and_cites_exchange_host() {
+        let _policy =
+            crate::services::security::test_support::allowlist(&["api.githubcopilot.com"]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = test_service(&dir);
+        set_key(
+            &mut service,
+            AiProviderType::GithubCopilot,
+            "gho_test_token",
+        );
+        service.config.active_provider = Some(AiProviderType::GithubCopilot);
+
+        // guard_tier_network must fail with NetworkBlocked citing api.github.com
+        let tier_err = service
+            .guard_tier_network(AiTaskTier::FastText)
+            .unwrap_err();
+        assert!(
+            matches!(tier_err, crate::error::GitnadoError::NetworkBlocked(_)),
+            "expected NetworkBlocked, got {:?}",
+            tier_err
+        );
+        assert!(
+            tier_err.to_string().contains("api.github.com"),
+            "expected blocked host api.github.com in {:?}",
+            tier_err
+        );
+
+        // resolve_provider and resolve_provider_for_tier must also cite api.github.com
+        let active_err = match service.resolve_provider().await {
+            Ok(_) => panic!("expected security refusal"),
+            Err(e) => e,
+        };
+        assert!(
+            active_err.contains("api.github.com"),
+            "expected api.github.com in active refusal, got: {}",
+            active_err
+        );
+
+        service
+            .set_task_route(
+                AiTaskTier::CodeReview,
+                Some(AiTaskRoute {
+                    provider: AiProviderType::GithubCopilot,
+                    model: None,
+                }),
+            )
+            .unwrap();
+        let routed_err = match service
+            .resolve_provider_for_tier(AiTaskTier::CodeReview)
+            .await
+        {
+            Ok(_) => panic!("expected security refusal"),
+            Err(e) => e,
+        };
+        assert!(
+            routed_err.contains("api.github.com"),
+            "expected api.github.com in routed refusal, got: {}",
+            routed_err
+        );
+    }
+
+    #[tokio::test]
+    async fn test_has_available_provider_for_tier_ignores_broken_global_provider() {
+        let _policy = no_policy();
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = test_service(&dir);
+        // Active provider is OpenAI with NO API key (unavailable)
+        service.config.active_provider = Some(AiProviderType::OpenAi);
+        assert!(!service.has_available_provider().await);
+
+        // Route ReasoningMerge explicitly to Anthropic WITH a key (available)
+        set_key(&mut service, AiProviderType::Anthropic, "test-key");
+        service
+            .set_task_route(
+                AiTaskTier::ReasoningMerge,
+                Some(AiTaskRoute {
+                    provider: AiProviderType::Anthropic,
+                    model: None,
+                }),
+            )
+            .unwrap();
+
+        assert!(
+            service
+                .has_available_provider_for_tier(AiTaskTier::ReasoningMerge)
+                .await
+        );
+        // Unrouted tier still sees the unavailable global active provider
+        assert!(
+            !service
+                .has_available_provider_for_tier(AiTaskTier::CodeReview)
+                .await
+        );
     }
 
     #[tokio::test]
@@ -2109,7 +2631,7 @@ mod tests {
             .unwrap();
         service
             .providers
-            .insert(AiProviderType::Anthropic, Box::new(StubProvider));
+            .insert(AiProviderType::Anthropic, std::sync::Arc::new(StubProvider));
 
         let badge = service
             .active_route_info(Some(AiTaskTier::FastText))
@@ -2361,6 +2883,266 @@ mod tests {
 
             let raw = std::fs::read_to_string(dir.path().join("ai_config.json")).unwrap();
             assert_eq!(raw, legacy);
+        }
+
+        #[test]
+        fn config_setters_do_not_mutate_memory_when_disk_save_fails() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(MemorySecretStore::default());
+            let mut service = store_service(&dir, &store);
+            service.set_active_provider(AiProviderType::Ollama).unwrap();
+            service
+                .set_model(AiProviderType::Ollama, Some("llama3.2".to_string()))
+                .unwrap();
+
+            // Point config_dir at an existing regular file so save() fails on write.
+            let blocking_file = dir.path().join("not-a-directory");
+            std::fs::write(&blocking_file, "blocker").unwrap();
+            service.config_dir = blocking_file;
+
+            assert!(service.set_active_provider(AiProviderType::OpenAi).is_err());
+            assert_eq!(service.config.active_provider, Some(AiProviderType::Ollama));
+
+            assert!(service
+                .set_model(AiProviderType::Ollama, Some("other-model".to_string()))
+                .is_err());
+            assert_eq!(
+                service.config.providers[&AiProviderType::Ollama]
+                    .model
+                    .as_deref(),
+                Some("llama3.2")
+            );
+
+            assert!(service
+                .set_endpoint(
+                    AiProviderType::Ollama,
+                    Some("http://127.0.0.1:9999".to_string())
+                )
+                .is_err());
+            assert!(service.config.providers[&AiProviderType::Ollama]
+                .endpoint
+                .is_none());
+
+            assert!(service
+                .set_task_route(
+                    AiTaskTier::FastText,
+                    Some(AiTaskRoute {
+                        provider: AiProviderType::OpenAi,
+                        model: Some("gpt-5.4-mini".to_string()),
+                    })
+                )
+                .is_err());
+            assert!(service.config.task_routes.is_empty());
+        }
+
+        #[test]
+        fn set_api_key_rolls_back_keyring_and_memory_when_disk_save_fails() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(MemorySecretStore::default());
+            let mut service = store_service(&dir, &store);
+
+            // Seed an existing key for Anthropic before making disk writes fail
+            service
+                .set_api_key(AiProviderType::Anthropic, Some("sk-old".to_string()))
+                .unwrap();
+
+            let blocking_file = dir.path().join("not-a-directory");
+            std::fs::write(&blocking_file, "blocker").unwrap();
+            service.config_dir = blocking_file;
+
+            // 1. First-time setup failure removes newly written secret from keyring
+            assert!(service
+                .set_api_key(AiProviderType::OpenAi, Some("sk-new".to_string()))
+                .is_err());
+            assert!(store
+                .secrets
+                .lock()
+                .unwrap()
+                .get(&config::api_key_account(AiProviderType::OpenAi))
+                .is_none());
+            assert!(!service
+                .config
+                .providers
+                .contains_key(&AiProviderType::OpenAi));
+
+            // 2. Rotation failure restores prior secret in keyring and memory
+            assert!(service
+                .set_api_key(AiProviderType::Anthropic, Some("sk-rotated".to_string()))
+                .is_err());
+            assert_eq!(
+                store
+                    .secrets
+                    .lock()
+                    .unwrap()
+                    .get(&config::api_key_account(AiProviderType::Anthropic))
+                    .map(String::as_str),
+                Some("sk-old")
+            );
+            assert_eq!(
+                service.config.providers[&AiProviderType::Anthropic]
+                    .api_key
+                    .as_deref(),
+                Some("sk-old")
+            );
+
+            // 3. Deletion failure restores prior secret in keyring and memory
+            assert!(service
+                .set_api_key(AiProviderType::Anthropic, None)
+                .is_err());
+            assert_eq!(
+                store
+                    .secrets
+                    .lock()
+                    .unwrap()
+                    .get(&config::api_key_account(AiProviderType::Anthropic))
+                    .map(String::as_str),
+                Some("sk-old")
+            );
+            assert_eq!(
+                service.config.providers[&AiProviderType::Anthropic]
+                    .api_key
+                    .as_deref(),
+                Some("sk-old")
+            );
+
+            // 4. Overwriting a provider that had a startup key_error cleans up the newly written key
+            service.config.key_errors.insert(
+                AiProviderType::GoogleGemini,
+                "previous keyring read error".to_string(),
+            );
+            assert!(service
+                .set_api_key(
+                    AiProviderType::GoogleGemini,
+                    Some("sk-orphaned".to_string())
+                )
+                .is_err());
+            assert!(store
+                .secrets
+                .lock()
+                .unwrap()
+                .get(&config::api_key_account(AiProviderType::GoogleGemini))
+                .is_none());
+        }
+
+        #[tokio::test]
+        async fn availability_checks_do_not_reload_unloaded_local_model() {
+            let _policy = no_policy();
+            let models = tempfile::tempdir().unwrap();
+            // Fake GGUF bytes: if any availability probe triggered ensure_local_model_loaded,
+            // GgufEngine::load would fail and transition status to Error.
+            write_model(models.path(), "ready-model", true);
+            let (mut service, _cfg) = service_with_models(models.path().to_path_buf());
+            service.config.active_provider = Some(AiProviderType::LocalInference);
+            service.config.task_routes.insert(
+                AiTaskTier::CodeReview,
+                AiTaskRoute {
+                    provider: AiProviderType::LocalInference,
+                    model: Some("ignored-override".to_string()),
+                },
+            );
+
+            assert!(service.has_available_provider().await);
+            assert!(
+                service
+                    .has_available_provider_for_tier(AiTaskTier::CodeReview)
+                    .await
+            );
+            assert!(service.unavailable_reason().await.is_none());
+            assert!(service
+                .unavailable_reason_for_tier(AiTaskTier::CodeReview)
+                .await
+                .is_none());
+            let tier_badge = service
+                .active_route_info(Some(AiTaskTier::CodeReview))
+                .await
+                .expect("downloaded local model badge");
+            assert_eq!(tier_badge.provider_type, AiProviderType::LocalInference);
+            assert!(tier_badge.is_local);
+            assert_eq!(tier_badge.model, "Test Model");
+
+            // Auto-fallback (active_provider = None) with a cloud provider also configured
+            // must still report LocalInference (is_local: true) without loading the GGUF model.
+            service.config.active_provider = None;
+            set_key(&mut service, AiProviderType::Anthropic, "test-key");
+            let auto_badge = service
+                .active_route_info(None)
+                .await
+                .expect("auto local model badge");
+            assert_eq!(auto_badge.provider_type, AiProviderType::LocalInference);
+            assert!(auto_badge.is_local);
+            assert_eq!(auto_badge.model, "Test Model");
+
+            assert_eq!(
+                service.get_local_model_status().await,
+                providers::LocalModelStatus::Unloaded
+            );
+        }
+
+        #[tokio::test]
+        async fn run_while_local_model_not_loading_rejects_concurrent_load() {
+            let dir = tempfile::tempdir().unwrap();
+            let service = test_service(&dir);
+
+            assert!(service.local_provider.try_start_loading().await);
+            let err = service
+                .run_while_local_model_not_loading(|| Ok(()))
+                .await
+                .unwrap_err();
+            assert!(err.contains("loading"), "{err}");
+
+            service.unload_local_model().await;
+            assert!(
+                service
+                    .run_while_local_model_not_loading(|| Ok(42))
+                    .await
+                    .unwrap()
+                    == 42
+            );
+        }
+
+        #[tokio::test]
+        async fn resolve_ledger_model_name_ignores_override_for_local_inference() {
+            let dir = tempfile::tempdir().unwrap();
+            let service = test_service(&dir);
+
+            assert_eq!(
+                service
+                    .resolve_ledger_model_name(
+                        AiProviderType::LocalInference,
+                        Some("stale-cloud-model"),
+                    )
+                    .await,
+                AiProviderType::LocalInference.default_model()
+            );
+            assert_eq!(
+                service
+                    .resolve_ledger_model_name(AiProviderType::Anthropic, Some("claude-sonnet-4-6"))
+                    .await,
+                "claude-sonnet-4-6"
+            );
+        }
+
+        #[test]
+        fn has_provider_selected_for_tier_tracks_task_routes_and_global_provider() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(MemorySecretStore::default());
+            let mut service = store_service(&dir, &store);
+            assert!(!service.has_provider_selected_for_tier(AiTaskTier::FastText));
+
+            service
+                .set_task_route(
+                    AiTaskTier::FastText,
+                    Some(AiTaskRoute {
+                        provider: AiProviderType::LocalInference,
+                        model: None,
+                    }),
+                )
+                .unwrap();
+            assert!(service.has_provider_selected_for_tier(AiTaskTier::FastText));
+            assert!(!service.has_provider_selected_for_tier(AiTaskTier::ReasoningMerge));
+
+            service.set_active_provider(AiProviderType::OpenAi).unwrap();
+            assert!(service.has_provider_selected_for_tier(AiTaskTier::ReasoningMerge));
         }
     }
 }

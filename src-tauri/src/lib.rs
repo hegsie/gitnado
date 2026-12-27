@@ -597,6 +597,8 @@ pub fn run() {
             commands::diff::comparison::get_commit_file_diff,
             commands::diff::get_commits_stats,
             commands::diff::get_file_blame,
+            commands::diff::blame_ignore::get_file_blame_ignoring_revisions,
+            commands::diff::blame_ignore::add_blame_ignored_revision,
             commands::diff::comparison::get_image_versions,
             commands::refs::get_refs_by_commit,
             commands::describe::describe,
@@ -1045,6 +1047,7 @@ pub fn run() {
             // Branch comparison
             commands::compare::compare_branches,
             commands::line_history::get_line_history,
+            commands::range_diff::compare_ranges,
             // External diff tool
             commands::difftool::get_diff_tool,
             commands::difftool::set_diff_tool,

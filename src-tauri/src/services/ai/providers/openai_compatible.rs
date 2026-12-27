@@ -76,7 +76,7 @@ impl OpenAiCompatibleProvider {
             name,
             endpoint,
             api_key,
-            client: reqwest::Client::new(),
+            client: super::build_ai_http_client(),
         }
     }
 
@@ -147,15 +147,9 @@ impl AiProvider for OpenAiCompatibleProvider {
             .await
             .map_err(|e| format!("Failed to parse response: {}", e))?;
 
-        // Filter and sort models - for OpenAI, prefer GPT models
+        // Filter and sort models - rank newer flagship/mini families first
         let mut model_ids: Vec<String> = models.data.into_iter().map(|m| m.id).collect();
-
-        // Sort with preferred models first
-        model_ids.sort_by(|a, b| {
-            let a_preferred = a.contains("gpt-4") || a.contains("gpt-3.5");
-            let b_preferred = b.contains("gpt-4") || b.contains("gpt-3.5");
-            b_preferred.cmp(&a_preferred).then(a.cmp(b))
-        });
+        sort_openai_models(&mut model_ids);
 
         Ok(model_ids)
     }
@@ -338,9 +332,60 @@ fn parse_commit_message(text: &str) -> Result<GeneratedCommitMessage, String> {
     Ok(GeneratedCommitMessage { summary, body })
 }
 
+/// Rank OpenAI model families so current generations appear first in pickers.
+fn openai_model_priority(id: &str) -> u8 {
+    if id.contains("gpt-6") {
+        0
+    } else if id.contains("gpt-5") {
+        1
+    } else if id.starts_with("o4") || id.starts_with("o3") {
+        2
+    } else if id.contains("gpt-4") {
+        3
+    } else if id.contains("gpt-3.5") {
+        4
+    } else {
+        5
+    }
+}
+
+fn sort_openai_models(model_ids: &mut [String]) {
+    model_ids.sort_by(|a, b| {
+        openai_model_priority(a)
+            .cmp(&openai_model_priority(b))
+            .then_with(|| a.cmp(b))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_sort_openai_models_prefers_current_families() {
+        let mut models = vec![
+            "text-embedding-3-small".to_string(),
+            "gpt-3.5-turbo".to_string(),
+            "gpt-4o-mini".to_string(),
+            "o4-mini".to_string(),
+            "gpt-5.4-mini".to_string(),
+            "gpt-6-astra".to_string(),
+            "o3-mini".to_string(),
+        ];
+        sort_openai_models(&mut models);
+        assert_eq!(
+            models,
+            vec![
+                "gpt-6-astra",
+                "gpt-5.4-mini",
+                "o3-mini",
+                "o4-mini",
+                "gpt-4o-mini",
+                "gpt-3.5-turbo",
+                "text-embedding-3-small",
+            ]
+        );
+    }
 
     #[test]
     fn test_parse_commit_message_simple() {
@@ -362,5 +407,63 @@ mod tests {
         let result = parse_commit_message(text).unwrap();
         assert_eq!(result.summary, "feat: add authentication");
         assert!(result.body.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_openai_compatible_refuses_redirects_on_get_and_307_post() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sink_addr = sink.local_addr().unwrap();
+        let sink_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sink_hit_clone = sink_hit.clone();
+        let sink_task = tokio::spawn(async move {
+            if sink.accept().await.is_ok() {
+                sink_hit_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+
+        let spawn_redirect = |status: &'static str, target: String| async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Ok((mut socket, _)) = listener.accept().await {
+                    let _ = super::super::read_http_request_head(&mut socket).await;
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nLocation: http://{target}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+            });
+            format!("http://{}", addr)
+        };
+
+        let get_url = spawn_redirect("302 Found", sink_addr.to_string()).await;
+        let get_provider = OpenAiCompatibleProvider::new(
+            AiProviderType::OpenAi,
+            "OpenAI".to_string(),
+            get_url,
+            Some("sk-secret-token".to_string()),
+        );
+        assert!(!get_provider.verify_connection().await.unwrap());
+
+        let post_url = spawn_redirect("307 Temporary Redirect", sink_addr.to_string()).await;
+        let post_provider = OpenAiCompatibleProvider::new(
+            AiProviderType::OpenAi,
+            "OpenAI".to_string(),
+            post_url,
+            Some("sk-secret-token".to_string()),
+        );
+        assert!(post_provider
+            .generate_text("sys", "secret diff body", Some("gpt-5.4-mini"), Some(64))
+            .await
+            .is_err());
+
+        sink_task.abort();
+        assert!(
+            !sink_hit.load(std::sync::atomic::Ordering::SeqCst),
+            "redirect target must never receive Authorization header or 307 POST body"
+        );
     }
 }

@@ -134,7 +134,7 @@ const PROVIDER_DEFAULT_ENDPOINTS: Readonly<Record<AiProviderType, string>> = {
   lm_studio: 'http://localhost:1234/v1',
   open_ai: 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
-  github_copilot: 'https://models.inference.ai.azure.com',
+  github_copilot: 'https://api.githubcopilot.com',
   google_gemini: 'https://generativelanguage.googleapis.com',
   local_inference: '',
 };
@@ -223,16 +223,40 @@ function aiBlockedResult<T>(
  *   Omitted means "whichever provider is active".
  * @returns null when the call may proceed, or the refusal to return as-is.
  */
+const COPILOT_TOKEN_EXCHANGE_URL = 'https://api.github.com/copilot_internal/v2/token';
+
+function usesCopilotTokenExchange(
+  provider: AiProviderType,
+  endpoint: string | null | undefined,
+): boolean {
+  return (
+    provider === 'github_copilot' &&
+    Boolean(endpoint) &&
+    endpointHost(endpoint!) === 'api.githubcopilot.com'
+  );
+}
+
+/**
+ * Resolve which provider will serve a request for `tier`, checking any
+ * explicit per-task route first and falling back to the active provider.
+ */
+export async function resolveProviderForTier(tier?: AiTaskTier): Promise<AiProviderType | null> {
+  if (tier) {
+    const routes = await getAiTaskRoutes();
+    const routed = routes.success ? (routes.data?.[tier]?.provider ?? null) : null;
+    if (routed) return routed;
+  }
+  const active = await getActiveAiProvider();
+  return active.success ? (active.data ?? null) : null;
+}
+
 async function checkAiNetworkAllowed<T>(
   providerType?: AiProviderType,
+  tier?: AiTaskTier,
 ): Promise<CommandResult<T> | null> {
   if (!isNetworkPolicyActive()) return null;
 
-  let provider = providerType ?? null;
-  if (!provider) {
-    const active = await getActiveAiProvider();
-    provider = active.success ? (active.data ?? null) : null;
-  }
+  const provider = providerType ?? (await resolveProviderForTier(tier));
 
   // Nothing chosen in Settings, and nothing for this gate to refuse. The
   // request falls back to whatever is reachable, and `resolve_provider`
@@ -271,8 +295,16 @@ async function checkAiNetworkAllowed<T>(
   // with offline mode on, which is the whole point of running one.
   if (endpoint !== null && isLoopbackEndpoint(endpoint)) return null;
   const reason = await checkOutboundHostAllowed(endpoint);
-  if (!reason) return null;
-  return aiBlockedResult<T>(reason === 'allowlist' ? 'allowlist' : 'offline', provider, endpoint);
+  if (reason) {
+    return aiBlockedResult<T>(reason === 'allowlist' ? 'allowlist' : 'offline', provider, endpoint);
+  }
+  if (usesCopilotTokenExchange(provider, endpoint)) {
+    const exchangeReason = await checkOutboundHostAllowed(COPILOT_TOKEN_EXCHANGE_URL);
+    if (exchangeReason) {
+      return aiBlockedResult<T>('allowlist', provider, COPILOT_TOKEN_EXCHANGE_URL);
+    }
+  }
+  return null;
 }
 
 /**
@@ -384,6 +416,7 @@ export type AiNetworkPolicy = Pick<SettingsState, 'offlineMode' | 'remoteAllowli
 export function providerNetworkBlockReason(
   endpoint: string | null | undefined,
   policy: AiNetworkPolicy = settingsStore.getState(),
+  providerType?: AiProviderType,
 ): AiProviderBlockReason | null {
   const target = (endpoint ?? '').trim();
   if (isLoopbackEndpoint(target)) return null;
@@ -393,7 +426,17 @@ export function providerNetworkBlockReason(
   // it lives beside the avatar policy because that was the first surface to
   // need it outside the gate, and a second copy of the matching is precisely
   // how these two came to disagree before.
-  return allowlistPermits(endpointHost(target), policy.remoteAllowlist) ? null : 'allowlist';
+  if (!allowlistPermits(endpointHost(target), policy.remoteAllowlist)) {
+    return 'allowlist';
+  }
+  if (
+    providerType &&
+    usesCopilotTokenExchange(providerType, target) &&
+    !allowlistPermits(endpointHost(COPILOT_TOKEN_EXCHANGE_URL), policy.remoteAllowlist)
+  ) {
+    return 'allowlist';
+  }
+  return null;
 }
 
 /**
@@ -475,7 +518,7 @@ export async function autoDetectAiProviders(): Promise<CommandResult<AiProviderT
 export async function generateCommitMessage(
   repoPath: string
 ): Promise<CommandResult<GeneratedCommitMessage>> {
-  const blocked = await checkAiNetworkAllowed<GeneratedCommitMessage>();
+  const blocked = await checkAiNetworkAllowed<GeneratedCommitMessage>(undefined, 'fast_text');
   if (blocked) return blocked;
   return invokeCommand<GeneratedCommitMessage>('generate_commit_message', {
     repoPath,
@@ -493,7 +536,10 @@ export async function suggestConflictResolution(
   contextBefore?: string,
   contextAfter?: string,
 ): Promise<CommandResult<ConflictResolutionSuggestion>> {
-  const blocked = await checkAiNetworkAllowed<ConflictResolutionSuggestion>();
+  const blocked = await checkAiNetworkAllowed<ConflictResolutionSuggestion>(
+    undefined,
+    'reasoning_merge',
+  );
   if (blocked) return blocked;
   return invokeCommand<ConflictResolutionSuggestion>('suggest_conflict_resolution', {
     filePath,
@@ -521,7 +567,7 @@ export async function generateChangelog(
   compareRef: string,
   maxCommits?: number,
 ): Promise<CommandResult<GeneratedChangelog>> {
-  const blocked = await checkAiNetworkAllowed<GeneratedChangelog>();
+  const blocked = await checkAiNetworkAllowed<GeneratedChangelog>(undefined, 'fast_text');
   if (blocked) return blocked;
   return invokeCommand<GeneratedChangelog>('generate_changelog', {
     repoPath,
@@ -581,7 +627,7 @@ export async function suggestRecompose(
   repoPath: string,
   base: string | null,
 ): Promise<CommandResult<CommitSplitSuggestion>> {
-  const blocked = await checkAiNetworkAllowed<CommitSplitSuggestion>();
+  const blocked = await checkAiNetworkAllowed<CommitSplitSuggestion>(undefined, 'reasoning_merge');
   if (blocked) return blocked;
   return invokeCommand<CommitSplitSuggestion>('suggest_recompose', { repoPath, base });
 }
@@ -592,7 +638,7 @@ export async function suggestRecompose(
 export async function analyzeStagedChanges(
   repoPath: string,
 ): Promise<CommandResult<StagedAnalysis>> {
-  const blocked = await checkAiNetworkAllowed<StagedAnalysis>();
+  const blocked = await checkAiNetworkAllowed<StagedAnalysis>(undefined, 'code_review');
   if (blocked) return blocked;
   return invokeCommand<StagedAnalysis>('analyze_staged_changes', { repoPath });
 }
@@ -606,7 +652,7 @@ export async function generatePrDescription(
   headRef: string,
   title: string,
 ): Promise<CommandResult<GeneratedPrDescription>> {
-  const blocked = await checkAiNetworkAllowed<GeneratedPrDescription>();
+  const blocked = await checkAiNetworkAllowed<GeneratedPrDescription>(undefined, 'fast_text');
   if (blocked) return blocked;
   return invokeCommand<GeneratedPrDescription>('generate_pr_description', {
     repoPath,
@@ -622,7 +668,7 @@ export async function generatePrDescription(
 export async function suggestCommitSplits(
   repoPath: string,
 ): Promise<CommandResult<CommitSplitSuggestion>> {
-  const blocked = await checkAiNetworkAllowed<CommitSplitSuggestion>();
+  const blocked = await checkAiNetworkAllowed<CommitSplitSuggestion>(undefined, 'code_review');
   if (blocked) return blocked;
   return invokeCommand<CommitSplitSuggestion>('suggest_commit_splits', { repoPath });
 }
@@ -653,7 +699,7 @@ export async function explainConflict(
   ourRef?: string,
   theirRef?: string,
 ): Promise<CommandResult<ConflictExplanation>> {
-  const blocked = await checkAiNetworkAllowed<ConflictExplanation>();
+  const blocked = await checkAiNetworkAllowed<ConflictExplanation>(undefined, 'code_review');
   if (blocked) return blocked;
   return invokeCommand<ConflictExplanation>('explain_conflict', {
     filePath,
@@ -672,7 +718,7 @@ export async function findReflogEntry(
   repoPath: string,
   query: string,
 ): Promise<CommandResult<ReflogMatch>> {
-  const blocked = await checkAiNetworkAllowed<ReflogMatch>();
+  const blocked = await checkAiNetworkAllowed<ReflogMatch>(undefined, 'fast_text');
   if (blocked) return blocked;
   return invokeCommand<ReflogMatch>('find_reflog_entry', { repoPath, query });
 }
@@ -687,9 +733,9 @@ export async function findReflogEntry(
  * a button that exists only to fail. Blocked reads as unavailable, and
  * `getAiUnavailableReason` says why.
  */
-export async function isAiAvailable(): Promise<boolean> {
-  if (await checkAiNetworkAllowed()) return false;
-  const result = await invokeCommand<boolean>('is_ai_available');
+export async function isAiAvailable(tier?: AiTaskTier): Promise<boolean> {
+  if (await checkAiNetworkAllowed(undefined, tier)) return false;
+  const result = await invokeCommand<boolean>('is_ai_available', tier ? { tier } : undefined);
   return result.success && result.data === true;
 }
 
@@ -713,15 +759,18 @@ export interface AiUnavailable {
  * Settings may simply be unreachable — and since a selected provider is never
  * substituted, the UI has to name it rather than claim nothing is configured.
  */
-export async function getAiUnavailableReason(): Promise<AiUnavailable | null> {
-  const blocked = await checkAiNetworkAllowed();
+export async function getAiUnavailableReason(tier?: AiTaskTier): Promise<AiUnavailable | null> {
+  const blocked = await checkAiNetworkAllowed(undefined, tier);
   if (blocked) {
     // `providerSelected: true` keeps the AI affordances visible-but-disabled
     // rather than hidden: they worked a moment ago and the user needs to see
     // which setting stopped them.
     return { reason: blocked.error?.message ?? 'Blocked by security settings', providerSelected: true };
   }
-  const result = await invokeCommand<AiUnavailable | null>('ai_unavailable_reason');
+  const result = await invokeCommand<AiUnavailable | null>(
+    'ai_unavailable_reason',
+    tier ? { tier } : undefined,
+  );
   return result.success ? (result.data ?? null) : null;
 }
 
@@ -739,7 +788,7 @@ export function getProviderDisplayName(providerType: AiProviderType): string {
     case 'anthropic':
       return 'Anthropic Claude';
     case 'github_copilot':
-      return 'GitHub Models';
+      return 'GitHub Copilot';
     case 'google_gemini':
       return 'Google Gemini';
     case 'local_inference':
@@ -837,7 +886,11 @@ export async function setAiTaskRoute(
   tier: AiTaskTier,
   route: AiTaskRoute | null,
 ): Promise<CommandResult<void>> {
-  return invokeCommand<void>('set_ai_task_route', { tier, route });
+  const result = await invokeCommand<void>('set_ai_task_route', { tier, route });
+  if (result.success) {
+    window.dispatchEvent(new CustomEvent('ai-settings-changed'));
+  }
+  return result;
 }
 
 /**

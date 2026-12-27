@@ -206,7 +206,7 @@ impl UpdateService {
             loop {
                 tracing::info!("Checking for updates...");
 
-                match classify_tick(check_and_install_update(&app_handle).await) {
+                match classify_tick(check_for_update_scheduled(&app_handle).await) {
                     TickReport::Silent => {}
                     TickReport::Skipped(reason) => {
                         // Offline mode or the allowlist. The timer keeps
@@ -421,6 +421,35 @@ pub async fn check_for_update_manual(app: &tauri::AppHandle) -> Result<UpdateChe
             e
         ))),
     }
+}
+
+/// Dispatch the UI event for a completed scheduled update check without
+/// downloading, installing, or restarting.
+fn dispatch_scheduled_update_event(
+    result: Result<UpdateCheckEvent>,
+    mut emit: impl FnMut(&'static str, UpdateCheckEvent),
+) -> Result<()> {
+    let event = result?;
+    if event.update_available {
+        tracing::info!(
+            "Update available: {} -> {}",
+            event.current_version,
+            event.latest_version.as_deref().unwrap_or("unknown")
+        );
+        emit("update-available", event);
+    } else {
+        emit("update-checked", event);
+    }
+    Ok(())
+}
+
+/// Scheduled background check for updates: notifies the UI when a new version is
+/// available without downloading, installing, or restarting unattended.
+async fn check_for_update_scheduled(app: &tauri::AppHandle) -> Result<()> {
+    let result = check_for_update_manual(app).await;
+    dispatch_scheduled_update_event(result, |name, payload| {
+        let _ = app.emit(name, payload);
+    })
 }
 
 /// Download and install update manually
@@ -696,6 +725,98 @@ mod tests {
             TickReport::Failed(message) => assert!(message.contains("boom")),
             other => panic!("a real failure must still reach the user, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn scheduled_periodic_check_only_notifies_and_never_restarts() {
+        let source = include_str!("update_service.rs").replace("\r\n", "\n");
+        let start_body = source
+            .split_once("pub fn start_periodic_check")
+            .expect("start_periodic_check exists")
+            .1
+            .split_once("\n    /// Stop periodic update checking")
+            .expect("start_periodic_check has a body")
+            .0;
+        assert!(
+            start_body.contains("check_for_update_scheduled"),
+            "periodic checks must use check_for_update_scheduled"
+        );
+        assert!(
+            !start_body.contains("check_and_install_update"),
+            "periodic checks must never auto-install or restart the app unattended"
+        );
+        assert!(
+            !start_body.contains("install_update("),
+            "periodic checks must never invoke install_update unattended"
+        );
+
+        let scheduled_body = source
+            .split_once("async fn check_for_update_scheduled")
+            .expect("check_for_update_scheduled exists")
+            .1
+            .split_once("\n}\n")
+            .expect("check_for_update_scheduled has a body")
+            .0;
+        assert!(
+            scheduled_body.contains("check_for_update_manual"),
+            "scheduled checks must delegate to the notify-only check_for_update_manual path"
+        );
+        assert!(
+            !scheduled_body.contains("check_and_install_update"),
+            "scheduled checks must never delegate to check_and_install_update"
+        );
+        assert!(
+            !scheduled_body.contains("install_update("),
+            "scheduled checks must never delegate to install_update"
+        );
+        assert!(
+            !scheduled_body.contains("download_and_install"),
+            "scheduled checks must not download binaries automatically"
+        );
+        assert!(
+            !scheduled_body.contains("restart("),
+            "scheduled checks must never restart the app"
+        );
+    }
+
+    #[test]
+    fn scheduled_dispatch_emits_notify_events_and_propagates_refusals() {
+        let mut emitted: Vec<(&'static str, bool)> = Vec::new();
+        dispatch_scheduled_update_event(
+            Ok(UpdateCheckEvent {
+                update_available: true,
+                current_version: "1.2.0".to_string(),
+                latest_version: Some("1.3.0".to_string()),
+                release_notes: Some("Release notes".to_string()),
+            }),
+            |name, payload| emitted.push((name, payload.update_available)),
+        )
+        .expect("available update succeeds");
+        assert_eq!(emitted, vec![("update-available", true)]);
+
+        emitted.clear();
+        dispatch_scheduled_update_event(
+            Ok(UpdateCheckEvent {
+                update_available: false,
+                current_version: "1.2.0".to_string(),
+                latest_version: None,
+                release_notes: None,
+            }),
+            |name, payload| emitted.push((name, payload.update_available)),
+        )
+        .expect("up-to-date check succeeds");
+        assert_eq!(emitted, vec![("update-checked", false)]);
+
+        emitted.clear();
+        let blocked = dispatch_scheduled_update_event(
+            Err(GitnadoError::NetworkBlocked("offline".to_string())),
+            |name, payload| emitted.push((name, payload.update_available)),
+        );
+        assert!(emitted.is_empty());
+        assert_eq!(
+            classify_tick(blocked),
+            TickReport::Skipped("offline".to_string())
+        );
     }
 
     #[test]

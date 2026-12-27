@@ -288,23 +288,27 @@ export class GnAiRoutingLedger extends LitElement {
     localPercentage: 100,
   };
   @state() private expandedEntryIds: Set<number> = new Set();
+  private configRefreshToken = 0;
+  private ledgerRefreshToken = 0;
 
-  private handleSettingsChanged = (): void => {
+  private readonly handleAiSettingsChanged = (): void => {
     void this.refreshAll();
   };
 
   override connectedCallback(): void {
     super.connectedCallback();
-    window.addEventListener('ai-settings-changed', this.handleSettingsChanged);
+    window.addEventListener('ai-settings-changed', this.handleAiSettingsChanged);
     void this.refreshAll();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    window.removeEventListener('ai-settings-changed', this.handleSettingsChanged);
+    window.removeEventListener('ai-settings-changed', this.handleAiSettingsChanged);
   }
 
   public async refreshAll(): Promise<void> {
+    const configToken = ++this.configRefreshToken;
+    const ledgerToken = ++this.ledgerRefreshToken;
     const [providersRes, activeRes, routesRes, ledgerRes, summaryRes] = await Promise.all([
       aiService.getAiProviders(),
       aiService.getActiveAiProvider(),
@@ -313,20 +317,24 @@ export class GnAiRoutingLedger extends LitElement {
       aiService.getAiPrivacySummary(),
     ]);
 
-    if (providersRes.success && providersRes.data) {
-      this.providers = providersRes.data;
+    if (configToken === this.configRefreshToken) {
+      if (providersRes.success && providersRes.data) {
+        this.providers = providersRes.data;
+      }
+      if (activeRes.success) {
+        this.activeProvider = activeRes.data ?? null;
+      }
+      if (routesRes.success && routesRes.data) {
+        this.taskRoutes = routesRes.data;
+      }
     }
-    if (activeRes.success) {
-      this.activeProvider = activeRes.data ?? null;
-    }
-    if (routesRes.success && routesRes.data) {
-      this.taskRoutes = routesRes.data;
-    }
-    if (ledgerRes.success && ledgerRes.data) {
-      this.ledgerEntries = ledgerRes.data;
-    }
-    if (summaryRes.success && summaryRes.data) {
-      this.privacySummary = summaryRes.data;
+    if (ledgerToken === this.ledgerRefreshToken) {
+      if (ledgerRes.success && ledgerRes.data) {
+        this.ledgerEntries = ledgerRes.data;
+      }
+      if (summaryRes.success && summaryRes.data) {
+        this.privacySummary = summaryRes.data;
+      }
     }
   }
 
@@ -362,7 +370,11 @@ export class GnAiRoutingLedger extends LitElement {
     }
 
     const provider = normalized as AiProviderType;
-    const existingModel = this.taskRoutes[tier]?.model ?? null;
+    const existing = this.taskRoutes[tier];
+    const existingModel =
+      provider !== 'local_inference' && existing?.provider === provider
+        ? (existing.model ?? null)
+        : null;
     const route: AiTaskRoute = { provider, model: existingModel };
     const res = await aiService.setAiTaskRoute(tier, route);
     if (res.success) {
@@ -391,6 +403,7 @@ export class GnAiRoutingLedger extends LitElement {
   public async handleClearLedger(): Promise<void> {
     const res = await aiService.clearAiLedger();
     if (res.success) {
+      this.ledgerRefreshToken++;
       this.ledgerEntries = [];
       this.expandedEntryIds = new Set();
       this.privacySummary = {
@@ -500,22 +513,35 @@ export class GnAiRoutingLedger extends LitElement {
                     `,
                   )}
                 </div>
-                ${selectedProvider
-                  ? html`
-                      <input
-                        type="text"
-                        class="tier-model-input"
-                        data-tier=${meta.tier}
-                        placeholder="Model override (optional)"
-                        .value=${selectedModel}
-                        @change=${(e: Event) =>
-                          this.handleTierModelChange(
-                            meta.tier,
-                            (e.target as HTMLInputElement).value,
-                          )}
-                        style="width: 150px;"
-                      />
-                    `
+                ${selectedProvider && selectedProvider !== 'local_inference'
+                  ? (() => {
+                      const providerModels =
+                        this.providers.find((p) => p.providerType === selectedProvider)?.models ?? [];
+                      const listId = `tier-models-${meta.tier}`;
+                      return html`
+                        <input
+                          type="text"
+                          class="tier-model-input"
+                          data-tier=${meta.tier}
+                          list=${providerModels.length > 0 ? listId : nothing}
+                          placeholder="Model override (optional)"
+                          .value=${selectedModel}
+                          @change=${(e: Event) =>
+                            this.handleTierModelChange(
+                              meta.tier,
+                              (e.target as HTMLInputElement).value,
+                            )}
+                          style="width: 150px;"
+                        />
+                        ${providerModels.length > 0
+                          ? html`
+                              <datalist id=${listId}>
+                                ${providerModels.map((m) => html`<option value=${m}></option>`)}
+                              </datalist>
+                            `
+                          : nothing}
+                      `;
+                    })()
                   : nothing}
               </div>
             </div>

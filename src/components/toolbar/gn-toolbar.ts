@@ -460,6 +460,9 @@ export class GnToolbar extends LitElement {
   @state() private openRepositories: OpenRepository[] = [];
   @state() private activeIndex = -1;
   @state() private isLoading = false;
+  @property({ type: Boolean }) settingsOpen = false;
+  @property({ type: Boolean }) settingsActive = false;
+  @property() settingsLabel = 'Settings';
 
   @query('gn-clone-dialog') private cloneDialog!: GnCloneDialog;
   @query('gn-init-dialog') private initDialog!: GnInitDialog;
@@ -594,6 +597,7 @@ export class GnToolbar extends LitElement {
   }
 
   private handleTabClick(index: number): void {
+    this.dispatchEvent(new CustomEvent('select-repository'));
     repositoryStore.getState().setActiveIndex(index);
   }
 
@@ -607,6 +611,26 @@ export class GnToolbar extends LitElement {
     if (e.button === 1) {
       e.preventDefault();
       repositoryStore.getState().removeRepository(path);
+    }
+  }
+
+  private handleSettingsTabAuxClick(e: MouseEvent): void {
+    if (e.button === 1) {
+      e.preventDefault();
+      this.dispatchEvent(new CustomEvent('close-settings'));
+    }
+  }
+
+  private handleSettingsTabClose(e: Event): void {
+    e.stopPropagation();
+    this.dispatchEvent(new CustomEvent('close-settings'));
+  }
+
+  private handleSettingsTabCloseKeydown(e: KeyboardEvent): void {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.dispatchEvent(new CustomEvent('close-settings'));
     }
   }
 
@@ -703,7 +727,7 @@ export class GnToolbar extends LitElement {
 
   private handleTabListSelect(index: number): void {
     this.tabListAnchor = null;
-    repositoryStore.getState().setActiveIndex(index);
+    this.handleTabClick(index);
   }
 
   /**
@@ -1089,12 +1113,15 @@ export class GnToolbar extends LitElement {
   protected updated(changedProperties: Map<string, unknown>): void {
     super.updated(changedProperties);
     this.syncMenuEscapeListener();
-    if (changedProperties.has('openRepositories')) {
+    if (changedProperties.has('openRepositories') || changedProperties.has('settingsOpen')) {
       this.updateComplete.then(() => this.updateScrollButtons());
     }
     // Keep the active tab visible when activated from anywhere (keyboard
     // shortcut, command palette, dropdown) — not just direct clicks.
-    if (changedProperties.has('activeIndex') && this.activeIndex >= 0) {
+    if (
+      (changedProperties.has('activeIndex') && this.activeIndex >= 0) ||
+      changedProperties.has('settingsActive')
+    ) {
       this.updateComplete.then(() => {
         this.tabsContainer
           ?.querySelector('.tab.active')
@@ -1352,14 +1379,14 @@ export class GnToolbar extends LitElement {
           </svg>
         </button>
         <div class="tabs" role="tablist" @scroll=${this.handleTabsScroll}>
-          ${this.openRepositories.length === 0
+          ${this.openRepositories.length === 0 && !this.settingsOpen
             ? html`<span class="no-repos">No repositories open</span>`
             : this.openRepositories.map(
                 (repo, index) => html`
                   <button
-                    class="tab ${index === this.activeIndex ? 'active' : ''}"
+                    class="tab ${index === this.activeIndex && !this.settingsActive ? 'active' : ''}"
                     role="tab"
-                    aria-selected=${index === this.activeIndex ? 'true' : 'false'}
+                    aria-selected=${index === this.activeIndex && !this.settingsActive ? 'true' : 'false'}
                     aria-label="${repo.repository.name}"
                     title="${repo.repository.path}"
                     @click=${() => this.handleTabClick(index)}
@@ -1388,6 +1415,34 @@ export class GnToolbar extends LitElement {
                   </button>
                 `
               )}
+          ${this.settingsOpen ? html`
+            <button
+              class="tab ${this.settingsActive ? 'active' : ''}"
+              role="tab"
+              aria-selected=${this.settingsActive ? 'true' : 'false'}
+              @click=${this.handleOpenSettings}
+              @auxclick=${this.handleSettingsTabAuxClick}
+            >
+              <svg class="provider-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+              <span class="tab-name">${this.settingsLabel}</span>
+              <span
+                class="tab-close"
+                role="button"
+                tabindex="0"
+                aria-label="Close Settings tab"
+                @click=${this.handleSettingsTabClose}
+                @keydown=${this.handleSettingsTabCloseKeydown}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </span>
+            </button>
+          ` : nothing}
         </div>
         <button
           class="scroll-btn ${this.canScrollRight ? 'visible' : ''}"
@@ -1466,7 +1521,7 @@ export class GnToolbar extends LitElement {
           </svg>
         </button>
         <button
-          class="menu-btn"
+          class="menu-btn ${this.settingsActive ? 'active' : ''}"
           title="Settings"
           aria-label="Settings"
           @click=${this.handleOpenSettings}
