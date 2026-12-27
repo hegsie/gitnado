@@ -117,17 +117,25 @@ fn validate_subtree_transport(url: &str) -> Result<()> {
 }
 
 fn resolve_subtree_url(repo: &git2::Repository, url: &str) -> Result<String> {
-    if url.contains(':') || Path::new(url).is_absolute() {
+    // Git treats a colon after the first slash as part of a local path.
+    if url.split('/').next().unwrap_or_default().contains(':') {
         return Ok(url.to_owned());
     }
-    relative_subtree_path(repo.workdir().unwrap_or(repo.path()), url)
+    local_subtree_path(repo.workdir().unwrap_or(repo.path()), url)
 }
 
-fn relative_subtree_path(root: &Path, url: &str) -> Result<String> {
-    root.join(url)
-        .into_os_string()
-        .into_string()
-        .map_err(|_| GitnadoError::OperationFailed("Subtree destination is not valid UTF-8".into()))
+fn local_subtree_path(root: &Path, url: &str) -> Result<String> {
+    let path = root.join(url).into_os_string().into_string().map_err(|_| {
+        GitnadoError::OperationFailed("Subtree destination is not valid UTF-8".into())
+    })?;
+    #[cfg(unix)]
+    if path.contains(':') {
+        // libgit2 otherwise selects SSH even for an absolute path containing ':'.
+        return url::Url::from_file_path(path)
+            .map(String::from)
+            .map_err(|_| GitnadoError::OperationFailed("Invalid local subtree URL".into()));
+    }
+    Ok(path)
 }
 
 fn fetch_subtree_commit(
@@ -640,11 +648,21 @@ mod tests {
         let target = TestRepo::with_initial_commit();
         target.create_commit("subtree", &[("vendor/file.txt", "content")]);
         let repo = target.repo();
-        let sink = target.path.join("backup.git");
+        #[cfg(unix)]
+        let relative = "./backup:mirror.git";
+        #[cfg(not(unix))]
+        let relative = "backup.git";
+        let sink = target.path.join(relative);
         let bare = git2::Repository::init_bare(&sink).unwrap();
-        repo.remote("backup", "backup.git").unwrap();
+        repo.remote("backup", relative).unwrap();
         let url = subtree_remote_url(&repo, "backup", true).unwrap();
-        assert_eq!(Path::new(&url), repo.workdir().unwrap().join("backup.git"));
+        #[cfg(unix)]
+        assert_eq!(
+            url::Url::parse(&url).unwrap().to_file_path().unwrap(),
+            repo.workdir().unwrap().join(relative)
+        );
+        #[cfg(not(unix))]
+        assert_eq!(Path::new(&url), repo.workdir().unwrap().join(relative));
         let commit = push_subtree(
             target.path_str(),
             "vendor".into(),
@@ -678,7 +696,8 @@ mod tests {
     fn rejects_relative_destinations_under_non_utf8_worktrees() {
         use std::os::unix::ffi::OsStrExt;
         let root = Path::new(std::ffi::OsStr::from_bytes(b"repo\xff"));
-        assert!(relative_subtree_path(root, "backup.git").is_err());
+        assert!(local_subtree_path(root, "backup.git").is_err());
+        assert!(local_subtree_path(Path::new("relative"), "backup:mirror.git").is_err());
     }
 
     #[test]
