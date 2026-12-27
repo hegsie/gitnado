@@ -17,7 +17,7 @@ import { customElement, property, state, query } from 'lit/decorators.js';
 import { sharedStyles, buttonStyles } from '../../styles/shared-styles.ts';
 import * as gitService from '../../services/git.service.ts';
 import type { BundleRef, BundleVerifyResult } from '../../services/git.service.ts';
-import { openDialog, saveDialog } from '../../services/dialog.service.ts';
+import { openDialog, saveDialog, showConfirm } from '../../services/dialog.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import type { Branch, Commit } from '../../types/git.types.ts';
 import './gn-modal.ts';
@@ -290,6 +290,11 @@ export class GnExportImportDialog extends LitElement {
   @state() private pinnedCommitOids: ReadonlySet<string> = new Set<string>();
   @state() private patchFile = '';
   @state() private patchTarget: PatchTarget = 'worktree';
+  @state() private mailboxFormat = false;
+  @state() private mailboxActive = false;
+  @state() private mailboxStateKnown = false;
+  @state() private mailboxLoading = false;
+  private mailboxStateSeq = 0;
 
   // ── Bundle ───────────────────────────────────────────────────────────────
   @state() private bundleMode: BundleMode = 'create';
@@ -402,6 +407,11 @@ export class GnExportImportDialog extends LitElement {
     this.pinnedCommitOids = new Set<string>();
     this.patchFile = '';
     this.patchTarget = 'worktree';
+    this.mailboxFormat = false;
+    this.mailboxActive = false;
+    this.mailboxStateKnown = false;
+    this.mailboxLoading = false;
+    this.mailboxStateSeq++;
     this.bundleMode = 'create';
     this.bundleAllRefs = true;
     this.selectedRefs = new Set<string>();
@@ -433,10 +443,18 @@ export class GnExportImportDialog extends LitElement {
   }
 
   private handleTabChange(tab: ExportImportTab): void {
+    if (this.tab === 'patch' && tab !== 'patch') {
+      this.mailboxStateSeq++;
+      this.mailboxLoading = false;
+      this.mailboxStateKnown = false;
+    }
     this.tab = tab;
     this.error = '';
     if (tab === 'archive' && this.previewFiles.length === 0 && !this.previewLoading) {
       void this.loadArchivePreview();
+    }
+    if (tab === 'patch' && this.mailboxFormat && this.patchMode === 'apply') {
+      void this.loadMailboxState();
     }
   }
 
@@ -629,12 +647,102 @@ export class GnExportImportDialog extends LitElement {
   private async handleChoosePatchFile(): Promise<void> {
     const chosen = await openDialog({
       title: 'Choose a patch file',
-      filters: [{ name: 'Patch', extensions: ['patch', 'diff'] }],
+      filters: [{ name: 'Patch', extensions: ['patch', 'diff', 'mbox'] }],
     });
     const file = Array.isArray(chosen) ? (chosen[0] ?? null) : chosen;
     if (!file) return;
     this.patchFile = file;
     this.error = '';
+  }
+
+  private async handleCreateMailbox(): Promise<void> {
+    if (this.operationRunning || this.selectedCommits.size === 0) return;
+    const repoPath = this.pinnedRepoPath;
+    const commits = [...this.selectedCommits];
+    this.operationRunning = true;
+    this.error = '';
+    try {
+      const file = await saveDialog({
+        title: 'Export mailbox patch series',
+        defaultPath: 'patch-series.mbox',
+        filters: [{ name: 'Mailbox', extensions: ['mbox'] }],
+      });
+      if (!file) return;
+      const result = await gitService.exportMailbox(repoPath, commits, file);
+      if (!result.success) {
+        this.error = result.error?.message ?? 'Failed to export mailbox';
+        return;
+      }
+      showToast(`Mailbox written to ${file}`, 'success');
+      this.close();
+    } catch (err) {
+      this.error = err instanceof Error ? err.message : 'Failed to export mailbox';
+    } finally {
+      this.operationRunning = false;
+    }
+  }
+
+  private async loadMailboxState(): Promise<void> {
+    const repoPath = this.pinnedRepoPath;
+    const seq = ++this.mailboxStateSeq;
+    this.mailboxLoading = true;
+    this.mailboxStateKnown = false;
+    this.error = '';
+    try {
+      const result = await gitService.mailboxInProgress(repoPath);
+      if (seq !== this.mailboxStateSeq || this.pinnedRepoPath !== repoPath || !this.isOpen) return;
+      if (!result.success) {
+        this.error = result.error?.message ?? 'Failed to check mailbox state';
+        return;
+      }
+      this.mailboxActive = result.data === true;
+      this.mailboxStateKnown = true;
+    } catch (err) {
+      if (seq !== this.mailboxStateSeq || this.pinnedRepoPath !== repoPath || !this.isOpen) return;
+      this.error = err instanceof Error ? err.message : 'Failed to check mailbox state';
+    } finally {
+      if (seq === this.mailboxStateSeq) this.mailboxLoading = false;
+    }
+  }
+
+  private async handleMailboxAction(action: 'start' | 'continue' | 'skip' | 'abort'): Promise<void> {
+    if (this.operationRunning || !this.mailboxStateKnown ||
+        (action === 'start' ? this.mailboxActive || !this.patchFile : !this.mailboxActive)) return;
+    const repoPath = this.pinnedRepoPath;
+    const file = this.patchFile;
+    if (!tryAcquireRefOp(repoPath)) {
+      warnRepositoryBusy();
+      return;
+    }
+    this.operationRunning = true;
+    this.error = '';
+    try {
+      if (action === 'skip' || action === 'abort') {
+        const message = action === 'skip'
+          ? 'Skip the current mailbox patch? Git may discard its changes and other uncommitted changes.'
+          : 'Abort the mailbox series? Git resets the working tree and may discard uncommitted changes.';
+        if (!await showConfirm('Confirm mailbox operation', message, 'warning')) return;
+      }
+      const result = await gitService.applyMailbox(repoPath, action, action === 'start' ? file : undefined);
+      this.dispatchEvent(new CustomEvent('patch-applied', {
+        detail: { repositoryPath: repoPath, target: 'mailbox' },
+        bubbles: true,
+        composed: true,
+      }));
+      await this.loadMailboxState();
+      if (!result.success) {
+        this.error = result.error?.message ?? 'Mailbox application failed';
+      } else {
+        if (this.mailboxStateKnown && !this.mailboxActive) this.patchFile = '';
+        showToast(action === 'abort' ? 'Mailbox application aborted' : 'Mailbox operation completed', 'success');
+      }
+    } catch (err) {
+      await this.loadMailboxState();
+      this.error = err instanceof Error ? err.message : 'Mailbox application failed';
+    } finally {
+      this.operationRunning = false;
+      releaseRefOp(repoPath);
+    }
   }
 
   private async handleCheckPatch(): Promise<void> {
@@ -952,12 +1060,24 @@ export class GnExportImportDialog extends LitElement {
         <span class="hint" data-testid="patch-selected-count"
           >${this.selectedCommits.size} selected — files are numbered oldest first</span
         >
+        ${this.mailboxFormat
+          ? html`<span class="hint">Select a contiguous sequence of non-merge commits.</span>`
+          : nothing}
       </div>
     `;
   }
 
   private renderPatchApply() {
     return html`
+      ${this.mailboxFormat && this.mailboxActive
+        ? html`<div class="warning" data-testid="mailbox-active">
+            A mailbox series is in progress. Resolve and stage conflicts before continuing,
+            or skip the current patch or abort the series.
+          </div>`
+        : nothing}
+      ${this.mailboxFormat && !this.mailboxActive
+        ? html`<span class="hint">Empty mailbox messages, including cover letters, are recorded as empty commits.</span>`
+        : nothing}
       <div class="field">
         <label>Patch file</label>
         <div class="check-row">
@@ -965,7 +1085,7 @@ export class GnExportImportDialog extends LitElement {
             class="btn btn-secondary"
             data-testid="patch-choose-file"
             @click=${this.handleChoosePatchFile}
-            ?disabled=${this.operationRunning}
+            ?disabled=${this.operationRunning || (this.mailboxFormat && this.mailboxActive)}
           >
             Choose patch file…
           </button>
@@ -975,7 +1095,7 @@ export class GnExportImportDialog extends LitElement {
         </div>
       </div>
 
-      <div class="field">
+      ${!this.mailboxFormat ? html`<div class="field">
         <label>Apply to</label>
         <div class="radio-row">
           <label>
@@ -1005,12 +1125,30 @@ export class GnExportImportDialog extends LitElement {
             Index (staged)
           </label>
         </div>
-      </div>
+      </div>` : nothing}
     `;
   }
 
   private renderPatch() {
     return html`
+      <div class="field">
+        <label for="patch-format">Patch format</label>
+        <select id="patch-format" .value=${this.mailboxFormat ? 'mailbox' : 'diff'}
+          @change=${(e: Event) => {
+            this.mailboxFormat = (e.target as HTMLSelectElement).value === 'mailbox';
+            this.error = '';
+            if (this.mailboxFormat && this.patchMode === 'apply') void this.loadMailboxState();
+            if (!this.mailboxFormat) {
+              this.mailboxStateSeq++;
+              this.mailboxLoading = false;
+              this.mailboxStateKnown = false;
+            }
+          }}
+          ?disabled=${this.operationRunning}>
+          <option value="diff">Diff patch</option>
+          <option value="mailbox">Commit-series mailbox</option>
+        </select>
+      </div>
       <div class="radio-row">
         <label>
           <input
@@ -1020,6 +1158,9 @@ export class GnExportImportDialog extends LitElement {
             @change=${() => {
               this.patchMode = 'create';
               this.error = '';
+              this.mailboxStateSeq++;
+              this.mailboxLoading = false;
+              this.mailboxStateKnown = false;
             }}
             ?disabled=${this.operationRunning}
           />
@@ -1033,6 +1174,7 @@ export class GnExportImportDialog extends LitElement {
             @change=${() => {
               this.patchMode = 'apply';
               this.error = '';
+              if (this.mailboxFormat) void this.loadMailboxState();
             }}
             ?disabled=${this.operationRunning}
           />
@@ -1195,12 +1337,32 @@ export class GnExportImportDialog extends LitElement {
           <button
             class="btn btn-primary"
             data-testid="patch-create"
-            @click=${this.handleCreatePatch}
+            @click=${this.mailboxFormat ? this.handleCreateMailbox : this.handleCreatePatch}
             ?disabled=${this.operationRunning || this.selectedCommits.size === 0}
           >
-            ${this.operationRunning ? 'Writing…' : 'Create patch files…'}
+            ${this.operationRunning ? 'Writing…' : this.mailboxFormat ? 'Export mailbox…' : 'Create patch files…'}
           </button>
         `;
+      }
+      if (this.mailboxFormat) {
+        if (!this.mailboxStateKnown && !this.mailboxLoading) {
+          return html`<button class="btn btn-secondary" data-testid="mailbox-retry" @click=${this.loadMailboxState}>Retry mailbox status</button>`;
+        }
+        if (this.mailboxActive) {
+          return html`${(['continue', 'skip', 'abort'] as const).map((action) => html`
+            <button class="btn ${action === 'continue' ? 'btn-primary' : 'btn-secondary'}"
+              data-testid="mailbox-${action}"
+              @click=${() => this.handleMailboxAction(action)}
+              ?disabled=${this.operationRunning || this.mailboxLoading || this.lock.busy}>
+              ${action === 'continue' ? 'Continue' : action === 'skip' ? 'Skip patch' : 'Abort series'}
+            </button>
+          `)}`;
+        }
+        return html`<button class="btn btn-primary" data-testid="mailbox-start"
+          @click=${() => this.handleMailboxAction('start')}
+          ?disabled=${this.operationRunning || this.mailboxLoading || !this.mailboxStateKnown || !this.patchFile || this.lock.busy}>
+          Apply mailbox
+        </button>`;
       }
       return html`
         <button

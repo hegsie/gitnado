@@ -190,6 +190,163 @@ describe('gn-export-import-dialog', () => {
     setupMocks();
   });
 
+  describe('mailbox patches', () => {
+    async function selectMailbox(el: GnExportImportDialog): Promise<void> {
+      const select = q<HTMLSelectElement>(el, '#patch-format');
+      select.value = 'mailbox';
+      select.dispatchEvent(new Event('change'));
+      await settle(el);
+    }
+
+    it('exports the selected commits to a mailbox', async () => {
+      dialogSaveResult = '/out/series.mbox';
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'create', commitOid: OID_MID });
+      await selectMailbox(el);
+      await click(el, '[data-testid="patch-create"]');
+      expect(argsOf('export_mailbox')).to.deep.equal({
+        path: REPO_PATH, commitOids: [OID_MID], outputPath: '/out/series.mbox',
+      });
+      expect(lastToast()?.message).to.include('/out/series.mbox');
+    });
+
+    it('does not export on cancellation and displays export failures', async () => {
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'create', commitOid: OID_MID });
+      await selectMailbox(el);
+      await click(el, '[data-testid="patch-create"]');
+      expect(calls('export_mailbox')).to.have.length(0);
+      dialogSaveResult = '/out/series.mbox';
+      overrides['export_mailbox'] = () => Promise.reject(new Error('Cannot export'));
+      await click(el, '[data-testid="patch-create"]');
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Cannot export');
+      expect(modalOf(el).open).to.equal(true);
+      overrides['plugin:dialog|save'] = () => Promise.reject(new Error('Picker unavailable'));
+      await click(el, '[data-testid="patch-create"]');
+      expect(el.shadowRoot?.querySelector('[data-testid="dialog-error"]')).not.to.exist;
+    });
+
+    it('keeps conflict recovery available after a failed mailbox application', async () => {
+      dialogOpenResult = '/out/series.mbox';
+      let active = false;
+      overrides['mailbox_in_progress'] = () => Promise.resolve(active);
+      overrides['apply_mailbox'] = () => {
+        if (!active) {
+          active = true;
+          return Promise.reject(new Error('Patch failed'));
+        }
+        active = false;
+        return Promise.resolve(null);
+      };
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      await click(el, '[data-testid="patch-choose-file"]');
+      await click(el, '[data-testid="mailbox-start"]');
+      expect(argsOf('apply_mailbox')).to.deep.equal({
+        path: REPO_PATH, action: 'start', patchPath: '/out/series.mbox',
+      });
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Patch failed');
+      expect(q(el, '[data-testid="mailbox-active"]')).to.exist;
+      await click(el, '[data-testid="mailbox-continue"]');
+      expect(argsOf('apply_mailbox').action).to.equal('continue');
+      expect(el.shadowRoot?.querySelector('[data-testid="mailbox-active"]')).not.to.exist;
+      expect(q<HTMLButtonElement>(el, '[data-testid="mailbox-start"]').disabled).to.equal(true);
+    });
+
+    it('does not abort when the confirmation is declined', async () => {
+      overrides['mailbox_in_progress'] = () => Promise.resolve(true);
+      overrides['plugin:dialog|message'] = () => Promise.resolve('Cancel');
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      await click(el, '[data-testid="mailbox-abort"]');
+      expect(calls('apply_mailbox')).to.have.length(0);
+      expect(isRefOpRunning(REPO_PATH)).to.equal(false);
+    });
+
+    it('confirms and applies skip and abort to the pinned repository', async () => {
+      overrides['mailbox_in_progress'] = () => Promise.resolve(true);
+      overrides['plugin:dialog|message'] = () => Promise.resolve('Ok');
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      el.repositoryPath = '/other/repo';
+      await click(el, '[data-testid="mailbox-skip"]');
+      expect(argsOf('plugin:dialog|message').message).to.include('other uncommitted changes');
+      expect(argsOf('apply_mailbox')).to.deep.equal({ path: REPO_PATH, action: 'skip', patchPath: undefined });
+      await click(el, '[data-testid="mailbox-abort"]');
+      expect(argsOf('apply_mailbox')).to.deep.equal({ path: REPO_PATH, action: 'abort', patchPath: undefined });
+    });
+
+    it('does not run mailbox actions while another operation holds the lock', async () => {
+      overrides['mailbox_in_progress'] = () => Promise.resolve(true);
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      expect(tryAcquireRefOp(REPO_PATH)).to.equal(true);
+      await (el as unknown as { handleMailboxAction: (action: string) => Promise<void> }).handleMailboxAction('continue');
+      expect(calls('apply_mailbox')).to.have.length(0);
+    });
+
+    it('retries an unavailable mailbox status', async () => {
+      overrides['mailbox_in_progress'] = () => Promise.reject(new Error('Status unavailable'));
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      expect(q(el, '[data-testid="dialog-error"]').textContent).to.include('Status unavailable');
+      overrides['mailbox_in_progress'] = () => Promise.resolve(false);
+      await click(el, '[data-testid="mailbox-retry"]');
+      expect(calls('mailbox_in_progress')).to.have.length.greaterThan(1);
+      expect(el.shadowRoot?.querySelector('[data-testid="dialog-error"]')).not.to.exist;
+    });
+
+    it('ignores a stale mailbox status after changing patch format', async () => {
+      let finish!: (value: boolean) => void;
+      overrides['mailbox_in_progress'] = () => new Promise(resolve => { finish = resolve; });
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      const select = q<HTMLSelectElement>(el, '#patch-format');
+      select.value = 'diff';
+      select.dispatchEvent(new Event('change'));
+      finish(true);
+      await settle(el);
+      expect(el.shadowRoot?.querySelector('[data-testid="mailbox-active"]')).not.to.exist;
+      expect(q(el, '[data-testid="patch-check"]')).to.exist;
+    });
+
+    it('refreshes mailbox status after leaving and returning to the patch tab', async () => {
+      overrides['mailbox_in_progress'] = () => Promise.resolve(true);
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      const internal = el as unknown as { handleTabChange: (tab: string) => void };
+      internal.handleTabChange('archive');
+      await settle(el);
+      internal.handleTabChange('patch');
+      await settle(el);
+      expect(calls('mailbox_in_progress')).to.have.length(2);
+      expect(q(el, '[data-testid="mailbox-active"]')).to.exist;
+    });
+
+    it('refreshes mailbox status when switching between create and apply modes', async () => {
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'apply' });
+      await selectMailbox(el);
+      const modes = el.shadowRoot!.querySelectorAll<HTMLInputElement>('input[name="patch-mode"]');
+      modes[0].dispatchEvent(new Event('change'));
+      await settle(el);
+      modes[1].dispatchEvent(new Event('change'));
+      await settle(el);
+      expect(calls('mailbox_in_progress')).to.have.length(2);
+    });
+
+    it('does not execute mailbox operations when their preconditions are unmet', async () => {
+      const el = await openDialogAt({ tab: 'patch', patchMode: 'create' });
+      await selectMailbox(el);
+      const internal = el as unknown as {
+        handleCreateMailbox: () => Promise<void>;
+        handleMailboxAction: (action: string) => Promise<void>;
+      };
+      await internal.handleCreateMailbox();
+      await internal.handleMailboxAction('start');
+      await internal.handleMailboxAction('continue');
+      expect(calls('export_mailbox')).to.have.length(0);
+      expect(calls('apply_mailbox')).to.have.length(0);
+    });
+  });
+
   // ── Archive ──────────────────────────────────────────────────────────────
   describe('archive', () => {
     it('keeps ref data pinned when the host switches repositories', async () => {

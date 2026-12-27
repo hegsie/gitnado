@@ -355,7 +355,7 @@ export class GnConflictResolutionDialog extends LitElement {
 
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: String }) repositoryPath = '';
-  @property({ type: String }) operationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' = 'merge';
+  @property({ type: String }) operationType: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'stash' | 'mailbox' = 'merge';
   /** The file the user clicked to get here — preselected over the first conflict. */
   @property({ attribute: false }) initialFilePath: string | null = null;
   /**
@@ -959,6 +959,9 @@ export class GnConflictResolutionDialog extends LitElement {
         case 'revert':
           result = await gitService.abortRevert({ path: this.repositoryPath });
           break;
+        case 'mailbox':
+          result = await gitService.applyMailbox(this.repositoryPath, 'abort');
+          break;
         case 'stash': {
           // There's no backend "abort stash apply". A hard reset to HEAD would
           // destroy UNRELATED uncommitted changes when the stash was applied/popped
@@ -1081,10 +1084,10 @@ export class GnConflictResolutionDialog extends LitElement {
    * this is the Skip half. Unlike Abort it KEEPS the picks already applied and
    * resumes the rest of the range, so it is the only exit from an
    * already-applied commit that does not throw the whole range away. Only
-   * cherry-pick and revert have a backend skip.
+   * cherry-pick, revert and mailbox application have a backend skip.
    */
   private async handleSkip(): Promise<void> {
-    if (this.operationType !== 'cherry-pick' && this.operationType !== 'revert') return;
+    if (this.operationType !== 'cherry-pick' && this.operationType !== 'revert' && this.operationType !== 'mailbox') return;
     if (
       !this.repositoryPath ||
       this.continuing ||
@@ -1114,13 +1117,14 @@ export class GnConflictResolutionDialog extends LitElement {
       // for exactly that reason, and the banner's Skip confirms as soon as the
       // repo has conflicted files; a one-click Skip in the surface where the
       // resolution work actually happens was the only unguarded path to that
-      // loss. On an empty stop (nothing conflicted, nothing resolved) there is
-      // nothing to lose, so it stays a single click there.
-      if (this.conflicts.length > 0 || this.resolvedFiles.size > 0) {
+      // loss. Mailbox skip may discard other changes even at an empty stop.
+      if (this.operationType === 'mailbox' || this.conflicts.length > 0 || this.resolvedFiles.size > 0) {
         const confirmed = await showConfirm(
           `Skip ${this.getOperationTitle().toLowerCase()}?`,
-          `This commit will not be applied and the conflict resolutions for it are ` +
-            `discarded. Commits already applied stay, and the rest of the range continues.`,
+          this.operationType === 'mailbox'
+            ? 'Git may discard the current patch and other uncommitted changes. Earlier commits stay, and the rest of the series continues.'
+            : `This commit will not be applied and the conflict resolutions for it are ` +
+                `discarded. Commits already applied stay, and the rest of the range continues.`,
           'warning',
         );
         if (!confirmed) return;
@@ -1129,7 +1133,9 @@ export class GnConflictResolutionDialog extends LitElement {
       const result =
         this.operationType === 'cherry-pick'
           ? await gitService.skipCherryPick({ path: this.repositoryPath })
-          : await gitService.skipRevert({ path: this.repositoryPath });
+          : this.operationType === 'revert'
+            ? await gitService.skipRevert({ path: this.repositoryPath })
+            : await gitService.applyMailbox(this.repositoryPath, 'skip');
 
       if (result.success) {
         showToast(`Skipped ${this.getOperationTitle().toLowerCase()}`, 'success');
@@ -1145,7 +1151,8 @@ export class GnConflictResolutionDialog extends LitElement {
       console.error('Failed to skip:', result.error);
       if (
         result.error?.code === 'CHERRY_PICK_CONFLICT' ||
-        result.error?.code === 'REVERT_CONFLICT'
+        result.error?.code === 'REVERT_CONFLICT' ||
+        this.operationType === 'mailbox'
       ) {
         await this.loadConflicts();
         if (this.conflicts.length > 0) {
@@ -1181,6 +1188,7 @@ export class GnConflictResolutionDialog extends LitElement {
       m.includes('no revert') ||
       m.includes('revert_head') ||
       m.includes('not in progress') ||
+      (this.operationType === 'mailbox' && m.includes('requested mailbox operation is not available')) ||
       m.includes('nothing to abort')
     );
   }
@@ -1317,6 +1325,19 @@ export class GnConflictResolutionDialog extends LitElement {
       // in the same words the four direct-rebase toasts use.
       let completionSuffix = '';
       switch (this.operationType) {
+        case 'mailbox':
+          result = await gitService.applyMailbox(this.repositoryPath, 'continue');
+          if (!result.success) {
+            await this.loadConflicts();
+            if (this.conflicts.length > 0) {
+              this.resolvedFiles = new Set();
+              this.selectedIndex = 0;
+              return;
+            }
+            showToast(result.error?.message ?? 'Failed to continue mailbox', 'error');
+            return;
+          }
+          break;
         case 'rebase':
           result = await gitService.continueRebase({ path: this.repositoryPath });
           if (!result.success) {
@@ -1625,6 +1646,8 @@ export class GnConflictResolutionDialog extends LitElement {
         return 'Revert';
       case 'stash':
         return 'Stash';
+      case 'mailbox':
+        return 'Mailbox';
       default:
         return 'Merge';
     }
@@ -1794,7 +1817,7 @@ export class GnConflictResolutionDialog extends LitElement {
             >
               Abort ${this.getOperationTitle()}
             </button>
-            ${this.operationType === 'cherry-pick' || this.operationType === 'revert'
+            ${this.operationType === 'cherry-pick' || this.operationType === 'revert' || this.operationType === 'mailbox'
               ? html`
                   <button
                     class="btn skip-btn"
@@ -1847,6 +1870,8 @@ export class GnConflictResolutionDialog extends LitElement {
                       ? this.stashSourceCertain
                         ? 'The conflicted files will be reverted to their committed (HEAD) state, discarding the applied stash changes in those files. Any unrelated uncommitted changes are kept, and the stash entry itself remains in the stash list.'
                         : 'The conflicted files will be reverted to their committed (HEAD) state, discarding those changes. If they did not come from a stash apply, they are not saved anywhere else — this cannot be undone.'
+                      : this.operationType === 'mailbox'
+                        ? 'Git will reset the working tree, discarding the series and potentially other uncommitted changes. This cannot be undone.'
                       : 'All resolved changes will be lost. This cannot be undone.'}
                   </div>
                   <div class="confirm-actions">
