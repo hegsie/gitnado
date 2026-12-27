@@ -106,6 +106,28 @@ describe('subtree dialog', () => {
     expect(dialog.pinnedRepositoryPathIfOpen).to.equal(null);
   });
 
+  it('refreshes the pinned repository after a conflicting pull and successful push', async () => {
+    const dialog = await openDialog();
+    const changed: string[] = [];
+    dialog.addEventListener('subtrees-changed', (event) => {
+      changed.push((event as CustomEvent<{ repositoryPath: string }>).detail.repositoryPath);
+    });
+    input(dialog, 'prefix', 'vendor/lib');
+    await select(dialog, 'pull');
+    dialog.repositoryPath = '/other';
+    (dialog as unknown as { executeSubtree: () => Promise<unknown> }).executeSubtree =
+      async () => ({ success: false, error: { message: 'Merge conflict' } });
+    submit(dialog);
+    await waitUntil(() => dialog.shadowRoot!.querySelector('[role="alert"]') !== null);
+    expect(changed).to.deep.equal(['/repo']);
+    await select(dialog, 'push');
+    (dialog as unknown as { executeSubtree: () => Promise<unknown> }).executeSubtree =
+      async () => ({ success: true });
+    submit(dialog);
+    await waitUntil(() => !dialog.operationInFlight);
+    expect(changed).to.deep.equal(['/repo', '/repo']);
+  });
+
   it('reports transfer errors and leaves policy refusals to the gate', async () => {
     const dialog = await openDialog();
     input(dialog, 'prefix', 'vendor/lib');
@@ -159,11 +181,14 @@ describe('subtree dialog', () => {
     submit(dialog);
     await waitUntil(() => calls.some((call) => call.command === 'add_subtree'));
     submit(dialog);
-    dialog.shadowRoot!.querySelector('gn-modal')!.dispatchEvent(new CustomEvent('close'));
+    const modal = dialog.shadowRoot!.querySelector('gn-modal')!;
+    modal.close();
+    await elementUpdated(modal);
+    expect(modal.open).to.equal(true);
     expect(closed).to.equal(0);
     finish(null);
     await waitUntil(() => !dialog.operationInFlight);
-    dialog.shadowRoot!.querySelector('gn-modal')!.dispatchEvent(new CustomEvent('close'));
+    modal.close();
     expect(closed).to.equal(1);
   });
 });

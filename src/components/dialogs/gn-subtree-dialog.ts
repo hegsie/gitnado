@@ -63,8 +63,13 @@ export class GnSubtreeDialog extends GnRepoScopedDialogBase {
     }
   }
 
-  private close(): void {
-    if (!this.busy) this.dispatchEvent(new CustomEvent('close'));
+  private close(event: Event): void {
+    event.stopPropagation();
+    if (this.busy) {
+      this.shadowRoot!.querySelector('gn-modal')!.open = true;
+      return;
+    }
+    this.dispatchEvent(new CustomEvent('close'));
   }
 
   private async submit(event: Event): Promise<void> {
@@ -91,7 +96,7 @@ export class GnSubtreeDialog extends GnRepoScopedDialogBase {
         this.result = operation === 'split'
           ? `Split commit: ${response.data}`
           : `Subtree ${operation} completed.`;
-        if (operation !== 'split') this.dispatchRepoEvent('subtrees-changed', path);
+        if (operation === 'push') this.dispatchRepoEvent('subtrees-changed', path);
       } else if (!gitService.isNetworkGateRefusal(response.error)) {
         this.error = response.error?.message ?? 'Subtree operation failed.';
       }
@@ -100,6 +105,8 @@ export class GnSubtreeDialog extends GnRepoScopedDialogBase {
     } finally {
       this.busy = false;
       releaseRefOp(path);
+      // A failed merge may have left conflicts in the index.
+      if (operation === 'add' || operation === 'pull') this.dispatchRepoEvent('subtrees-changed', path);
     }
   }
 

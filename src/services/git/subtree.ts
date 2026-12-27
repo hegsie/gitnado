@@ -40,15 +40,20 @@ export async function runSubtree(
     return blockedResult();
   }
 
-  const result = await invokeCommand<string | void>(`${operation}_subtree`, {
+  const args = {
     path,
     prefix,
     remote,
     branch,
-    ...(operation === 'push' ? {} : { squash }),
     expectedUrl,
     token: null,
     tokenUrl: null,
-  });
+  };
+  if (operation === 'push') {
+    return surfaceBackendRefusal(await invokeCommand<string>('push_subtree', args));
+  }
+  const result = operation === 'add'
+    ? await invokeCommand<void>('add_subtree', { ...args, squash })
+    : await invokeCommand<void>('pull_subtree', { ...args, squash });
   return surfaceBackendRefusal(result);
 }

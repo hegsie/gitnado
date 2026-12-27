@@ -116,6 +116,20 @@ fn validate_subtree_transport(url: &str) -> Result<()> {
     Ok(())
 }
 
+fn resolve_subtree_url(repo: &git2::Repository, url: &str) -> Result<String> {
+    if url.contains(':') || Path::new(url).is_absolute() {
+        return Ok(url.to_owned());
+    }
+    relative_subtree_path(repo.workdir().unwrap_or(repo.path()), url)
+}
+
+fn relative_subtree_path(root: &Path, url: &str) -> Result<String> {
+    root.join(url)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| GitnadoError::OperationFailed("Subtree destination is not valid UTF-8".into()))
+}
+
 fn fetch_subtree_commit(
     repo: &git2::Repository,
     remote_name: &str,
@@ -135,20 +149,30 @@ fn fetch_subtree_commit(
             "Subtree remote has no valid fetch URL".into(),
         ));
     }
+    let resolved = resolve_subtree_url(repo, url)?;
     if expected_url
         .as_deref()
-        .is_some_and(|expected| expected != url)
+        .is_some_and(|expected| expected != resolved)
     {
         return Err(GitnadoError::OperationFailed(
             "Subtree fetch destination changed; retry the operation".into(),
         ));
     }
-    crate::services::security::guard_remote_url(url)?;
-    validate_subtree_transport(url)?;
-    if token.is_some() && token_url.as_deref() != Some(url) {
+    crate::services::security::guard_remote_url(&resolved)?;
+    validate_subtree_transport(&resolved)?;
+    if token.is_some() && token_url.as_deref() != Some(&resolved) {
         return Err(GitnadoError::OperationFailed(
             "Subtree credential does not match the fetch destination".into(),
         ));
+    }
+    if resolved != url {
+        let candidate = repo.remote_anonymous(&resolved)?;
+        if candidate.url()? != resolved {
+            return Err(GitnadoError::OperationFailed(
+                "Subtree fetch destination changed during resolution; retry the operation".into(),
+            ));
+        }
+        remote = candidate;
     }
     let temporary_ref = format!("refs/gitnado/subtree/{}", uuid::Uuid::new_v4());
     let refspec = format!("{remote_ref}:{temporary_ref}");
@@ -261,17 +285,17 @@ pub async fn pull_subtree(
 
 fn require_single_push_destination(repo: &git2::Repository, remote: &str) -> Result<()> {
     let config = repo.config()?;
-    let key = format!("remote.{remote}.pushurl");
-    let mut entries = config.multivar(&key, None)?;
-    let mut count = 0;
-    while let Some(entry) = entries.next() {
-        entry?;
-        count += 1;
-        if count > 1 {
+    for field in ["pushurl", "url"] {
+        let mut entries = config.multivar(&format!("remote.{remote}.{field}"), None)?;
+        if entries.next().transpose()?.is_none() {
+            continue;
+        }
+        if entries.next().transpose()?.is_some() {
             return Err(GitnadoError::OperationFailed(
                 "Subtree push requires a remote with a single push URL".into(),
             ));
         }
+        break;
     }
     Ok(())
 }
@@ -295,7 +319,7 @@ fn subtree_remote_url(repo: &git2::Repository, name: &str, push: bool) -> Result
     if url.is_empty() {
         return Err(invalid_url());
     }
-    Ok(url.to_string())
+    resolve_subtree_url(repo, url)
 }
 
 #[tauri::command]
@@ -334,6 +358,7 @@ fn push_commit(repo: &git2::Repository, prefix: &str, source: SubtreeSource) -> 
             "Subtree remote has no valid push URL".into(),
         ));
     }
+    let url = resolve_subtree_url(repo, url)?;
     if source
         .expected_url
         .as_deref()
@@ -343,7 +368,6 @@ fn push_commit(repo: &git2::Repository, prefix: &str, source: SubtreeSource) -> 
             "Subtree push destination changed; retry the operation".into(),
         ));
     }
-    let url = url.to_string();
     crate::services::security::guard_remote_url(&url)?;
     validate_subtree_transport(&url)?;
     if source.token.is_some() && source.token_url.as_deref() != Some(url.as_str()) {
@@ -353,7 +377,7 @@ fn push_commit(repo: &git2::Repository, prefix: &str, source: SubtreeSource) -> 
     }
     // libgit2's local push transport opens remote.url even when it selected
     // remote.pushurl. Use an in-memory remote pinned to the guarded destination.
-    if crate::services::security::is_local_remote_target(&url) || !url.contains(':') {
+    if crate::services::security::is_local_remote_target(&url) {
         let candidate = repo.remote_anonymous(&url)?;
         let candidate_url = candidate.url().map_err(invalid_url)?;
         let candidate_push_url = candidate.pushurl().map_err(invalid_url)?;
@@ -484,6 +508,7 @@ mod tests {
 
     #[test]
     fn refuses_push_from_a_bare_repository() {
+        let _policy = crate::services::security::test_support::no_policy();
         let directory = tempfile::tempdir().unwrap();
         let bare = git2::Repository::init_bare(directory.path()).unwrap();
         bare.remote("sink", directory.path().to_str().unwrap())
@@ -607,6 +632,74 @@ mod tests {
                 .unwrap()
                 .count(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn relative_remotes_use_the_selected_worktree_for_fetch_and_push() {
+        let target = TestRepo::with_initial_commit();
+        target.create_commit("subtree", &[("vendor/file.txt", "content")]);
+        let repo = target.repo();
+        let sink = target.path.join("backup.git");
+        let bare = git2::Repository::init_bare(&sink).unwrap();
+        repo.remote("backup", "backup.git").unwrap();
+        let url = subtree_remote_url(&repo, "backup", true).unwrap();
+        assert_eq!(Path::new(&url), repo.workdir().unwrap().join("backup.git"));
+        let commit = push_subtree(
+            target.path_str(),
+            "vendor".into(),
+            "backup".into(),
+            "main".into(),
+            None,
+            None,
+            Some(url.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            bare.refname_to_id("refs/heads/main").unwrap().to_string(),
+            commit
+        );
+        let (oid, temporary) =
+            fetch_subtree_commit(&repo, "backup", "main", None, None, Some(url.clone())).unwrap();
+        assert_eq!(oid.to_string(), commit);
+        remove_temporary_ref(&repo, &temporary).unwrap();
+        repo.config()
+            .unwrap()
+            .set_str("url.https://other.invalid/.insteadOf", &url)
+            .unwrap();
+        let error =
+            fetch_subtree_commit(&repo, "backup", "main", None, None, Some(url)).unwrap_err();
+        assert!(error.to_string().contains("changed during resolution"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn rejects_relative_destinations_under_non_utf8_worktrees() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"repo\xff"));
+        assert!(relative_subtree_path(root, "backup.git").is_err());
+    }
+
+    #[test]
+    fn rejects_multiple_fallback_urls_unless_push_has_a_single_explicit_destination() {
+        let target = TestRepo::with_initial_commit();
+        let repo = target.repo();
+        repo.remote("backup", "/first").unwrap();
+        let mut config = repo.config().unwrap();
+        config
+            .set_multivar("remote.backup.url", "^$", "/second")
+            .unwrap();
+        assert!(subtree_remote_url(&repo, "backup", true)
+            .unwrap_err()
+            .to_string()
+            .contains("single push URL"));
+        config
+            .set_str("remote.backup.pushurl", "ssh://example.invalid/repo")
+            .unwrap();
+        assert_eq!(
+            subtree_remote_url(&repo, "backup", true).unwrap(),
+            "ssh://example.invalid/repo"
         );
     }
 
