@@ -1,9 +1,15 @@
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 let invoke: Invoke = async () => null;
 let callback = 0;
+const url = 'https://github.com/example/history.git';
 
 (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
-  invoke: (command: string, args?: Record<string, unknown>) => invoke(command, args),
+  invoke: async (command: string, args?: Record<string, unknown>) => {
+    const response = await invoke(command, args);
+    if (response === null && command === 'get_fetch_remote') return 'upstream';
+    if (response === null && command === 'get_remotes') return [{ name: 'upstream', url }];
+    return response;
+  },
   transformCallback: () => callback++,
 };
 
@@ -11,12 +17,13 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { settingsStore } from '../../../stores/settings.store.ts';
 import { uiStore } from '../../../stores/ui.store.ts';
 import { progressService } from '../../../services/progress.service.ts';
+import { deepenRepository, unshallowRepository } from '../../../services/git.service.ts';
 import type { GnShallowHistory } from '../gn-shallow-history.ts';
 import '../gn-shallow-history.ts';
 
 describe('shallow history actions', () => {
   beforeEach(() => {
-    settingsStore.setState({ offlineMode: false, remoteAllowlist: [] });
+    settingsStore.setState({ offlineMode: false, remoteAllowlist: [], networkOperationTimeout: 17 });
     uiStore.setState({ toasts: [] });
     invoke = async () => null;
   });
@@ -25,6 +32,8 @@ describe('shallow history actions', () => {
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
     invoke = async (command, args) => {
       calls.push({ command, args });
+      if (command === 'detect_github_repo') return { remoteName: 'upstream', owner: 'example', repo: 'history' };
+      if (command === 'get_keyring_token') return 'history-test-token';
       return null;
     };
     const refreshed: string[] = [];
@@ -47,7 +56,9 @@ describe('shallow history actions', () => {
       deepen.click();
       await waitUntil(() => refreshed.length === 1);
       const call = calls.find(({ command }) => command === 'deepen_repository_with_progress');
-      expect(call?.args).to.include({ path: '/repo', depth: 13 });
+      expect(call?.args).to.include({
+        path: '/repo', depth: 13, remote: 'upstream', remoteUrl: url, timeoutSecs: 17, token: 'history-test-token',
+      });
       expect(call?.args?.operationId).to.be.a('string');
       expect(refreshed).to.deep.equal(['/repo']);
       expect(progressService.getOperations()).to.have.length(0);
@@ -55,6 +66,67 @@ describe('shallow history actions', () => {
       window.removeEventListener('repository-refresh', listener);
     }
   });
+
+  it('does not invoke a fetch if the selected remote disappears', async () => {
+    invoke = async () => { throw new Error('No fetch remote'); };
+    expect((await deepenRepository('/repo', 2)).success).to.be.false;
+    invoke = async () => '';
+    expect((await unshallowRepository('/repo')).success).to.be.false;
+    invoke = async (command) => command === 'get_remotes' ? [] : null;
+    expect((await unshallowRepository('/repo')).error?.code).to.equal('REMOTE_NOT_FOUND');
+  });
+
+  it('pins the remote for both non-progress commands without a token or deadline', async () => {
+    const calls: string[] = [];
+    settingsStore.setState({ networkOperationTimeout: 0 });
+    invoke = async (command, args) => {
+      if (command.endsWith('_repository')) {
+        calls.push(command);
+        expect(args).to.include({ remote: 'upstream', remoteUrl: url, timeoutSecs: 0, token: undefined });
+      }
+      return null;
+    };
+    expect((await deepenRepository('/repo', 1)).success).to.be.true;
+    expect((await unshallowRepository('/repo')).success).to.be.true;
+    expect(calls).to.deep.equal(['deepen_repository', 'unshallow_repository']);
+  });
+
+  it('never sends an origin token to a different fetch host', async () => {
+    const mirror = 'https://mirror.example.test/history.git';
+    let fetch: Record<string, unknown> | undefined;
+    invoke = async (command, args) => {
+      if (command === 'get_remotes') return [{ name: 'origin', url }, { name: 'upstream', url: mirror }];
+      if (command === 'detect_github_repo') return { remoteName: 'origin', owner: 'example', repo: 'history' };
+      if (command === 'get_keyring_token') return 'origin-test-token';
+      if (command === 'unshallow_repository') fetch = args;
+      return null;
+    };
+    expect((await unshallowRepository('/repo')).success).to.be.true;
+    expect(fetch).to.include({ remote: 'upstream', remoteUrl: mirror, token: undefined });
+  });
+
+  for (const during of ['get_fetch_remote', 'detect_github_repo']) {
+    it(`honours cancellation during ${during} and releases the claim`, async () => {
+      const calls: string[] = [];
+      invoke = async (command) => {
+        calls.push(command);
+        if (command === during && !calls.includes('cancel_operation')) {
+          const [operation] = progressService.getOperations();
+          expect(operation.cancellable).to.be.true;
+          progressService.cancelOperation(operation.id);
+        }
+        return null;
+      };
+      const el = await fixture<GnShallowHistory>(
+        html`<gn-shallow-history .repositoryPath=${'/repo'}></gn-shallow-history>`,
+      );
+      el.shadowRoot!.querySelector('button')!.click();
+      await waitUntil(() => uiStore.getState().toasts.some((toast) => toast.message === 'Fetch cancelled'));
+      expect(calls).to.include('cancel_operation');
+      expect(calls).not.to.include('deepen_repository_with_progress');
+      expect(el.shadowRoot!.querySelector('button')!.disabled).to.be.false;
+    });
+  }
 
   it('disables actions during a fetch and reports a failure', async () => {
     let rejectFetch: (reason: unknown) => void = () => {};

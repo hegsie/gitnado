@@ -1,6 +1,6 @@
 import { LitElement, css, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { deepenRepository, isNetworkGateRefusal, unshallowRepository } from '../../services/git.service.ts';
+import { deepenRepository, isNetworkGateRefusal, isOperationCancelled, unshallowRepository } from '../../services/git.service.ts';
 import { showToast } from '../../services/notification.service.ts';
 import { progressService } from '../../services/progress.service.ts';
 import { claimHistoryFetch, isRemoteOperationRunning } from '../../services/remote-operations.service.ts';
@@ -56,14 +56,18 @@ export class GnShallowHistory extends LitElement {
     if (!claim) return;
     const depth = this.depth;
     await progressService.ready();
-    const operationId = progressService.startOperation('fetch', 'Fetching additional history');
+    const operationId = progressService.startOperation('fetch', 'Fetching additional history', { cancellable: true });
+    // A cancelled row stays absent even if a confirm dialog outlives the cancellation flag.
+    const isCancelled = () => !progressService.getOperations().some(({ id }) => id === operationId);
     try {
       const result = deepen
-        ? await deepenRepository(path, depth, operationId)
-        : await unshallowRepository(path, operationId);
+        ? await deepenRepository(path, depth, operationId, isCancelled)
+        : await unshallowRepository(path, operationId, isCancelled);
       if (result.success) {
         showToast(deepen ? 'Fetched additional history' : 'Fetched available history', 'success');
         window.dispatchEvent(new CustomEvent('repository-refresh', { detail: { repoPath: path } }));
+      } else if (isOperationCancelled(result.error)) {
+        showToast('Fetch cancelled', 'info');
       } else if (!isNetworkGateRefusal(result.error)) {
         showToast(result.error?.message || 'Could not fetch history', 'error');
       }

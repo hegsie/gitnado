@@ -26,13 +26,12 @@ use push_ops::{
 };
 
 use std::path::Path;
-use tauri::{command, AppHandle, Emitter};
+use tauri::{command, AppHandle, Emitter, Manager};
 
 use crate::error::{GitnadoError, Result};
 use crate::models::{Remote, RemoteOperationResult};
 use crate::services::cancellation::CancellationRegistry;
 use crate::services::credentials_service::TransferAbort;
-#[cfg(test)]
 use crate::services::remote_ops::{self, RemoteOp, RemoteOpRegistry};
 use crate::services::transfer_monitor::{OperationProgress, ProgressSink, TransferMonitor};
 #[cfg(test)]
@@ -427,24 +426,69 @@ pub async fn cancel_operation(
 
 /// Deepen a shallow repository by fetching more history
 #[command]
-pub async fn deepen_repository(path: String, depth: u32) -> Result<()> {
-    shallow_fetch(path, Some(depth), None).await
+pub async fn deepen_repository<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    path: String,
+    depth: u32,
+    remote: Option<String>,
+    remote_url: Option<String>,
+    token: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<()> {
+    let fetch = HistoryFetch {
+        remote,
+        remote_url,
+        token,
+        timeout_secs,
+    };
+    shallow_fetch(&app, path, Some(depth), fetch, None).await
 }
 
 /// Convert a shallow repository to a full clone by fetching all history
 #[command]
-pub async fn unshallow_repository(path: String) -> Result<()> {
-    shallow_fetch(path, None, None).await
+pub async fn unshallow_repository<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    path: String,
+    remote: Option<String>,
+    remote_url: Option<String>,
+    token: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<()> {
+    let fetch = HistoryFetch {
+        remote,
+        remote_url,
+        token,
+        timeout_secs,
+    };
+    shallow_fetch(&app, path, None, fetch, None).await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[command]
 pub async fn deepen_repository_with_progress<R: tauri::Runtime>(
     app: AppHandle<R>,
     path: String,
     depth: u32,
     operation_id: String,
+    remote: Option<String>,
+    remote_url: Option<String>,
+    token: Option<String>,
+    timeout_secs: Option<u64>,
 ) -> Result<()> {
-    shallow_fetch(path, Some(depth), Some((operation_id, progress_sink(&app)))).await
+    let fetch = HistoryFetch {
+        remote,
+        remote_url,
+        token,
+        timeout_secs,
+    };
+    shallow_fetch(
+        &app,
+        path,
+        Some(depth),
+        fetch,
+        Some((operation_id, progress_sink(&app))),
+    )
+    .await
 }
 
 #[command]
@@ -452,30 +496,88 @@ pub async fn unshallow_repository_with_progress<R: tauri::Runtime>(
     app: AppHandle<R>,
     path: String,
     operation_id: String,
+    remote: Option<String>,
+    remote_url: Option<String>,
+    token: Option<String>,
+    timeout_secs: Option<u64>,
 ) -> Result<()> {
-    shallow_fetch(path, None, Some((operation_id, progress_sink(&app)))).await
+    let fetch = HistoryFetch {
+        remote,
+        remote_url,
+        token,
+        timeout_secs,
+    };
+    shallow_fetch(
+        &app,
+        path,
+        None,
+        fetch,
+        Some((operation_id, progress_sink(&app))),
+    )
+    .await
 }
 
-async fn shallow_fetch(
+#[derive(Default)]
+struct HistoryFetch {
+    remote: Option<String>,
+    remote_url: Option<String>,
+    token: Option<String>,
+    timeout_secs: Option<u64>,
+}
+
+async fn shallow_fetch<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     path: String,
     depth: Option<u32>,
+    fetch: HistoryFetch,
     progress: Option<(String, ProgressSink)>,
 ) -> Result<()> {
-    crate::services::security::guard_remote(&path, None)?;
-    crate::utils::blocking_git(move || run_shallow_fetch(&path, depth, progress)).await
+    let slot = app
+        .state::<RemoteOpRegistry>()
+        .acquire(Path::new(&path), RemoteOp::Fetch)?;
+    let guard = app
+        .state::<CancellationRegistry>()
+        .guard(progress.as_ref().map(|(id, _)| id.clone()));
+    let deadline = network_deadline(fetch.timeout_secs);
+    remote_ops::run_holding(Some(slot), RemoteOp::Fetch, move || {
+        let command = shallow_command(&path, depth, fetch)?;
+        execute_shallow_command(command, progress, &guard, deadline)
+    })
+    .await
 }
 
-fn run_shallow_fetch(
+fn shallow_command(
     path: &str,
     depth: Option<u32>,
-    progress: Option<(String, ProgressSink)>,
-) -> Result<()> {
+    fetch: HistoryFetch,
+) -> Result<crate::utils::GitCommand> {
     if depth == Some(0) {
         return Err(GitnadoError::OperationFailed(
             "Depth must be greater than zero".to_string(),
         ));
     }
     let repo = git2::Repository::open(path)?;
+    let name = resolve_fetch_remote(&repo, fetch.remote);
+    // Ask the same Git that will fetch: it applies insteadOf rewrites and
+    // selects the first fetch URL when a remote has several.
+    let destination = crate::utils::create_command("git")
+        .args(["-C", path, "remote", "get-url", "--", &name])
+        .output()?;
+    let url = std::str::from_utf8(&destination.stdout)
+        .ok()
+        .map(|s| s.trim_end_matches(['\r', '\n']))
+        .filter(|s| destination.status.success() && !s.is_empty())
+        .ok_or_else(|| GitnadoError::RemoteNotFound(name.clone()))?;
+    crate::services::security::guard_remote_url(url)?;
+    if fetch
+        .remote_url
+        .as_deref()
+        .is_some_and(|expected| expected != url)
+    {
+        return Err(GitnadoError::OperationFailed(
+            "Fetch URL changed; retry the history fetch".into(),
+        ));
+    }
     if !repo.is_shallow() {
         return Err(GitnadoError::OperationFailed(
             "Repository is already unshallow".to_string(),
@@ -484,33 +586,94 @@ fn run_shallow_fetch(
     let flag = depth.map_or_else(|| "--unshallow".to_string(), |n| format!("--deepen={n}"));
     let mut command = crate::utils::create_command("git");
     command
-        .args(["-C", path, "fetch", "--progress", &flag])
+        .args([
+            "-C",
+            path,
+            "fetch",
+            "--progress",
+            "--no-recurse-submodules",
+            &flag,
+            "--",
+            &name,
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    execute_shallow_command(command, progress)
+    if let (Some(token), Some(_)) = (fetch.token, fetch.remote_url) {
+        crate::utils::apply_token_credential_helper(&mut command, &token, url);
+    }
+    Ok(command)
 }
 
 fn execute_shallow_command(
     mut command: crate::utils::GitCommand,
     progress: Option<(String, ProgressSink)>,
+    guard: &crate::services::cancellation::OperationGuard,
+    deadline: Option<std::time::Instant>,
 ) -> Result<()> {
-    let started = std::time::Instant::now();
+    use std::time::Instant;
+    let check = || {
+        if guard.is_cancelled() {
+            return Err(GitnadoError::OperationCancelled);
+        }
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(GitnadoError::OperationTimeout(
+                "History fetch timed out".into(),
+            ));
+        }
+        Ok(())
+    };
+    check()?;
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut *command, 0);
+    let started = Instant::now();
     let mut child = command.spawn().map_err(|e| {
         GitnadoError::OperationFailed(format!("Failed to start history fetch: {e}"))
     })?;
-    let stderr = super::repository::drain_clone_stderr(child.stderr.take().unwrap(), |update| {
-        if let Some((operation_id, sink)) = &progress {
-            sink(OperationProgress {
-                operation_id: operation_id.clone(),
-                message: update.stage,
-                progress: (update.total_objects > 0).then_some(update.percent),
-                received_objects: update.received_objects,
-                total_objects: update.total_objects,
-                received_bytes: update.received_bytes,
-            });
-        }
+    let pipe = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        super::repository::drain_clone_stderr(pipe, |update| {
+            if let Some((operation_id, sink)) = &progress {
+                sink(OperationProgress {
+                    operation_id: operation_id.clone(),
+                    message: update.stage,
+                    progress: (update.total_objects > 0).then_some(update.percent),
+                    received_objects: update.received_objects,
+                    total_objects: update.total_objects,
+                    received_bytes: update.received_bytes,
+                });
+            }
+        })
     });
-    let status = child.wait()?;
+    let (status, interrupted) = loop {
+        // A fetch that finished between polls wins over a late cancellation.
+        let result = child
+            .try_wait()
+            .map_err(GitnadoError::from)
+            .and_then(|status| {
+                if status.is_none() {
+                    check()?;
+                }
+                Ok(status)
+            });
+        match result {
+            Ok(Some(status)) => break (status, None),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(error) => {
+                // Transport children can keep stderr open after git exits.
+                #[cfg(unix)]
+                let _ = crate::utils::create_command("/bin/kill")
+                    .args(["-9", &format!("-{}", child.id())])
+                    .output();
+                #[cfg(windows)]
+                let _ = crate::utils::create_command("taskkill")
+                    .args(["/F", "/T", "/PID", &child.id().to_string()])
+                    .output();
+                let _ = child.kill();
+                break (child.wait()?, Some(error));
+            }
+        }
+    };
+    let stderr = reader.join().unwrap_or_default();
     let output = std::process::Output {
         status,
         stdout: Vec::new(),
@@ -518,6 +681,9 @@ fn execute_shallow_command(
     };
     command.report_run(started, &output);
     if !status.success() {
+        if let Some(error) = interrupted {
+            return Err(error);
+        }
         return Err(GitnadoError::OperationFailed(
             crate::commands::credentials::redact_credentials_in_text(stderr.trim()),
         ));
@@ -526,10 +692,27 @@ fn execute_shallow_command(
 }
 
 #[cfg(test)]
+pub(crate) use tests::history_app;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_utils::TestRepo;
     use std::sync::{Arc, Mutex};
+
+    pub(crate) fn history_app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .manage(RemoteOpRegistry::default())
+            .manage(CancellationRegistry::default())
+            .invoke_handler(tauri::generate_handler![
+                deepen_repository,
+                unshallow_repository,
+                deepen_repository_with_progress,
+                unshallow_repository_with_progress
+            ])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
 
     fn shallow_clone() -> (TestRepo, tempfile::TempDir, String) {
         let source = TestRepo::with_initial_commit();
@@ -564,17 +747,38 @@ mod tests {
     #[tokio::test]
     async fn deepens_and_unshallows_with_progress() {
         let (_source, _destination, path) = shallow_clone();
+        let app = history_app();
+        let repo = git2::Repository::open(&path).unwrap();
+        repo.remote_rename("origin", "backup").unwrap();
+        repo.set_head_detached(repo.head().unwrap().target().unwrap())
+            .unwrap();
         assert_eq!(reachable_commits(&path), 1);
-        deepen_repository(path.clone(), 1).await.unwrap();
+        deepen_repository(
+            app.handle().clone(),
+            path.clone(),
+            1,
+            None,
+            None,
+            None,
+            Some(30),
+        )
+        .await
+        .unwrap();
         assert_eq!(reachable_commits(&path), 2);
         assert!(git2::Repository::open(&path).unwrap().is_shallow());
 
         let events = Arc::new(Mutex::new(Vec::new()));
         let recorded = events.clone();
         let sink: ProgressSink = Arc::new(move |event| recorded.lock().unwrap().push(event));
-        shallow_fetch(path.clone(), None, Some(("history-1".to_string(), sink)))
-            .await
-            .unwrap();
+        shallow_fetch(
+            app.handle(),
+            path.clone(),
+            None,
+            HistoryFetch::default(),
+            Some(("history-1".to_string(), sink)),
+        )
+        .await
+        .unwrap();
         assert_eq!(reachable_commits(&path), 4);
         assert!(!git2::Repository::open(&path).unwrap().is_shallow());
         let events = events.lock().unwrap();
@@ -585,32 +789,202 @@ mod tests {
     #[tokio::test]
     async fn validates_depth_and_shallow_state_and_reports_git_errors() {
         let (source, _destination, path) = shallow_clone();
-        assert!(run_shallow_fetch("/nonexistent/gitnado-repository", None, None).is_err());
-        let err = deepen_repository(path.clone(), 0).await.unwrap_err();
+        let app = history_app();
+        source.add_remote("origin", "/local/repo");
+        assert!(shallow_command(
+            "/nonexistent/gitnado-repository",
+            None,
+            HistoryFetch::default()
+        )
+        .is_err());
+        let err = deepen_repository(
+            app.handle().clone(),
+            path.clone(),
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("Depth must be greater than zero"));
-        let err = unshallow_repository(source.path_str()).await.unwrap_err();
+        let err = unshallow_repository(
+            app.handle().clone(),
+            source.path_str(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("already unshallow"));
         git2::Repository::open(&path)
             .unwrap()
             .remote_set_url("origin", "/nonexistent/gitnado-remote")
             .unwrap();
-        assert!(unshallow_repository(path).await.is_err());
+        assert!(
+            unshallow_repository(app.handle().clone(), path, None, None, None, None)
+                .await
+                .is_err()
+        );
     }
 
     #[test]
     fn reports_a_failure_to_start_git() {
         let command = crate::utils::create_command("/nonexistent/gitnado-git");
-        let error = execute_shallow_command(command, None).unwrap_err();
+        let guard = CancellationRegistry::default().guard(None);
+        let error = execute_shallow_command(command, None, &guard, None).unwrap_err();
         assert!(error.to_string().contains("Failed to start history fetch"));
+    }
+
+    #[test]
+    fn scopes_history_credentials_to_the_pinned_fetch_url() {
+        let (_source, _destination, path) = shallow_clone();
+        let repo = git2::Repository::open(&path).unwrap();
+        let url = "https://fetch.example.test:8443/org/project";
+        repo.remote("backup", url).unwrap();
+        repo.remote_set_pushurl("backup", Some("https://push.example.test/org/project"))
+            .unwrap();
+        let fetch = |name: &str, expected: Option<&str>| HistoryFetch {
+            remote: Some(name.into()),
+            remote_url: expected.map(str::to_owned),
+            token: Some("history-test-token".into()),
+            timeout_secs: None,
+        };
+        let cmd = shallow_command(&path, Some(2), fetch("backup", Some(url))).unwrap();
+        assert_eq!(cmd.get_args().last().unwrap(), "backup");
+        assert!(!cmd
+            .get_args()
+            .any(|arg| arg.to_string_lossy().contains("history-test-token")));
+        let env: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
+            .collect();
+        assert_eq!(
+            env["GIT_CONFIG_KEY_1"],
+            "credential.https://fetch.example.test:8443.helper"
+        );
+        assert_eq!(env["GITNADO_GIT_TOKEN"], "history-test-token");
+        let unpinned = shallow_command(&path, None, fetch("backup", None)).unwrap();
+        assert!(!unpinned.get_envs().any(|(k, _)| k == "GITNADO_GIT_TOKEN"));
+        assert!(matches!(
+            shallow_command(&path, None, fetch("missing", None)),
+            Err(GitnadoError::RemoteNotFound(_))
+        ));
+        assert!(matches!(
+            shallow_command(&path, None, fetch("origin", Some(url))),
+            Err(GitnadoError::OperationFailed(_))
+        ));
+        repo.config()
+            .unwrap()
+            .set_str("remote.blank.url", "\n")
+            .unwrap();
+        assert!(matches!(
+            shallow_command(&path, None, fetch("blank", None)),
+            Err(GitnadoError::RemoteNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn cancelled_before_spawn_and_deadline_during_transfer() {
+        let registry = CancellationRegistry::default();
+        let guard = registry.guard(Some("history".into()));
+        assert!(registry.cancel("history"));
+        let missing = create_command("/nonexistent/gitnado-git");
+        assert!(matches!(
+            execute_shallow_command(missing, None, &guard, None),
+            Err(GitnadoError::OperationCancelled)
+        ));
+
+        let mut blocked = create_command("git");
+        blocked
+            .args(["hash-object", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+        assert!(matches!(
+            execute_shallow_command(blocked, None, &registry.guard(None), Some(deadline)),
+            Err(GitnadoError::OperationTimeout(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_a_stalled_fetch_and_releases_both_registries() {
+        let (_source, _destination, path) = shallow_clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("git://{}/project", listener.local_addr().unwrap());
+        git2::Repository::open(&path)
+            .unwrap()
+            .remote("stalled", &url)
+            .unwrap();
+        let app = history_app();
+        let registry = app.state::<CancellationRegistry>();
+        let slots = app.state::<RemoteOpRegistry>();
+        let fetch = unshallow_repository_with_progress(
+            app.handle().clone(),
+            path.clone(),
+            "stalled-fetch".into(),
+            Some("stalled".into()),
+            Some(url),
+            None,
+            Some(10),
+        );
+        let cancel = async {
+            let (stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(slots.running(Path::new(&path)), Some(RemoteOp::Fetch));
+            assert!(matches!(
+                deepen_repository(
+                    app.handle().clone(),
+                    path.clone(),
+                    1,
+                    None,
+                    None,
+                    None,
+                    None
+                )
+                .await,
+                Err(GitnadoError::RemoteOperationInFlight(_))
+            ));
+            assert!(registry.cancel("stalled-fetch"));
+            stream
+        };
+        let (result, _) = tokio::join!(fetch, cancel);
+        assert!(matches!(result, Err(GitnadoError::OperationCancelled)));
+        assert!(registry.is_empty());
+        assert_eq!(slots.running(Path::new(&path)), None);
+        assert_eq!(reachable_commits(&path), 1);
     }
 
     #[tokio::test]
     async fn refuses_remote_history_fetch_when_offline() {
-        let source = TestRepo::with_initial_commit();
-        source.add_remote("origin", "https://github.com/example/repo.git");
+        let (_source, _destination, path) = shallow_clone();
+        let app = history_app();
+        let repo = git2::Repository::open(&path).unwrap();
+        repo.remote("other", "local/repo.git").unwrap();
+        let mut config = repo.config().unwrap();
+        config
+            .set_multivar("remote.other.url", "^$", "/second")
+            .unwrap();
+        config
+            .set_str("url.https://github.com/example/.insteadOf", "local/")
+            .unwrap();
         let _policy = crate::services::security::test_support::offline();
         assert!(matches!(
-            shallow_fetch(source.path_str(), None, None).await,
+            unshallow_repository(
+                app.handle().clone(),
+                path,
+                Some("other".into()),
+                None,
+                None,
+                None
+            )
+            .await,
             Err(GitnadoError::NetworkBlocked(_))
         ));
     }
@@ -618,15 +992,7 @@ mod tests {
     #[test]
     fn history_commands_accept_progress_ids_over_ipc() {
         let (_source, _destination, path) = shallow_clone();
-        let app = tauri::test::mock_builder()
-            .invoke_handler(tauri::generate_handler![
-                deepen_repository,
-                unshallow_repository,
-                deepen_repository_with_progress,
-                unshallow_repository_with_progress
-            ])
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
+        let app = history_app();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();

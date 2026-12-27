@@ -1258,6 +1258,8 @@ describe('network gate coverage', () => {
   });
 
   it('the same sweep does reach those commands when offline mode is off', async () => {
+    responses.get_fetch_remote = 'origin';
+    responses.get_remotes = [{ name: 'origin', url: 'https://example.test/x.git' }];
     // Guards the test itself: if the sweep stopped exercising anything (an
     // argument shape drifting, say), the assertion above would pass vacuously.
     settingsStore.setState({ offlineMode: false, confirmNetworkOps: false, remoteAllowlist: [] });

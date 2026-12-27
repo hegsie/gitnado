@@ -37,6 +37,8 @@ import {
   blockedResult,
   checkNetworkPermission,
   getCloneToken,
+  getRemoteToken,
+  resolveRemoteUrl,
   surfaceBackendRefusal,
 } from "./shared.ts";
 
@@ -142,27 +144,44 @@ export async function getCloneFilterInfo(
   return invokeCommand<CloneFilterInfo>("get_clone_filter_info", { path });
 }
 
-/**
- * `git fetch --deepen` is a fetch: it contacts the remote for the history the
- * shallow clone left behind. It named no remote and had no frontend gate at
- * all, so offline mode let it go straight out; the backend `guard_remote` was
- * the only thing standing in front of it, and a backend-only refusal is one
- * the user is never shown a reason for. Neither names a remote, so the gate
- * resolves the one git itself would fetch from.
- */
+/** Pin the same fetch destination through confirmation, account lookup and IPC. */
+async function fetchHistory(
+  path: string,
+  depth: number | undefined,
+  operationId?: string,
+  isCancelled?: () => boolean,
+): Promise<CommandResult<void>> {
+  const resolved = await invokeCommand<string>('get_fetch_remote', { path });
+  if (!resolved.success || !resolved.data) return { success: false, error: resolved.error };
+  const remote = resolved.data;
+  const remoteUrl = await resolveRemoteUrl(path, remote);
+  const action = depth === undefined ? 'unshallow' : 'deepen';
+  if (!await checkNetworkPermission(action, path, remote, remoteUrl)) return blockedResult();
+  if (!remoteUrl) {
+    return { success: false, error: { code: 'REMOTE_NOT_FOUND', message: `Cannot resolve ${remote}` } };
+  }
+  if (isCancelled?.()) return cancelledResult();
+  const token = await getRemoteToken(path, remote);
+  if (isCancelled?.()) return cancelledResult();
+  const timeoutSecs = settingsStore.getState().networkOperationTimeout;
+  const args = { path, remote, remoteUrl, token, timeoutSecs, operationId, depth };
+  if (depth === undefined) {
+    return surfaceBackendRefusal(operationId
+      ? await invokeCommand<void>('unshallow_repository_with_progress', args)
+      : await invokeCommand<void>('unshallow_repository', args));
+  }
+  return surfaceBackendRefusal(operationId
+    ? await invokeCommand<void>('deepen_repository_with_progress', args)
+    : await invokeCommand<void>('deepen_repository', args));
+}
+
 export async function deepenRepository(
   path: string,
   depth: number,
   operationId?: string,
+  isCancelled?: () => boolean,
 ): Promise<CommandResult<void>> {
-  if (!await checkNetworkPermission('deepen', path)) {
-    return blockedResult();
-  }
-  return surfaceBackendRefusal(
-    operationId
-      ? await invokeCommand<void>("deepen_repository_with_progress", { path, depth, operationId })
-      : await invokeCommand<void>("deepen_repository", { path, depth }),
-  );
+  return fetchHistory(path, depth, operationId, isCancelled);
 }
 
 /** `git fetch --unshallow`, the whole history in one request. Gated exactly
@@ -170,15 +189,9 @@ export async function deepenRepository(
 export async function unshallowRepository(
   path: string,
   operationId?: string,
+  isCancelled?: () => boolean,
 ): Promise<CommandResult<void>> {
-  if (!await checkNetworkPermission('unshallow', path)) {
-    return blockedResult();
-  }
-  return surfaceBackendRefusal(
-    operationId
-      ? await invokeCommand<void>("unshallow_repository_with_progress", { path, operationId })
-      : await invokeCommand<void>("unshallow_repository", { path }),
-  );
+  return fetchHistory(path, undefined, operationId, isCancelled);
 }
 
 export async function listTrackedFiles(
