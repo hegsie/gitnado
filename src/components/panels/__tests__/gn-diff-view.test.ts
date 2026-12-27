@@ -3022,6 +3022,53 @@ describe('gn-diff-view', () => {
     });
   });
 
+  describe('moved code highlighting', () => {
+    function movedDiff(extra: DiffLine[] = []): DiffFile {
+      return makeDiffFile({
+        hunks: [makeDiffHunk({ lines: [
+          makeDiffLine({ content: 'a substantial piece of moved code', origin: 'deletion', oldLineNo: 2, newLineNo: null }),
+          makeDiffLine({ content: 'a substantial piece of moved code', origin: 'addition', oldLineNo: null, newLineNo: 12 }),
+          ...extra,
+        ] })],
+      });
+    }
+
+    async function setMovedMode(el: GnDiffView, value: string): Promise<void> {
+      const select = el.shadowRoot!.querySelector<HTMLSelectElement>('select[aria-label="Moved code highlighting"]')!;
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+    }
+
+    it('highlights moved lines in unified and split views and can be disabled', async () => {
+      setupDefaultMocks({ diff: movedDiff() });
+      const el = await renderDiffView();
+      expect(el.shadowRoot!.querySelector('.moved-from')).to.be.null;
+      await setMovedMode(el, 'zebra');
+      expect(el.shadowRoot!.querySelectorAll('.line.moved-from')).to.have.length(1);
+      expect(el.shadowRoot!.querySelectorAll('.line.moved-to')).to.have.length(1);
+      (el.shadowRoot!.querySelector('[title="Split view"]') as HTMLButtonElement).click();
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelectorAll('.split-line.moved-from')).to.have.length(1);
+      expect(el.shadowRoot!.querySelectorAll('.split-line.moved-to')).to.have.length(1);
+      await setMovedMode(el, 'dimmed-zebra');
+      expect(el.shadowRoot!.querySelectorAll('.moved-dimmed')).to.have.length(2);
+      await setMovedMode(el, 'off');
+      expect(el.shadowRoot!.querySelector('.moved-from')).to.be.null;
+    });
+
+    it('highlights visible moved lines in virtualized diffs', async () => {
+      const padding = Array.from({ length: 5100 }, (_, i) =>
+        makeDiffLine({ content: `context ${i}`, origin: 'context', oldLineNo: 100 + i, newLineNo: 100 + i }));
+      setupDefaultMocks({ diff: movedDiff(padding) });
+      const el = await renderDiffView();
+      await setMovedMode(el, 'zebra');
+      expect(el.shadowRoot!.querySelector('.diff-virtualized-container')).to.not.be.null;
+      expect(el.shadowRoot!.querySelector('.line.moved-from')).to.not.be.null;
+      expect(el.shadowRoot!.querySelector('.line.moved-to')).to.not.be.null;
+    });
+  });
+
   // ── Virtualized (very large) diffs ─────────────────────────────────────
   // Once the flattened diff exceeds the virtualization threshold the unified
   // view switches to renderVirtualizedUnifiedView(). That path must keep the
