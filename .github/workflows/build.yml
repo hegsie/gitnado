@@ -158,14 +158,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Both Tauri paths already run npm run build via beforeBuildCommand.
-      # Build without release for ordinary pushes and pull requests (skip signing, use specific bundles)
+      # Build without release for ordinary pushes and pull requests (skip signing, use specific bundles).
+      # validation-build.json bundles the frontend without tsc, which Lint Frontend runs.
+      # Our own crate is compiled unoptimised: these packages prove that the app
+      # builds and bundles, and optimising it was most of this job's time.
       - name: Build Tauri app
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.release)) }}
         env:
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
-        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --no-sign
+        shell: bash # PowerShell drops the second --
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --no-sign --config .github/scripts/validation-build.json -- --config profile.release.package.gitnado.opt-level=0
 
       # Build with release for a manual dispatch with the release input —
       # tauri-action creates the draft release named after the version in
