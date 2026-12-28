@@ -233,6 +233,10 @@ jobs:
         working-directory: src-tauri
         env:
           CARGO_INCREMENTAL: '0'
+          # The tests create thousands of repositories in the temp directory, and
+          # the runner's D: drive is about 25% faster at that than C:.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: cargo test
 
   test-frontend:
