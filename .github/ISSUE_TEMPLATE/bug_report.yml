@@ -1,0 +1,41 @@
+name: Bug report
+description: Something is broken or behaves unexpectedly
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include what you expected instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a repository
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Gitnado version
+      placeholder: "1.3.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: On Linux, include the desktop environment and whether you use Wayland or X11.
+      placeholder: Windows 11, macOS 15, Fedora 44 GNOME Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error messages or terminal output
+      description: Remove tokens, private repository names and other sensitive details first.
+      render: text
