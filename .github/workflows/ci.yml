@@ -7,6 +7,11 @@ on:
   pull_request:
     branches:
       - main
+  # Dependabot merges use the built-in token, which starts no push run. Without
+  # this, main stays untested and its Rust caches stale until the next push by a
+  # person, and every pull request recompiles the bumped crates.
+  schedule:
+    - cron: '23 4 * * *'
 
 permissions:
   contents: read
