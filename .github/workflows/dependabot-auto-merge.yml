@@ -23,8 +23,7 @@ name: Dependabot auto-merge
 
 on:
   workflow_run:
-    # Every workflow that runs against a pull request. CodeQL is configured
-    # through GitHub's default setup, so it has no file in this directory.
+    # Every workflow that runs against a pull request.
     workflows:
       - CI
       - Build & Release
