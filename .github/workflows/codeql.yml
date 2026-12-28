@@ -8,6 +8,8 @@ on:
   pull_request:
     branches:
       - main
+  # Started by dependabot-auto-merge.yml after a Rust update.
+  workflow_dispatch:
   schedule:
     # Applies new queries to unchanged code.
     - cron: '45 13 * * 3'
