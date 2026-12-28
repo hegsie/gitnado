@@ -7,6 +7,11 @@ on:
   pull_request:
     branches:
       - main
+  # Dependabot merges use the built-in token, which starts no push run. Without
+  # this, main stays untested and its Rust caches stale until the next push by a
+  # person, and every pull request recompiles the bumped crates.
+  schedule:
+    - cron: '23 4 * * *'
 
 permissions:
   contents: read
@@ -54,34 +59,9 @@ jobs:
       - name: IPC contract test
         run: npm run test:contract
 
-  frontend-assets:
-    needs: native
-    if: needs.native.outputs.required != 'false'
-    name: Build frontend for Tauri
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: 'npm'
-
-      - run: npm ci
-      - run: npm run build
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tauri-frontend
-          path: dist/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
   lint-backend:
-    needs: frontend-assets
+    needs: native
+    if: needs.native.outputs.backend != 'false'
     name: Lint Backend
     runs-on: ubuntu-22.04
 
@@ -90,21 +70,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Linux dependencies
-        # Third-party apt sources on the runner image (Microsoft, Google Chrome)
-        # break apt-get update whenever their mirror is inconsistent, and none
-        # is used here. Match by host: the file names differ between images.
-        run: |
-          (sudo grep -rlE 'packages\.microsoft\.com|dl\.google\.com' /etc/apt/sources.list.d/ || true) | xargs -r sudo rm -f
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libssl-dev \
-            libgtk-3-dev \
-            libglib2.0-dev \
-            libdbus-1-dev
+        uses: ./.github/actions/linux-deps
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -124,12 +90,12 @@ jobs:
           prefix-key: ubuntu-22.04
           env-vars: ImageOS CMAKE_VERSION
 
-      - &frontend-assets
-        name: Download frontend
-        uses: actions/download-artifact@v8
-        with:
-          name: tauri-frontend
-          path: dist
+      # tauri::generate_context! only needs dist/ to exist, and no backend test
+      # reads it. build.yml compiles the app against the real frontend.
+      - &stub-frontend
+        name: Stub the frontend bundle
+        shell: bash
+        run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
 
       - name: Check formatting
         working-directory: src-tauri
@@ -140,7 +106,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
   test-backend:
-    needs: frontend-assets
+    needs: native
+    if: needs.native.outputs.backend != 'false'
     name: Test Backend
     runs-on: ubuntu-22.04
 
@@ -149,18 +116,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Linux dependencies
-        run: |
-          (sudo grep -rlE 'packages\.microsoft\.com|dl\.google\.com' /etc/apt/sources.list.d/ || true) | xargs -r sudo rm -f
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libssl-dev \
-            libgtk-3-dev \
-            libglib2.0-dev \
-            libdbus-1-dev
+        uses: ./.github/actions/linux-deps
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -177,7 +133,7 @@ jobs:
           prefix-key: ubuntu-22.04
           env-vars: ImageOS CMAKE_VERSION CARGO_PROFILE_TEST_DEBUG
 
-      - *frontend-assets
+      - *stub-frontend
 
       - name: Run tests
         working-directory: src-tauri
@@ -191,7 +147,8 @@ jobs:
   # verified by hand. This job is what makes "it works on macOS" a claim CI
   # can check.
   test-backend-macos:
-    needs: frontend-assets
+    needs: native
+    if: needs.native.outputs.backend != 'false'
     name: Test Backend (macOS)
     runs-on: macos-latest
 
@@ -214,7 +171,7 @@ jobs:
           prefix-key: macos-latest
           env-vars: ImageOS CMAKE_VERSION CARGO_PROFILE_TEST_DEBUG
 
-      - *frontend-assets
+      - *stub-frontend
 
       - name: Run tests
         working-directory: src-tauri
@@ -226,7 +183,8 @@ jobs:
   # behaviour was only ever verified by hand. This job is what makes
   # "it works on Windows" a claim CI can check.
   test-backend-windows:
-    needs: frontend-assets
+    needs: native
+    if: needs.native.outputs.backend != 'false'
     name: Test Backend (Windows)
     runs-on: windows-latest
 
@@ -249,15 +207,21 @@ jobs:
           prefix-key: windows-latest
           env-vars: ImageOS CMAKE_VERSION CARGO_PROFILE_TEST_DEBUG
 
-      - *frontend-assets
+      - *stub-frontend
 
       - name: Run tests
         working-directory: src-tauri
         env:
           CARGO_INCREMENTAL: '0'
+          # The tests create thousands of repositories in the temp directory, and
+          # the runner's D: drive is about 25% faster at that than C:.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: cargo test
 
   test-frontend:
+    needs: native
+    if: needs.native.outputs.frontend != 'false'
     name: Test Frontend
     runs-on: ubuntu-latest
 
@@ -275,16 +239,16 @@ jobs:
         run: npm ci
 
       - name: Install Playwright browsers
-        # --with-deps runs its own apt-get update; strip the same third-party
-        # sources the Linux dependency steps strip, or a broken mirror kills it.
-        run: |
-          (sudo grep -rlE 'packages\.microsoft\.com|dl\.google\.com' /etc/apt/sources.list.d/ || true) | xargs -r sudo rm -f
-          npx playwright install --with-deps chromium
+        # Without --with-deps: the runner image already has Chromium's
+        # libraries, so its apt run only added fonts that no test needs.
+        run: npx playwright install --only-shell chromium
 
       - name: Run tests
         run: npm test
 
   test-e2e:
+    needs: native
+    if: needs.native.outputs.frontend != 'false'
     name: Test E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     strategy:
       fail-fast: false
@@ -306,11 +270,9 @@ jobs:
         run: npm ci
 
       - name: Install Playwright browsers
-        # --with-deps runs its own apt-get update; strip the same third-party
-        # sources the Linux dependency steps strip, or a broken mirror kills it.
-        run: |
-          (sudo grep -rlE 'packages\.microsoft\.com|dl\.google\.com' /etc/apt/sources.list.d/ || true) | xargs -r sudo rm -f
-          npx playwright install --with-deps chromium
+        # Without --with-deps: the runner image already has Chromium's
+        # libraries, so its apt run only added fonts that no test needs.
+        run: npx playwright install --only-shell chromium
 
       - name: Run E2E tests
         run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}

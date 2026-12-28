@@ -24,6 +24,7 @@
     "test:e2e": "playwright test --config=e2e/playwright.config.ts",
     "test:e2e:ui": "playwright test --config=e2e/playwright.config.ts --ui",
     "test:e2e:headed": "playwright test --config=e2e/playwright.config.ts --headed",
+    "serve:e2e": "vite build --config e2e/vite.config.ts && vite preview --config e2e/vite.config.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p e2e/tsconfig.json",
     "lint": "eslint src e2e",
     "lint:fix": "eslint src e2e --fix",

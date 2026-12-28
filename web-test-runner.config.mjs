@@ -1,9 +1,12 @@
+import { availableParallelism } from 'node:os';
 import { playwrightLauncher } from '@web/test-runner-playwright';
 import { esbuildPlugin } from '@web/dev-server-esbuild';
 
 export default {
   files: 'src/**/*.test.ts',
   nodeResolve: true,
+  // The default is half the cores; a CI runner has nothing else to do with the rest.
+  ...(process.env.CI ? { concurrency: availableParallelism() } : {}),
   plugins: [
     esbuildPlugin({ ts: true, target: 'auto', tsconfig: 'tsconfig.json', loaders: { '.png': 'dataurl' } }),
   ],

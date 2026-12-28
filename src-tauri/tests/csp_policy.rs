@@ -8,7 +8,7 @@
 //! here instead of silently shipping.
 //!
 //! A CSP violation is only ever visible at runtime in the webview console. The
-//! Playwright suite runs against the Vite dev server, which serves the app
+//! Playwright suite runs against a plain Vite server, which serves the app
 //! WITHOUT the Tauri CSP, so E2E can never catch a regression here. This test
 //! is the only automated guard.
 //!
