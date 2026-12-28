@@ -1,10 +1,20 @@
-name: Native build scope
+name: Change scope
 
+# Which checks a pull request can affect. Each output lists the paths that
+# cannot matter to it, so an unrecognised path always runs the check, and
+# anything other than a pull request runs everything.
 on:
   workflow_call:
     outputs:
       required:
+        description: Package builds, which combine the frontend and the backend.
         value: ${{ jobs.scope.outputs.required }}
+      backend:
+        description: Rust lint and tests, which stub the frontend and read only src-tauri/.
+        value: ${{ jobs.scope.outputs.backend }}
+      frontend:
+        description: Unit and E2E tests, which mock the backend. Lint Frontend always runs the IPC contract tests, which read both sides.
+        value: ${{ jobs.scope.outputs.frontend }}
 
 permissions:
   contents: read
@@ -14,6 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       required: ${{ steps.diff.outputs.required }}
+      backend: ${{ steps.diff.outputs.backend }}
+      frontend: ${{ steps.diff.outputs.frontend }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
@@ -26,12 +38,19 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           # Compare the tested merge tree with its base, including both sides of renames.
-          # Missing history, pushes and manual builds must never skip native checks.
-          if [[ -n "$BASE" ]] && [[ "$(git rev-parse HEAD^1)" == "$BASE" ]] &&
-             git diff --quiet --no-renames "$BASE" HEAD -- . \
-               ':(exclude,top,literal)README.md' ':(exclude,top,glob)docs/**/*.md' \
-               ':(exclude,top,glob)docs/screenshots/*.png'; then
-            echo "required=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "required=true" >> "$GITHUB_OUTPUT"
-          fi
+          # Missing history, pushes and manual builds must never skip checks.
+          scope() {
+            local name=$1; shift
+            if [[ -n "$BASE" ]] && [[ "$(git rev-parse HEAD^1)" == "$BASE" ]] &&
+               git diff --quiet --no-renames "$BASE" HEAD -- . \
+                 ':(exclude,top,literal)README.md' ':(exclude,top,glob)docs/**/*.md' \
+                 ':(exclude,top,glob)docs/screenshots/*.png' "$@"; then
+              echo "$name=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "$name=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          scope required
+          scope backend ':(exclude,top,glob)src/**' ':(exclude,top,glob)e2e/**' \
+            ':(exclude,top,literal)package.json' ':(exclude,top,literal)package-lock.json'
+          scope frontend ':(exclude,top,glob)src-tauri/**'

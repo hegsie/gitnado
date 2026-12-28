@@ -56,7 +56,7 @@ jobs:
 
   lint-backend:
     needs: native
-    if: needs.native.outputs.required != 'false'
+    if: needs.native.outputs.backend != 'false'
     name: Lint Backend
     runs-on: ubuntu-22.04
 
@@ -116,7 +116,7 @@ jobs:
 
   test-backend:
     needs: native
-    if: needs.native.outputs.required != 'false'
+    if: needs.native.outputs.backend != 'false'
     name: Test Backend
     runs-on: ubuntu-22.04
 
@@ -168,7 +168,7 @@ jobs:
   # can check.
   test-backend-macos:
     needs: native
-    if: needs.native.outputs.required != 'false'
+    if: needs.native.outputs.backend != 'false'
     name: Test Backend (macOS)
     runs-on: macos-latest
 
@@ -204,7 +204,7 @@ jobs:
   # "it works on Windows" a claim CI can check.
   test-backend-windows:
     needs: native
-    if: needs.native.outputs.required != 'false'
+    if: needs.native.outputs.backend != 'false'
     name: Test Backend (Windows)
     runs-on: windows-latest
 
@@ -236,6 +236,8 @@ jobs:
         run: cargo test
 
   test-frontend:
+    needs: native
+    if: needs.native.outputs.frontend != 'false'
     name: Test Frontend
     runs-on: ubuntu-latest
 
@@ -261,6 +263,8 @@ jobs:
         run: npm test
 
   test-e2e:
+    needs: native
+    if: needs.native.outputs.frontend != 'false'
     name: Test E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     strategy:
       fail-fast: false
