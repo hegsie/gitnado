@@ -11,7 +11,7 @@ name: Dependabot auto-merge
 #
 # The hourly sweep is the safety net. A `workflow_run` trigger has to name the
 # workflows it waits for, so any workflow missing from that list could finish
-# last and leave a pull request green but unmerged forever. The sweep considers
+# last and leave a pull request green but unmerged forever. Every run considers
 # every open Dependabot pull request, so a missing trigger or a dropped webhook
 # costs an hour rather than wedging the queue.
 #
@@ -41,12 +41,6 @@ permissions:
   # Starts CI, the package builds and CodeQL on main after a Rust update.
   actions: write
 
-# One merge at a time, so two pull requests cannot race each other into a
-# lockfile conflict.
-concurrency:
-  group: dependabot-auto-merge
-  cancel-in-progress: false
-
 jobs:
   auto-merge:
     # Keep in step with SELF_CHECK_NAME in .github/scripts/dependabot-auto-merge.mjs.
@@ -58,6 +52,13 @@ jobs:
         github.event.workflow_run.event == 'pull_request' &&
         startsWith(github.event.workflow_run.head_branch, 'dependabot/')
       )
+    # One merge at a time, so two pull requests cannot race each other into a
+    # lockfile conflict. A newer run replaces a pending one, which is safe because
+    # every run considers every pull request. On the job, not the workflow, so
+    # that a run skipped by the `if:` above cannot replace one that would merge.
+    concurrency:
+      group: dependabot-auto-merge
+      cancel-in-progress: false
 
     steps:
       - name: Check out the merge policy from the base branch
