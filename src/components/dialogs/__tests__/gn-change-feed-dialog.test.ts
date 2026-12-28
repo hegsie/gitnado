@@ -49,6 +49,7 @@ function defaults(): void {
   responses = {
     get_worktrees: WORKTREES,
     get_status: () => status,
+    review_stamps: ['notes-v1', 'app-v1'],
     get_file_hunks: { filePath: 'src/app.ts', hunks: [HUNK], totalAdditions: 1, totalDeletions: 1 },
     'plugin:dialog|message': 'Ok',
   };
@@ -85,7 +86,8 @@ describe('gn-change-feed-dialog', () => {
   });
 
   it('opens on the worktree an agent is running in and lists its changes hunk by hunk', async () => {
-    await createTerminalSession({ repoPath: REPO, cwd: WT, label: 'claude' });
+    const agent = await createTerminalSession({ repoPath: REPO, cwd: WT, label: 'claude' });
+    agent.agentSession = true;
     const el = await openFeed();
     expect((q(el, '.worktree-select') as HTMLSelectElement).value).to.equal(WT);
     expect(q(el, '.agent').textContent).to.contain('claude');
@@ -142,8 +144,31 @@ describe('gn-change-feed-dialog', () => {
     await waitUntil(() => !el.operationInFlight && !(el as unknown as { polling: boolean }).polling, 'accept finished');
     await el.updateComplete;
     hunkButton(el, 'notes.md', 'file', 'revert').click();
-    await waitUntil(() => calls.some((c) => c.command === 'discard_changes'), 'discarded');
-    expect(calls.find((c) => c.command === 'discard_changes')!.args).to.deep.equal({ path: WT, paths: ['notes.md'] });
+    await waitUntil(() => calls.some((c) => c.command === 'discard_reviewed_changes'), 'discarded');
+    expect(calls.find((c) => c.command === 'discard_reviewed_changes')!.args).to.deep.equal({ path: WT, paths: ['notes.md'], stamps: ['notes-v1'] });
+  });
+
+  it('keeps the original batch through confirmation and refreshes after a stale revert', async () => {
+    const el = await openFeed();
+    responses['plugin:dialog|message'] = () => {
+      responses.review_stamps = ['notes-v1', 'app-v2'];
+      return 'Ok';
+    };
+    responses.discard_reviewed_changes = new Error('Files changed since review');
+    q(el, '[data-action="revert-all"]').click();
+    await waitUntil(() => q(el, '.error') && calls.filter((c) => c.command === 'review_stamps').length > 1);
+    expect(q(el, '.error').textContent).to.contain('Files changed since review');
+    expect(calls.find((c) => c.command === 'discard_reviewed_changes')!.args.stamps).to.deep.equal(['notes-v1', 'app-v1']);
+    expect(calls.some((c) => c.command === 'discard_changes')).to.be.false;
+  });
+
+  it('refuses an unverifiable batch without calling discard', async () => {
+    responses.review_stamps = new Error('unavailable');
+    const el = await openFeed();
+    q(el, '[data-action="revert-all"]').click();
+    await waitUntil(() => q(el, '.error'));
+    expect(q(el, '.error').textContent).to.contain('Nothing was reverted');
+    expect(calls.some((c) => c.command.startsWith('discard'))).to.be.false;
   });
 
   it('a failed accept is shown inline and as a toast', async () => {
@@ -157,6 +182,8 @@ describe('gn-change-feed-dialog', () => {
 
   it('Feedback types a one-line note into the agent terminal', async () => {
     const agent = await createTerminalSession({ repoPath: REPO, cwd: WT, label: 'claude' });
+    agent.agentSession = true;
+    await createTerminalSession({ repoPath: REPO, cwd: WT });
     const el = await openFeed();
     hunkButton(el, 'src/app.ts', '0', 'feedback').click();
     await el.updateComplete;
@@ -273,10 +300,11 @@ describe('gn-change-feed-dialog', () => {
     const revertAllBtn = q(el, '[data-action="revert-all"]') as HTMLButtonElement;
     expect(revertAllBtn).to.not.be.null;
     revertAllBtn.click();
-    await waitUntil(() => calls.some((c) => c.command === 'discard_changes'), 'discard_changes called for all');
-    expect(calls.find((c) => c.command === 'discard_changes')!.args).to.deep.equal({
+    await waitUntil(() => calls.some((c) => c.command === 'discard_reviewed_changes'), 'guarded discard called for all');
+    expect(calls.find((c) => c.command === 'discard_reviewed_changes')!.args).to.deep.equal({
       path: WT,
       paths: ['notes.md', 'src/app.ts'],
+      stamps: ['notes-v1', 'app-v1'],
     });
   });
 

@@ -407,16 +407,94 @@ pub async fn unstage_files(path: String, paths: Vec<String>) -> Result<()> {
     .await
 }
 
+fn discard_path(root: &Path, path: &str) -> Result<std::path::PathBuf> {
+    // git2's index lookup panics on empty and dot-prefixed path components.
+    if !matches!(
+        Path::new(path).components().next(),
+        Some(std::path::Component::Normal(_))
+    ) {
+        return Err(crate::error::GitnadoError::InvalidPath(path.into()));
+    }
+    validate_path_within_repo(root, path)
+}
+
+fn review_stamp(root: &Path, index: &git2::Index, path: &str) -> Result<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let file = discard_path(root, path)?;
+    let mut hash = Sha256::new();
+    if let Some(entry) = index.get_path(Path::new(path), 0) {
+        hash.update(entry.id.as_bytes());
+        hash.update(entry.mode.to_le_bytes());
+    }
+    match std::fs::symlink_metadata(&file) {
+        Ok(meta) if meta.is_file() => {
+            hash.update(b"file");
+            #[cfg(unix)]
+            hash.update(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()).to_le_bytes());
+            let mut input = std::fs::File::open(file)?;
+            let mut buffer = [0; 16384];
+            loop {
+                let n = input.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+            }
+        }
+        Ok(meta) if meta.is_symlink() => {
+            hash.update(b"link");
+            hash.update(std::fs::read_link(file)?.as_os_str().as_encoded_bytes());
+        }
+        Ok(_) => return Err(crate::error::GitnadoError::InvalidPath(path.into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => hash.update(b"missing"),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(STANDARD.encode(hash.finalize()))
+}
+
+#[command]
+pub async fn review_stamps(path: String, paths: Vec<String>) -> Result<Vec<Option<String>>> {
+    crate::utils::blocking_git(move || {
+        let root = Path::new(&path);
+        let index = git2::Repository::open(root)?.index()?;
+        Ok(paths
+            .iter()
+            .map(|p| review_stamp(root, &index, p).ok())
+            .collect())
+    })
+    .await
+}
+
+#[command]
+pub async fn discard_reviewed_changes(
+    path: String,
+    paths: Vec<String>,
+    stamps: Vec<String>,
+) -> Result<()> {
+    discard_files(path, paths, Some(stamps)).await
+}
+
 /// Discard changes in working directory
 #[command]
 pub async fn discard_changes(path: String, paths: Vec<String>) -> Result<()> {
+    discard_files(path, paths, None).await
+}
+
+async fn discard_files(
+    path: String,
+    paths: Vec<String>,
+    stamps: Option<Vec<String>>,
+) -> Result<()> {
     crate::utils::blocking_git(move || {
         let repo = git2::Repository::open(Path::new(&path))?;
         let repo_path = Path::new(&path);
 
         // Get HEAD tree (may not exist for initial commit)
         let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-        let index = repo.index()?;
+        let mut index = repo.index()?;
 
         // "Discard changes" mirrors `git checkout -- <pathspec>`, which restores
         // the working tree from the INDEX — never from HEAD. Restoring from HEAD
@@ -437,7 +515,7 @@ pub async fn discard_changes(path: String, paths: Vec<String>) -> Result<()> {
             // crashes this command across the IPC boundary rather than returning an
             // error. It also guards the untracked branch below, which is the only
             // place in this file that deletes recursively.
-            let full_path = validate_path_within_repo(repo_path, file_path)?;
+            let full_path = discard_path(repo_path, file_path)?;
 
             let path_obj = Path::new(file_path);
 
@@ -500,6 +578,17 @@ pub async fn discard_changes(path: String, paths: Vec<String>) -> Result<()> {
             }
         }
 
+        // Validate the entire reviewed batch before the first checkout or deletion.
+        if let Some(expected) = stamps {
+            if expected.len() != paths.len() || paths.iter().zip(expected).any(|(p, stamp)| {
+                review_stamp(repo_path, &index, p).ok().as_ref() != Some(&stamp)
+            }) {
+                return Err(crate::error::GitnadoError::OperationFailed(
+                    "Files changed since review or could not be verified. Nothing was reverted. Review the refreshed changes.".into(),
+                ));
+            }
+        }
+
         // Restore tracked files from the index (matches `git checkout -- <path>`).
         if !index_paths.is_empty() {
             let mut checkout_opts = git2::build::CheckoutBuilder::new();
@@ -516,8 +605,7 @@ pub async fn discard_changes(path: String, paths: Vec<String>) -> Result<()> {
                 checkout_opts.path(file_path);
             }
 
-            let mut fresh_index = repo.index()?;
-            repo.checkout_index(Some(&mut fresh_index), Some(&mut checkout_opts))?;
+            repo.checkout_index(Some(&mut index), Some(&mut checkout_opts))?;
         }
 
         // Delete untracked files. symlink_metadata, not exists()/is_dir(): both
@@ -2145,6 +2233,104 @@ mod tests {
 
     use super::*;
     use crate::test_utils::TestRepo;
+
+    #[tokio::test]
+    async fn reviewed_discard_checks_every_path_before_writing() {
+        let repo = TestRepo::with_initial_commit();
+        std::fs::create_dir(repo.path.join("dir")).unwrap();
+        assert_eq!(
+            review_stamps(
+                repo.path_str(),
+                vec!["dir".into(), "README.md/child".into()]
+            )
+            .await
+            .unwrap(),
+            vec![None, None]
+        );
+        assert!(
+            discard_reviewed_changes(repo.path_str(), vec!["dir".into()], vec!["old".into()])
+                .await
+                .is_err()
+        );
+        repo.create_file("README.md", "edited");
+        repo.create_file("new", "first");
+        let paths = vec!["README.md".to_string(), "new".to_string()];
+        let stamps: Vec<_> = review_stamps(repo.path_str(), paths.clone())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        repo.create_file("new", "later");
+        for expected in [vec![], stamps.clone()] {
+            assert!(
+                discard_reviewed_changes(repo.path_str(), paths.clone(), expected)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                std::fs::read_to_string(repo.path.join("README.md")).unwrap(),
+                "edited"
+            );
+            assert_eq!(
+                std::fs::read_to_string(repo.path.join("new")).unwrap(),
+                "later"
+            );
+        }
+        repo.create_file("new", "first");
+        discard_reviewed_changes(repo.path_str(), paths, stamps)
+            .await
+            .unwrap();
+        assert!(!repo.path.join("new").exists());
+        assert_eq!(
+            std::fs::read_to_string(repo.path.join("README.md")).unwrap(),
+            "# Test Repo"
+        );
+    }
+
+    #[tokio::test]
+    async fn reviewed_discard_detects_index_changes_and_recreated_files() {
+        let repo = TestRepo::with_initial_commit();
+        let paths = vec!["README.md".to_string()];
+        let stamp = || review_stamps(repo.path_str(), paths.clone());
+        repo.create_file("README.md", "edited");
+        let before = stamp().await.unwrap();
+        stage_files(repo.path_str(), paths.clone()).await.unwrap();
+        assert_ne!(before, stamp().await.unwrap());
+        std::fs::remove_file(repo.path.join("README.md")).unwrap();
+        let missing = stamp().await.unwrap()[0].clone().unwrap();
+        repo.create_file("README.md", "restored");
+        assert!(
+            discard_reviewed_changes(repo.path_str(), paths.clone(), vec![missing])
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            review_stamps(repo.path_str(), vec![".".into(), "../outside".into()])
+                .await
+                .unwrap(),
+            vec![None, None]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reviewed_discard_detects_retargeted_links() {
+        let repo = TestRepo::with_initial_commit();
+        let link = repo.path.join("link");
+        let paths = vec!["link".to_string()];
+        std::os::unix::fs::symlink("README.md", &link).unwrap();
+        let stamp = review_stamps(repo.path_str(), paths.clone()).await.unwrap()[0]
+            .clone()
+            .unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("other", &link).unwrap();
+        assert!(
+            discard_reviewed_changes(repo.path_str(), paths, vec![stamp])
+                .await
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn test_discard_changes_modified_tracked_file() {

@@ -8,6 +8,7 @@
  * worktree (or copies it when none is running).
  */
 import * as gitService from './git.service.ts';
+import { invokeCommand } from './tauri-api.ts';
 import { getTerminalSessions, writeToTerminal, type TerminalSession } from './terminal.service.ts';
 import type { IndexedDiffHunk, StatusEntry } from '../types/git.types.ts';
 
@@ -16,6 +17,7 @@ export const MAX_FEED_FILES = 50;
 
 export interface FeedFile {
   path: string;
+  stamp: string | null;
   /** Untracked: a brand-new file with no hunks; accept/revert apply to the file. */
   isNew: boolean;
   isDeleted: boolean;
@@ -40,10 +42,15 @@ export function feedSignature(entries: StatusEntry[]): string {
 /** Load the feed for one worktree: every unstaged file and its hunks. */
 export async function loadFeed(worktreePath: string, entries: StatusEntry[]): Promise<FeedFile[]> {
   const files = unstagedEntries(entries).sort((a, b) => a.path.localeCompare(b.path));
+  if (!files.length) return [];
+  const stamps = await invokeCommand<(string | null)[]>('review_stamps', {
+    path: worktreePath, paths: files.map((file) => file.path),
+  });
   return Promise.all(
     files.map(async (entry, i): Promise<FeedFile> => {
       const base = {
         path: entry.path,
+        stamp: stamps.data?.[i] ?? null,
         isNew: entry.status === 'untracked' || entry.status === 'new',
         isDeleted: entry.status === 'deleted',
       };
@@ -55,6 +62,15 @@ export async function loadFeed(worktreePath: string, entries: StatusEntry[]): Pr
         : { ...base, hunks: [], hunksError: result.error?.message ?? 'Could not read the changes' };
     }),
   );
+}
+
+export async function revertReviewedFiles(path: string, files: FeedFile[]) {
+  if (files.some((file) => !file.stamp)) {
+    return { success: false, error: { message: 'Could not verify all files. Nothing was reverted.' } };
+  }
+  return invokeCommand<void>('discard_reviewed_changes', {
+    path, paths: files.map((file) => file.path), stamps: files.map((file) => file.stamp),
+  });
 }
 
 /** "lines 12–18" for a hunk (the working-tree side). */
@@ -76,11 +92,11 @@ function samePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
-/** The running terminal session in `worktreePath`, newest first. */
+/** An ambiguous destination is no safer than a missing one. */
 export function findAgentTerminal(worktreePath: string): TerminalSession | undefined {
-  return getTerminalSessions()
-    .filter((s) => s.status === 'running' && samePath(s.cwd, worktreePath))
-    .pop();
+  const agents = getTerminalSessions()
+    .filter((s) => s.agentSession && s.status === 'running' && samePath(s.cwd, worktreePath));
+  return agents.length === 1 ? agents[0] : undefined;
 }
 
 export type FeedbackDelivery = 'terminal' | 'clipboard' | 'failed';
