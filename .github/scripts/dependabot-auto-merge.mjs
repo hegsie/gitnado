@@ -144,12 +144,11 @@ async function consider({ github, core, owner, repo, number, defaultBranch }) {
 /**
  * Decides whether every check on a commit has passed.
  *
- * Workflow runs are the authority for GitHub Actions, because CodeQL is
- * configured through default setup and so has no file in .github/workflows to
- * enumerate. Check runs and commit statuses cover anything reported by another
- * app. Requiring at least one workflow run closes the window just after a push
- * where nothing has registered yet and "no failures" would otherwise be
- * vacuously true.
+ * Workflow runs are the authority for GitHub Actions, so a newly added workflow
+ * counts without being listed here. Check runs and commit statuses cover
+ * anything reported by another app. Requiring at least one workflow run closes
+ * the window just after a push where nothing has registered yet and "no
+ * failures" would otherwise be vacuously true.
  */
 async function checksAreGreen({ github, owner, repo, sha }) {
   const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {

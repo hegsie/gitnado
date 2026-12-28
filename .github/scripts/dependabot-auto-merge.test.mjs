@@ -371,9 +371,7 @@ test('the workflow is named what the self-run filter looks for', () => {
 });
 
 test('the workflow waits on every workflow file that runs against a pull request', () => {
-  // CodeQL is not covered here: it comes from GitHub's default setup and has no
-  // file to read, so it is asserted separately below.
-  for (const file of ['ci.yml', 'build.yml']) {
+  for (const file of ['ci.yml', 'build.yml', 'codeql.yml']) {
     const source = workflow(file);
     assert.match(source, /^ {2}pull_request:$/m, `${file} should run on pull requests`);
     const name = /^name:\s*(.+)$/m.exec(source)[1].trim();
@@ -382,10 +380,6 @@ test('the workflow waits on every workflow file that runs against a pull request
       `${name} runs on pull requests but auto-merge does not wait for it`,
     );
   }
-});
-
-test('the workflow waits on default-setup CodeQL', () => {
-  assert.ok(AUTO_MERGE_YML.includes('\n      - CodeQL\n'));
 });
 
 test('the workflow keeps a sweep scheduled as the safety net', () => {
