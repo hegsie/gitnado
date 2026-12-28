@@ -425,7 +425,8 @@ fn review_stamp(root: &Path, index: &git2::Index, path: &str) -> Result<String> 
 
     let file = discard_path(root, path)?;
     let mut hash = Sha256::new();
-    if let Some(entry) = index.get_path(Path::new(path), 0) {
+    let tracked = index.get_path(Path::new(path), 0);
+    if let Some(entry) = &tracked {
         hash.update(entry.id.as_bytes());
         hash.update(entry.mode.to_le_bytes());
     }
@@ -449,7 +450,11 @@ fn review_stamp(root: &Path, index: &git2::Index, path: &str) -> Result<String> 
             hash.update(std::fs::read_link(file)?.as_os_str().as_encoded_bytes());
         }
         Ok(_) => return Err(crate::error::GitnadoError::InvalidPath(path.into())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => hash.update(b"missing"),
+        // Only a tracked deletion has a reviewable missing state. Windows also
+        // reports NotFound for a path whose parent is a regular file.
+        Err(e) if tracked.is_some() && e.kind() == std::io::ErrorKind::NotFound => {
+            hash.update(b"missing")
+        }
         Err(e) => return Err(e.into()),
     }
     Ok(STANDARD.encode(hash.finalize()))
@@ -2306,10 +2311,13 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            review_stamps(repo.path_str(), vec![".".into(), "../outside".into()])
-                .await
-                .unwrap(),
-            vec![None, None]
+            review_stamps(
+                repo.path_str(),
+                vec![".".into(), "../outside".into(), "absent".into()]
+            )
+            .await
+            .unwrap(),
+            vec![None, None, None]
         );
     }
 
