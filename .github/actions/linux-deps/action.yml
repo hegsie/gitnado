@@ -1,0 +1,61 @@
+name: Install Linux dependencies
+description: >-
+  Installs Tauri's Linux build packages, reusing the .deb files main last
+  downloaded. The Ubuntu mirror usually takes 25 seconds, but has taken 12
+  minutes.
+
+inputs:
+  fresh:
+    description: Ignore cached packages, for releases, whose AppImage bundles WebKit.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    # The env context does not see these variables; only the shell does.
+    - name: Identify the runner image
+      id: image
+      shell: bash
+      run: echo "version=${ImageOS:?}-${ImageVersion:?}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore packages
+      id: debs
+      if: inputs.fresh != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/linux-deps
+        # The packages missing from the image depend on the image version. The
+        # hash covers the package list below.
+        key: linux-deps-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('.github/actions/linux-deps/action.yml') }}
+
+    - name: Install packages
+      shell: bash
+      run: |
+        debs="$HOME/linux-deps"
+        if [[ "${{ steps.debs.outputs.cache-hit }}" == true ]] && sudo dpkg --install "$debs"/*.deb; then
+          exit 0
+        fi
+        # Third-party apt sources on the runner image (Microsoft, Google Chrome)
+        # break apt-get update whenever their mirror is inconsistent, and none
+        # is used here. Match by host: the file names differ between images.
+        (sudo grep -rlE 'packages\.microsoft\.com|dl\.google\.com' /etc/apt/sources.list.d/ || true) | xargs -r sudo rm -f
+        mkdir -p "$debs/partial"
+        sudo apt-get update
+        sudo apt-get install -y --fix-broken \
+          -o Dir::Cache::archives="$debs" -o APT::Keep-Downloaded-Packages=true \
+          libwebkit2gtk-4.1-dev \
+          libayatana-appindicator3-dev \
+          librsvg2-dev \
+          patchelf \
+          libssl-dev \
+          libgtk-3-dev \
+          libglib2.0-dev \
+          libdbus-1-dev
+        sudo rm -rf "$debs/partial" "$debs/lock"
+
+    - name: Save packages
+      if: inputs.fresh != 'true' && steps.debs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/linux-deps
+        key: ${{ steps.debs.outputs.cache-primary-key }}
