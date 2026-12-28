@@ -12,9 +12,9 @@ Gitnado works offline for local Git operations, with no telemetry or account req
 
 **See your Git history four ways.** Switch between Classic, River, Atlas and Metro without losing the selected commit.
 
-| River: follow work through merges | Metro: trace how a commit reached its target |
-|---|---|
-| <img src="docs/screenshots/history-river.png" alt="River view showing branches flowing left to right into main" width="420"> | <img src="docs/screenshots/history-metro.png" alt="Metro view with the route from one commit to main highlighted" width="420"> |
+<p align="center">
+  <img src="docs/screenshots/history-views.gif" alt="Switching one repository between the Classic, River, Atlas and Metro history views, then tracing a commit to main" width="800">
+</p>
 
 [Download the latest release](https://github.com/hegsie/gitnado/releases/latest) or read the [history views guide](docs/history-views.md). If Gitnado is useful to you, a GitHub star helps other developers find it.
 
@@ -79,6 +79,12 @@ Checked in December 2026 against each product's public pages: [GitHub Desktop 3.
 
 Switch between [Classic, River, Atlas and Metro](docs/history-views.md) without losing
 the selected commit or changing branches. Classic is the default.
+
+### River History View
+<img src="docs/screenshots/history-river.png" alt="River view showing branches flowing left to right into main" width="800">
+
+### Metro History View
+<img src="docs/screenshots/history-metro.png" alt="Metro view with the route from one commit to main highlighted" width="800">
 
 ### Atlas History View
 <img src="docs/screenshots/history-atlas.png" alt="Atlas view grouping commits by folder" width="800">
