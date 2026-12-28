@@ -227,7 +227,7 @@ the selected commit or changing branches. Classic is the default.
   
 - **Hardware**:
   - 4 GB RAM (8 GB recommended for large repositories)
-  - 500 MB disk space (+~2 GB for AI model if using commit message generation)
+  - 500 MB disk space (plus about 0.8 GB to 9 GB per local AI model, if used)
   - x64 (Windows, Linux) or Apple Silicon (macOS)
   
 - **Software**:
