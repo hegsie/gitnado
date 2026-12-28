@@ -51,7 +51,7 @@ jobs:
 
   analyze-rust:
     needs: native
-    if: needs.native.outputs.backend != 'false'
+    if: needs.native.outputs.rust_scan != 'false'
     name: Analyze (rust)
     runs-on: ubuntu-22.04
     permissions:

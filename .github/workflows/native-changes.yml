@@ -12,6 +12,9 @@ on:
       backend:
         description: Rust lint and tests, which stub the frontend and read only src-tauri/.
         value: ${{ jobs.scope.outputs.backend }}
+      rust_scan:
+        description: The CodeQL Rust scan. Its pull request check reports alerts on changed lines only, so a dependency update has nothing to report.
+        value: ${{ jobs.scope.outputs.rust_scan }}
       frontend:
         description: Unit and E2E tests, which mock the backend. Lint Frontend always runs the IPC contract tests, which read both sides.
         value: ${{ jobs.scope.outputs.frontend }}
@@ -25,6 +28,7 @@ jobs:
     outputs:
       required: ${{ steps.diff.outputs.required }}
       backend: ${{ steps.diff.outputs.backend }}
+      rust_scan: ${{ steps.diff.outputs.rust_scan }}
       frontend: ${{ steps.diff.outputs.frontend }}
     steps:
       - uses: actions/checkout@v7
@@ -51,6 +55,9 @@ jobs:
             fi
           }
           scope required
-          scope backend ':(exclude,top,glob)src/**' ':(exclude,top,glob)e2e/**' \
-            ':(exclude,top,literal)package.json' ':(exclude,top,literal)package-lock.json'
+          not_backend=(':(exclude,top,glob)src/**' ':(exclude,top,glob)e2e/**'
+            ':(exclude,top,literal)package.json' ':(exclude,top,literal)package-lock.json')
+          scope backend "${not_backend[@]}"
+          scope rust_scan "${not_backend[@]}" \
+            ':(exclude,top,literal)src-tauri/Cargo.toml' ':(exclude,top,literal)src-tauri/Cargo.lock'
           scope frontend ':(exclude,top,glob)src-tauri/**'
