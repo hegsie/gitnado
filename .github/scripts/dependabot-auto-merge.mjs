@@ -21,8 +21,8 @@ const PASSING = new Set(['success', 'neutral', 'skipped']);
 /** Branch prefix of Dependabot's Rust updates, the ones that make main's caches stale. */
 const CARGO_BRANCH_PREFIX = 'dependabot/cargo/';
 
-/** Workflows whose runs on main test it and refresh the Rust caches. */
-const MAIN_WORKFLOWS = ['ci.yml', 'build.yml'];
+/** Workflows whose runs on main check it and refresh the Rust caches. */
+const MAIN_WORKFLOWS = ['ci.yml', 'build.yml', 'codeql.yml'];
 
 /** Events whose workflow runs are the pull request's own checks. */
 const PR_EVENTS = new Set(['pull_request', 'pull_request_target']);
