@@ -39,5 +39,6 @@ playwright/.cache/
 # Misc
 *.tsbuildinfo
 
-# Claude Code transient agent worktrees
+# Claude Code local settings and transient agent worktrees
+.claude/settings.local.json
 .claude/worktrees/
