@@ -7,9 +7,10 @@ on:
   pull_request:
     branches:
       - main
-  # Dependabot merges use the built-in token, which starts no push run. Without
-  # this, main stays untested and its Rust caches stale until the next push by a
-  # person, and every pull request recompiles the bumped crates.
+  # Started by dependabot-auto-merge.yml after a Rust update.
+  workflow_dispatch:
+  # Dependabot merges use the built-in token, which starts no push run. This
+  # covers the merges that auto-merge does not follow with a dispatch.
   schedule:
     - cron: '23 4 * * *'
 

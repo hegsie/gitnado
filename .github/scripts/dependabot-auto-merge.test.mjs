@@ -43,7 +43,7 @@ const green = (name, head_sha = HEAD_SHA) => ({
  * one thing and assert on the consequence.
  */
 function harness(overrides = {}) {
-  const calls = { merged: [], comments: [], failures: [], info: [] };
+  const calls = { merged: [], comments: [], dispatched: [], failures: [], info: [] };
 
   const state = {
     eventName: 'workflow_run',
@@ -53,7 +53,7 @@ function harness(overrides = {}) {
       draft: false,
       user: { login: 'dependabot[bot]' },
       base: { ref: 'main' },
-      head: { sha: HEAD_SHA },
+      head: { sha: HEAD_SHA, ref: 'dependabot/cargo/src-tauri/glob-0.3.4' },
     },
     openPullRequests: [{ number: 318, user: { login: 'dependabot[bot]' }, draft: false }],
     workflowRuns: [green('CI'), green('Build & Release'), green('CodeQL')],
@@ -65,6 +65,7 @@ function harness(overrides = {}) {
     commits: [dependabotCommit()],
     existingComments: [],
     mergeError: null,
+    dispatchError: null,
     ...overrides,
   };
 
@@ -84,7 +85,13 @@ function harness(overrides = {}) {
           return { data: { merged: true } };
         },
       },
-      actions: { listWorkflowRunsForRepo: () => state.workflowRuns },
+      actions: {
+        listWorkflowRunsForRepo: () => state.workflowRuns,
+        createWorkflowDispatch: async (params) => {
+          if (state.dispatchError) throw state.dispatchError;
+          calls.dispatched.push(params);
+        },
+      },
       checks: { listForRef: () => state.checkRuns },
       issues: {
         listComments: () => state.existingComments,
@@ -364,6 +371,61 @@ test('the sweep skips pull requests that are not Dependabot drafts of its own', 
 test('the workflow job is named what the self-check filter looks for', () => {
   // If these drift apart the job waits for its own check run and never merges.
   assert.match(AUTO_MERGE_YML, /^ {4}name: Auto-merge$/m);
+});
+
+test('starts CI and package builds on main after merging a Rust update', async () => {
+  await run(h);
+  assert.deepEqual(
+    h.calls.dispatched.map(({ workflow_id, ref, inputs }) => ({ workflow_id, ref, inputs })),
+    [
+      // No inputs: build.yml must keep its default of not releasing.
+      { workflow_id: 'ci.yml', ref: 'main', inputs: undefined },
+      { workflow_id: 'build.yml', ref: 'main', inputs: undefined },
+    ],
+  );
+});
+
+test('starts each workflow once when a sweep merges several Rust updates', async () => {
+  h.state.eventName = 'schedule';
+  h.state.openPullRequests = [318, 319].map((number) => ({
+    number,
+    user: { login: 'dependabot[bot]' },
+    draft: false,
+  }));
+  await run(h);
+  assert.equal(h.calls.merged.length, 2);
+  assert.equal(h.calls.dispatched.length, 2);
+});
+
+test('starts nothing on main after an npm update', async () => {
+  h.state.pr.head.ref = 'dependabot/npm_and_yarn/globals-17.15.1';
+  await run(h);
+  assert.equal(h.calls.merged.length, 1);
+  assert.deepEqual(h.calls.dispatched, []);
+});
+
+test('starts nothing on main when the Rust update is not merged', async () => {
+  h.state.mergeError = Object.assign(new Error('Conflict'), { status: 409 });
+  await run(h);
+  assert.deepEqual(h.calls.dispatched, []);
+});
+
+test('fails the job, but keeps the merge, when a workflow cannot be started', async () => {
+  h.state.dispatchError = Object.assign(new Error('Forbidden'), { status: 403 });
+  assert.equal(only(await run(h)).merged, true);
+  assert.equal(h.calls.failures.length, 2);
+});
+
+test('the workflows started on main can be started, and by this job', () => {
+  assert.match(AUTO_MERGE_YML, /^ {2}actions: write$/m);
+  for (const file of ['ci.yml', 'build.yml']) {
+    assert.match(workflow(file), /^ {2}workflow_dispatch:$/m, `${file} should allow a dispatch`);
+  }
+  assert.match(
+    workflow('build.yml'),
+    /^ {6}release:\n(?: {8}.*\n)*? {8}default: false$/m,
+    'a dispatch without inputs must not release',
+  );
 });
 
 test('the workflow is named what the self-run filter looks for', () => {
