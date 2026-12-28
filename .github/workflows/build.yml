@@ -134,11 +134,13 @@ jobs:
 
       # Keep native dependencies (including llama.cpp) in one target archive.
       # Per-object sccache uploads competed with these archives for cache space.
+      # Releases share the archive with ordinary builds, so main keeps it warm for
+      # them. That only works while both compile dependencies with the same profile.
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ inputs.release && 'production' || 'validation-no-lto' }}
+          key: packages
           # PR-scoped copies cannot warm main and evict its native builds.
           save-if: ${{ github.ref == 'refs/heads/main' }}
           env-vars: ImageOS CMAKE_VERSION
@@ -152,6 +154,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Override settings for our own crate only: a change to the release profile
+      # itself would rebuild every dependency and split the cache from releases.
+      - name: Build the no-LTO compiler wrapper
+        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.release)) }}
+        shell: bash
+        run: rustc -O .github/scripts/no-lto-rustc.rs -o "$RUNNER_TEMP/no-lto-rustc.exe"
+
       # Build without release for ordinary pushes and pull requests (skip signing, use specific bundles).
       # validation-build.json bundles the frontend without tsc, which Lint Frontend runs.
       # Our own crate is compiled unoptimised: these packages prove that the app
@@ -159,11 +168,9 @@ jobs:
       - name: Build Tauri app
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.release)) }}
         env:
-          # 'off' also disables local ThinLTO; signed builds use Cargo.toml.
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+          RUSTC_WORKSPACE_WRAPPER: ${{ runner.temp }}/no-lto-rustc.exe
         shell: bash # PowerShell drops the second --
-        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --no-sign --config .github/scripts/validation-build.json -- --config profile.release.package.gitnado.opt-level=0
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --no-sign --config .github/scripts/validation-build.json -- --config profile.release.package.gitnado.opt-level=0 --config profile.release.package.gitnado.codegen-units=8
 
       # Build with release for a manual dispatch with the release input —
       # tauri-action creates the draft release named after the version in
