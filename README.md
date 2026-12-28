@@ -10,6 +10,14 @@ A modern, cross-platform Git GUI client built with Tauri, Lit, and Rust. **Websi
 
 Gitnado works offline for local Git operations, with no telemetry or account required. Remote operations, hosted integrations and model downloads need a network connection.
 
+**See your Git history four ways.** Switch between Classic, River, Atlas and Metro without losing the selected commit.
+
+<p align="center">
+  <img src="docs/screenshots/history-views.gif" alt="Switching one repository between the Classic, River, Atlas and Metro history views, then tracing a commit to main" width="800">
+</p>
+
+[Download the latest release](https://github.com/hegsie/gitnado/releases/latest) or read the [history views guide](docs/history-views.md). If Gitnado is useful to you, a GitHub star helps other developers find it.
+
 ## Table of Contents
 
 - [Screenshots](#screenshots)
@@ -41,25 +49,21 @@ Gitnado is built for developers who value **privacy, performance, and control**:
 - **🤖 AI-Powered**: Local or cloud-based AI for commit message generation - choose from embedded local model (runs on your machine with GPU acceleration), Ollama, LM Studio, OpenAI, Anthropic, or GitHub Copilot.
 - **🔧 Full-Featured**: Supports advanced Git operations like interactive rebase, cherry-pick, worktrees, submodules, and more.
 
-### How is it Different?
+### How does it compare?
 
-| Feature | Gitnado | GitHub Desktop | GitKraken | Sourcetree |
-|---------|-----------|----------------|-----------|------------|
-| Privacy (no telemetry) | ✅ | ❌ | ❌ | ❌ |
-| No account required | ✅ | ✅ | ❌ (free tier limit) | ❌ |
-| Open source | ✅ | ✅ | ❌ | ❌ |
-| Local AI features | ✅ | ❌ | ✅ (cloud only) | ❌ |
-| Cloud AI providers | ✅ (7) | ❌ | ✅ | ❌ |
-| AI changelog generation | ✅ | ❌ | ❌ | ❌ |
-| AI conflict resolution | ✅ | ❌ | ❌ | ❌ |
-| MCP server | ✅ | ❌ | ❌ | ❌ |
-| Interactive rebase UI | ✅ | ❌ | ✅ | ✅ |
-| 3-way merge editor | ✅ | ❌ | ✅ | ✅ |
-| GPG signing | ✅ | ✅ | ✅ | ✅ |
-| Multiple integrations | ✅ (4+) | GitHub only | ✅ | ✅ |
-| Worktrees | ✅ | ❌ | ❌ | ❌ |
-| Git LFS | ✅ | ✅ | ✅ | ✅ |
-| Image diff viewer | ✅ | ❌ | ❌ | ❌ |
+| | Gitnado | GitHub Desktop | GitKraken Desktop | Sourcetree |
+|---|---|---|---|---|
+| Open source | Yes (MIT) | Yes (MIT) | No | No |
+| Private hosted repositories | Free | Free | Paid plan | Free |
+| Official Linux build | Yes | No | Yes | No |
+| Worktrees | Yes | Yes (3.6+) | Yes (10.5+) | No |
+| Interactive rebase | Yes | Squash and reorder by dragging | Yes | Yes |
+| Git LFS | Yes | Yes | Yes | Yes |
+| AI commit messages | Yes | Needs Copilot access | Paid plan | Not advertised |
+| AI conflict suggestions | Yes | Needs Copilot access | Paid plan | Not advertised |
+| Local AI | Built-in model runner, Ollama or LM Studio | Connect your own local model | Ollama | Not advertised |
+
+Checked in December 2026 against each product's public pages: [GitHub Desktop 3.6](https://github.blog/changelog/2026-06-26-github-desktop-3-6-worktrees-and-deeper-copilot-integration/), GitKraken [AI](https://www.gitkraken.com/ai), [worktrees](https://help.gitkraken.com/gitkraken-desktop/worktrees/) and [pricing](https://www.gitkraken.com/pricing), and Sourcetree [features](https://www.sourcetreeapp.com/) and [worktree requests](https://community.atlassian.com/forums/Sourcetree-questions/worktree-branch-in-the-sourcetree/qaq-p/3233538). These products change often. If a row is wrong, please [open an issue](https://github.com/hegsie/gitnado/issues).
 
 ## Screenshots
 
@@ -75,6 +79,15 @@ Gitnado is built for developers who value **privacy, performance, and control**:
 
 Switch between [Classic, River, Atlas and Metro](docs/history-views.md) without losing
 the selected commit or changing branches. Classic is the default.
+
+### River History View
+<img src="docs/screenshots/history-river.png" alt="River view showing branches flowing left to right into main" width="800">
+
+### Metro History View
+<img src="docs/screenshots/history-metro.png" alt="Metro view with the route from one commit to main highlighted" width="800">
+
+### Atlas History View
+<img src="docs/screenshots/history-atlas.png" alt="Atlas view grouping commits by folder" width="800">
 
 ### Diff Viewer
 <img src="docs/screenshots/diff-viewer.png" alt="Diff Viewer" width="800">
@@ -197,7 +210,7 @@ the selected commit or changing branches. Classic is the default.
 - **Semantic Search** - embedding-based commit search using ONNX Runtime and sqlite-vec vector storage
 - **MCP Server** - Model Context Protocol server exposing Git tools for external AI tools (Cursor, VS Code, etc.), protected by a generated access token that every client must send as `Authorization: Bearer <token>` (copy the token and a ready-made client configuration from Settings → MCP Server)
 - **7 AI Providers** - Ollama, LM Studio, OpenAI, Anthropic, GitHub Copilot, Google Gemini, and embedded local inference
-- **Adaptive Model Selection** - detects system VRAM/GPU and recommends optimal model (4 curated models)
+- **Adaptive Model Selection** - detects system VRAM/GPU and recommends optimal model (9 curated models)
 - **Embedded LLM (Default)** - runs entirely on your machine with Metal (macOS) or CUDA (Windows/Linux) GPU acceleration
 - **Offline-First** - use the embedded model or a local provider offline once the model is installed
 - **Auto-Detection** - automatically discovers local LLM providers (Ollama, LM Studio)
@@ -220,7 +233,7 @@ the selected commit or changing branches. Classic is the default.
   
 - **Hardware**:
   - 4 GB RAM (8 GB recommended for large repositories)
-  - 500 MB disk space (+~2 GB for AI model if using commit message generation)
+  - 500 MB disk space (plus about 0.8 GB to 9 GB per local AI model, if used)
   - x64 (Windows, Linux) or Apple Silicon (macOS)
   
 - **Software**:
@@ -560,7 +573,7 @@ it, or add a locale.
 ### Additional Tools
 
 - **Git**: [libgit2](https://libgit2.org/) for core operations, system Git for advanced features
-- **AI Models**: 4 curated models with adaptive selection (Gemma 3, Llama 3.2, Phi-4), supports Ollama, LM Studio, OpenAI, Anthropic, GitHub Copilot, Google Gemini
+- **AI Models**: 9 curated models with adaptive selection (Gemma, Llama, Qwen, Phi), supports Ollama, LM Studio, OpenAI, Anthropic, GitHub Copilot, Google Gemini
 - **Testing**: [Web Test Runner](https://modern-web.dev/docs/test-runner/overview/), [Playwright](https://playwright.dev/)
 - **Build**: [Vite](https://vitejs.dev/) for frontend, [Cargo](https://doc.rust-lang.org/cargo/) for backend
 - **CI/CD**: GitHub Actions for automated testing and releases
@@ -646,7 +659,7 @@ See [ROADMAP.md](ROADMAP.md) for completed milestones and planned work.
 
 ### AI Commit Message Generation
 
-Gitnado supports multiple AI providers for commit message generation. By default, it uses an embedded LLM that runs locally on your machine. On first use, it downloads a ~2GB model file. You can also configure local providers (Ollama, LM Studio) or cloud providers (OpenAI, Anthropic, GitHub Copilot) in Settings > AI Providers.
+Gitnado supports multiple AI providers for commit message generation. By default, it uses an embedded LLM that runs locally on your machine. The model you choose downloads once (about 0.8 GB to 9 GB). You can also configure local providers (Ollama, LM Studio) or cloud providers (OpenAI, Anthropic, GitHub Copilot) in Settings > AI Providers.
 
 **macOS GPU Issues**: If the app crashes when generating commit messages, you may need to adjust GPU settings:
 
@@ -700,10 +713,10 @@ A: Gitnado works with any Git remote (GitHub, GitLab, Bitbucket, Azure DevOps, s
 ### AI Features
 
 **Q: How does the AI commit message generation work?**  
-A: Gitnado supports multiple AI providers. By default, it uses an embedded local LLM ([Tavernari/git-commit-message](https://huggingface.co/Tavernari/git-commit-message)) that runs entirely on your machine. You can also configure local providers (Ollama, LM Studio) or cloud providers (OpenAI, Anthropic, GitHub Copilot). The AI analyzes your staged changes and generates [conventional commit messages](https://www.conventionalcommits.org/) (e.g., `feat:`, `fix:`, `docs:`). The embedded model (~2GB) downloads once on first use.
+A: Gitnado supports multiple AI providers. By default, it uses an embedded local model that runs entirely on your machine. Gitnado recommends one from a curated list, including Gemma, Llama, Qwen and Phi models, based on your hardware. You can also configure local providers (Ollama, LM Studio) or cloud providers (OpenAI, Anthropic, GitHub Copilot). The AI analyzes your staged changes and generates [conventional commit messages](https://www.conventionalcommits.org/) (e.g., `feat:`, `fix:`, `docs:`). The model you choose downloads once (about 0.8 GB to 9 GB).
 
 **Q: Do I need an internet connection for AI features?**  
-A: It depends on which AI provider you use. The embedded model and local providers (Ollama, LM Studio) work completely offline after the initial model download (~2GB for embedded model). Cloud-based providers (OpenAI, Anthropic, GitHub Copilot) require an active internet connection.
+A: It depends on which AI provider you use. The embedded model and local providers (Ollama, LM Studio) work completely offline after the initial model download. Cloud-based providers (OpenAI, Anthropic, GitHub Copilot) require an active internet connection.
 
 **Q: Can I use my own AI backend (Ollama, LM Studio)?**  
 A: Yes! Gitnado supports multiple AI providers including local providers (Ollama, LM Studio) and cloud-based providers (OpenAI, Anthropic, GitHub Copilot). The application auto-detects local providers and allows you to configure them in settings.
@@ -717,7 +730,7 @@ A: This is a known issue with Metal GPU buffer allocation on some macOS configur
 A: All data is stored locally on your machine:
 - Repository data: In your Git repositories (standard Git storage)
 - App settings: Platform-specific config directories (see [Troubleshooting](#troubleshooting))
-- AI models: Local app data directory (~2GB)
+- AI models: Local app data directory (about 0.8 GB to 9 GB each)
 
 **Q: Is Gitnado audited for security?**  
 A: Gitnado is open source, so the code is publicly auditable. We use Rust for memory safety and follow security best practices. If you find security issues, please report them via GitHub Security Advisories.
@@ -752,7 +765,7 @@ When reporting bugs, please include:
 2. **Platform**: OS version (e.g., "macOS 14.2", "Windows 11", "Ubuntu 22.04")
 3. **Steps to reproduce**: Clear steps to trigger the issue
 4. **Expected vs actual behavior**: What you expected vs what happened
-5. **Logs**: Check the console logs (Help → Open Logs Directory)
+5. **Output**: Any error messages or terminal output, with private details removed
 
 ### Feature Requests
 
@@ -771,91 +784,9 @@ Have an idea for a new feature? Check the [ROADMAP.md](ROADMAP.md) first to see 
 
 ## Contributing
 
-Contributions are welcome! Gitnado is built by the community, for the community.
+Contributions are welcome: code, bug reports, documentation, design and translations. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and pull request guidelines.
 
-### Ways to Contribute
-
-- **Code**: Submit pull requests for bug fixes or new features
-- **Documentation**: Improve README, docs, or code comments
-- **Testing**: Report bugs, test pre-releases, or add test coverage
-- **Design**: Suggest UI/UX improvements or create mockups
-- **Translations**: Help translate Gitnado (i18n coming soon)
-- **Community**: Help others in Discussions or answer issues
-
-### Development Setup
-
-1. **Fork the repository**
-2. **Clone your fork**:
-   ```bash
-   git clone https://github.com/YOUR_USERNAME/gitnado.git
-   cd gitnado
-   ```
-3. **Install dependencies**:
-   ```bash
-   npm ci
-   ```
-4. **Start development mode**:
-   ```bash
-   npm run tauri:dev
-   ```
-
-### Making Changes
-
-1. **Create a feature branch**:
-   ```bash
-   git checkout -b feature/amazing-feature
-   ```
-
-2. **Make your changes** following these guidelines:
-   - Follow existing code style (TypeScript/Lit for frontend, Rust for backend)
-   - Add tests for new functionality
-   - Update documentation if needed
-   - Keep commits focused and write clear commit messages
-
-3. **Test your changes**:
-   ```bash
-   npm run lint              # Lint TypeScript
-   npm run typecheck         # Type check
-   npm test                  # Run unit tests
-   npm run test:e2e          # Run E2E tests (optional)
-   cd src-tauri && cargo fmt # Format Rust
-   cd src-tauri && cargo clippy # Lint Rust
-   ```
-
-4. **Commit your changes**:
-   ```bash
-   git commit -m 'Add amazing feature'
-   ```
-   Use [conventional commits](https://www.conventionalcommits.org/) when possible (e.g., `feat:`, `fix:`, `docs:`).
-
-5. **Push to your fork**:
-   ```bash
-   git push origin feature/amazing-feature
-   ```
-
-6. **Open a Pull Request**:
-   - Go to the [Gitnado repository](https://github.com/hegsie/gitnado)
-   - Click "Pull Requests" → "New Pull Request"
-   - Select your fork and branch
-   - Fill in the PR template with details
-   - Submit and wait for review
-
-### Code Review Process
-
-1. Maintainers will review your PR (usually within a few days)
-2. Address any requested changes
-3. Once approved, your PR will be merged
-4. Your contribution will be included in the next release
-
-### Coding Standards
-
-- **TypeScript**: Use ESLint rules defined in `eslint.config.mjs`
-- **Rust**: Follow `rustfmt` and `clippy` recommendations
-- **Testing**: Aim for good test coverage of new features
-- **Documentation**: Document public APIs and complex logic
-- **Accessibility**: Ensure UI changes are keyboard-accessible
-
-See [.github/copilot-instructions.md](.github/copilot-instructions.md) for detailed development guidelines.
+New here? Look for issues labelled [good first issue](https://github.com/hegsie/gitnado/labels/good%20first%20issue).
 
 ## License
 
