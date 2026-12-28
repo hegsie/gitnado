@@ -328,32 +328,57 @@ test('stays quiet when the branch went stale between the check and the merge', a
   assert.match(result.reason, /Could not merge #318/);
 });
 
-test('does nothing when the triggering branch has no open pull request', async () => {
+test('does nothing when no pull request is open', async () => {
   h.state.openPullRequests = [];
 
   assert.match(only(await run(h)).reason, /No open Dependabot pull request/);
   assert.equal(h.calls.merged.length, 0);
 });
 
-test('the sweep considers every open Dependabot pull request', async () => {
-  // The safety net for a workflow that finished without a matching trigger.
-  h.state.eventName = 'schedule';
+for (const eventName of ['workflow_run', 'schedule', 'workflow_dispatch']) {
+  test(`a ${eventName} run considers every open Dependabot pull request`, async () => {
+    // A newer run replaces a pending one, so it must cover that one's pull request.
+    h.state.eventName = eventName;
+    h.state.openPullRequests = [
+      { number: 318, user: { login: 'dependabot[bot]' }, draft: false },
+      { number: 313, user: { login: 'dependabot[bot]' }, draft: false },
+    ];
+    const seen = [];
+    h.github.rest.pulls.get = async ({ pull_number }) => {
+      seen.push(pull_number);
+      return { data: { ...h.state.pr, number: pull_number } };
+    };
+
+    const results = await run(h);
+    assert.deepEqual(seen, [318, 313]);
+    assert.equal(results.length, 2);
+    assert.deepEqual(
+      h.calls.merged.map((call) => call.pull_number),
+      [318, 313],
+    );
+  });
+}
+
+test('a pull request that is not ready does not hold up one that is', async () => {
+  const other = 'c'.repeat(40);
   h.state.openPullRequests = [
-    { number: 318, user: { login: 'dependabot[bot]' }, draft: false },
     { number: 313, user: { login: 'dependabot[bot]' }, draft: false },
+    { number: 318, user: { login: 'dependabot[bot]' }, draft: false },
   ];
-  const seen = [];
-  h.github.rest.pulls.get = async ({ pull_number }) => {
-    seen.push(pull_number);
-    return { data: { ...h.state.pr, number: pull_number } };
-  };
+  h.github.rest.pulls.get = async ({ pull_number }) => ({
+    data: {
+      ...h.state.pr,
+      number: pull_number,
+      head: { ...h.state.pr.head, sha: pull_number === 313 ? other : HEAD_SHA },
+    },
+  });
+  h.state.workflowRuns.push({ ...green('CI', other), status: 'in_progress', conclusion: null });
 
   const results = await run(h);
-  assert.deepEqual(seen, [318, 313]);
-  assert.equal(results.length, 2);
+  assert.match(results[0].reason, /#313 is not ready: waiting on CI/);
   assert.deepEqual(
-    h.calls.merged.map((call) => call.pull_number),
-    [318, 313],
+    h.calls.merged.map(({ pull_number, sha }) => ({ pull_number, sha })),
+    [{ pull_number: 318, sha: HEAD_SHA }],
   );
 });
 
@@ -426,6 +451,30 @@ test('the workflows started on main can be started, and by this job', () => {
     /^ {6}release:\n(?: {8}.*\n)*? {8}default: false$/m,
     'a dispatch without inputs must not release',
   );
+});
+
+test('a skipped run cannot replace a pending one', () => {
+  // Workflow-level concurrency applies before the job's `if:`, so the skipped
+  // run that follows every other pull request's checks would cancel a real one.
+  assert.doesNotMatch(AUTO_MERGE_YML, /^concurrency:/m);
+  assert.match(AUTO_MERGE_YML, /^ {4}concurrency:\n {6}group: dependabot-auto-merge\n {6}cancel-in-progress: false$/m);
+});
+
+test('patch updates share one pull request per ecosystem, after the named groups', () => {
+  const config = readFileSync(fileURLToPath(new URL('../dependabot.yml', import.meta.url)), 'utf8');
+  for (const ecosystem of ['npm', 'cargo']) {
+    const block = config
+      .split('  - package-ecosystem: ')
+      .find((section) => section.startsWith(`"${ecosystem}"`));
+    const groups = /^ {4}groups:\n((?: {6}.*\n)+)/m.exec(block)[1];
+    // Dependabot uses the first group that matches, so the catch-all goes last.
+    // Patch only: one held minor or major update would hold the whole group.
+    assert.match(
+      groups,
+      /^ {6}patch-updates:\n {8}patterns:\n {10}- "\*"\n {8}update-types:\n {10}- "patch"\n$(?![\s\S])/m,
+      `${ecosystem} should end with a patch-only catch-all group`,
+    );
+  }
 });
 
 test('the workflow is named what the self-run filter looks for', () => {

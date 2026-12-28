@@ -34,10 +34,10 @@ const PR_EVENTS = new Set(['pull_request', 'pull_request_target']);
  * which supplies an authenticated Octokit as `github`, the event payload as
  * `context`, and @actions/core as `core`.
  *
- * A `workflow_run` event considers the one pull request whose checks just
- * finished. Any other event (the hourly sweep, or a manual dispatch) considers
- * every open Dependabot pull request, which is what makes a dropped or missing
- * webhook self-correcting rather than a pull request stuck forever.
+ * Every run considers every open Dependabot pull request, whatever triggered it.
+ * GitHub keeps only the newest pending run in the concurrency group, so a run
+ * that looked only at its own pull request would lose that pull request when a
+ * newer run replaced it.
  */
 export async function run({ github, context, core }) {
   const { owner, repo } = context.repo;
@@ -45,7 +45,7 @@ export async function run({ github, context, core }) {
     context.payload.repository?.default_branch ??
     (await github.rest.repos.get({ owner, repo })).data.default_branch;
 
-  const numbers = await candidates({ github, context, owner, repo, defaultBranch });
+  const numbers = await candidates({ github, owner, repo, defaultBranch });
   if (numbers.length === 0) {
     return finish(core, [{ merged: false, reason: 'No open Dependabot pull request to consider.' }]);
   }
@@ -90,18 +90,7 @@ async function finish(core, results) {
   return results;
 }
 
-async function candidates({ github, context, owner, repo, defaultBranch }) {
-  if (context.eventName === 'workflow_run') {
-    const branch = context.payload.workflow_run.head_branch;
-    const open = await github.rest.pulls.list({
-      owner,
-      repo,
-      state: 'open',
-      head: `${owner}:${branch}`,
-    });
-    return open.data.map((pr) => pr.number);
-  }
-
+async function candidates({ github, owner, repo, defaultBranch }) {
   const open = await github.paginate(github.rest.pulls.list, {
     owner,
     repo,

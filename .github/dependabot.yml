@@ -9,6 +9,7 @@ updates:
       dev-dependencies:
         patterns:
           - "@typescript-eslint/*"
+          - "typescript-eslint"
           - "eslint*"
           - "prettier"
           - "@web/*"
@@ -19,6 +20,21 @@ updates:
       tauri:
         patterns:
           - "@tauri-apps/*"
+      # Pinned to the same version, so they should move together.
+      playwright:
+        patterns:
+          - "@playwright/test"
+          - "playwright-core"
+        update-types:
+          - "minor"
+          - "patch"
+      # Must stay last: a dependency joins the first group it matches. Patch only,
+      # because auto-merge holds a whole group if any one update in it is breaking.
+      patch-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "patch"
     ignore:
       # typescript-eslint (8.70.0 at time of writing) pins its TypeScript peer
       # dependency to <6.1.0, so a TypeScript 7 bump fails `npm ci` with
@@ -41,6 +57,13 @@ updates:
       serde:
         patterns:
           - "serde*"
+      # Must stay last: a dependency joins the first group it matches. Patch only,
+      # because auto-merge holds a whole group if any one update in it is breaking.
+      patch-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "patch"
     commit-message:
       prefix: "deps(cargo):"
 
