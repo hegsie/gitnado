@@ -43,8 +43,8 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use notify::{Config, RecommendedWatcher, RecursiveMode};
-use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, Debouncer, NoCache};
+use notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::{new_debouncer_opt, Config, DebounceEventResult, Debouncer, NoCache};
 
 use crate::error::{GitnadoError, Result};
 
@@ -179,11 +179,16 @@ impl RepoWatch {
 
     /// Drop the watch on a path (and anything below it) that no longer exists.
     fn forget(&mut self, path: &Path) {
-        if !self.roots.iter().any(|(root, _)| root.starts_with(path)) {
-            return;
-        }
-        let _ = self.debouncer.unwatch(path);
-        self.roots.retain(|(root, _)| !root.starts_with(path));
+        // Each root is dropped by name: unwatching a directory leaves roots
+        // registered separately below it in place.
+        let debouncer = &mut self.debouncer;
+        self.roots.retain(|(root, _)| {
+            let gone = root.starts_with(path);
+            if gone {
+                let _ = debouncer.unwatch(root);
+            }
+            !gone
+        });
     }
 
     /// Keep the working-tree watch in step with directories created or removed
@@ -295,17 +300,19 @@ impl WatcherService {
             common_dir: common_dir.clone(),
         });
 
-        let config = Config::default().with_poll_interval(Duration::from_secs(1));
+        let config = Config::default()
+            .with_timeout(DEBOUNCE_TIMEOUT)
+            .with_notify_config(
+                notify::Config::default().with_poll_interval(Duration::from_secs(1)),
+            );
         let tx = self.event_tx.clone();
         let event_scope = Arc::clone(&scope);
         let mut debouncer = new_debouncer_opt::<_, RecommendedWatcher, NoCache>(
-            DEBOUNCE_TIMEOUT,
-            None,
+            config,
             move |result: DebounceEventResult| {
                 let _ = tx.send((Arc::clone(&event_scope), result));
             },
             NoCache::new(),
-            config,
         )
         .map_err(|e| GitnadoError::OperationFailed(format!("Failed to create watcher: {}", e)))?;
 
