@@ -18,6 +18,12 @@ const DEPENDABOT = 'dependabot[bot]';
 /** Conclusions that do not stand in the way of a merge. */
 const PASSING = new Set(['success', 'neutral', 'skipped']);
 
+/** Branch prefix of Dependabot's Rust updates, the ones that make main's caches stale. */
+const CARGO_BRANCH_PREFIX = 'dependabot/cargo/';
+
+/** Workflows whose runs on main test it and refresh the Rust caches. */
+const MAIN_WORKFLOWS = ['ci.yml', 'build.yml'];
+
 /** Events whose workflow runs are the pull request's own checks. */
 const PR_EVENTS = new Set(['pull_request', 'pull_request_target']);
 
@@ -48,7 +54,34 @@ export async function run({ github, context, core }) {
   for (const number of numbers) {
     results.push(await consider({ github, core, owner, repo, number, defaultBranch }));
   }
+  if (results.some((result) => result.merged && result.cargo)) {
+    await startMainWorkflows({ github, core, owner, repo, defaultBranch });
+  }
   return finish(core, results);
+}
+
+/**
+ * Tests the default branch and refreshes its Rust caches after a Rust update.
+ *
+ * GitHub starts no push workflows for a merge made with the built-in token, but
+ * does allow that token to dispatch them. Without this, every pull request
+ * recompiles the updated crates until the nightly run.
+ */
+async function startMainWorkflows({ github, core, owner, repo, defaultBranch }) {
+  for (const workflow_id of MAIN_WORKFLOWS) {
+    try {
+      await github.rest.actions.createWorkflowDispatch({
+        owner,
+        repo,
+        workflow_id,
+        ref: defaultBranch,
+      });
+      core.info(`Started ${workflow_id} on ${defaultBranch}.`);
+    } catch (error) {
+      // The merge stands. Fail the job so that an untested main is noticed.
+      core.setFailed(`Could not start ${workflow_id} on ${defaultBranch}: ${error.message}`);
+    }
+  }
 }
 
 async function finish(core, results) {
@@ -138,7 +171,11 @@ async function consider({ github, core, owner, repo, number, defaultBranch }) {
     return { merged: false, reason: `Could not merge #${number} right now: ${error.message}` };
   }
 
-  return { merged: true, reason: `Merged #${number}. ${decision.reason}` };
+  return {
+    merged: true,
+    cargo: pr.head.ref.startsWith(CARGO_BRANCH_PREFIX),
+    reason: `Merged #${number}. ${decision.reason}`,
+  };
 }
 
 /**

@@ -38,6 +38,8 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  # Starts CI and the package builds on main after a Rust update.
+  actions: write
 
 # One merge at a time, so two pull requests cannot race each other into a
 # lockfile conflict.
