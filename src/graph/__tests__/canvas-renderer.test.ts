@@ -982,3 +982,57 @@ describe('CanvasRenderer graph column', () => {
     renderer.destroy();
   });
 });
+
+describe('CanvasRenderer stack bands', () => {
+  it('fills one band per stack and dashes only the boundaries that need attention', () => {
+    const renderer = makeRenderer();
+    const { ctx } = renderer as unknown as { ctx: CanvasRenderingContext2D };
+    const bands: number[] = [];
+    const fillRect = ctx.fillRect.bind(ctx);
+    ctx.fillRect = (x, y, w, h) => {
+      if (Math.abs(ctx.globalAlpha - 0.16) < 0.01) bands.push(h);
+      fillRect(x, y, w, h);
+    };
+    const boundaries: string[] = [];
+    const stroke = ctx.stroke.bind(ctx) as () => void;
+    ctx.stroke = () => {
+      boundaries.push(ctx.getLineDash().length > 0 ? 'dashed' : 'solid');
+      stroke();
+    };
+    const segment = { parent: 'main', lane: 1, tipOid: 'x' };
+    const rowHeight = (renderer as unknown as { config: { rowHeight: number } }).config.rowHeight;
+    renderer.render({
+      nodes: [],
+      edges: [],
+      range: { startRow: 0, endRow: 9, startLane: 0, endLane: 1 },
+      offsetX: 20,
+      offsetY: 20,
+      scrollLeft: 0,
+      refsByCommit: {},
+      authorEmails: {},
+      maxLane: 1,
+      stacks: [
+        {
+          base: 'main',
+          colorIndex: 1,
+          segments: [
+            { ...segment, branch: 'a', status: 'current', tipRow: 3, rows: [3, 4] },
+            { ...segment, branch: 'b', status: 'needs-restack', tipRow: 1, rows: [1] },
+            { ...segment, branch: 'empty', status: 'current', tipRow: 1, rows: [] },
+          ],
+        },
+        // Scrolled out of view
+        {
+          base: 'dev',
+          colorIndex: 2,
+          segments: [{ ...segment, branch: 'z', status: 'current', tipRow: 50, rows: [50] }],
+        },
+      ],
+    });
+    expect(bands).to.deep.equal([4 * rowHeight]);
+    // Anything after the two boundaries is the column header rule
+    expect(boundaries.slice(0, 2)).to.deep.equal(['solid', 'dashed']);
+    expect(boundaries.filter((b) => b === 'dashed')).to.have.length(1);
+    renderer.destroy();
+  });
+});

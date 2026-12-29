@@ -74,6 +74,27 @@ Binary, unavailable or oversized comparisons (over 32 files or 1 MiB
 of combined blob data) may not have a patch ID. A matching ID is evidence of
 similar content, never an ancestry edge.
 
+## Declared stacks
+
+A stack declared with **Stack on...** keeps one lane and one color in Classic,
+from its top commit to the point where it leaves its base. A line marks the tip
+of each branch, dashed where the branch needs a restack. The lane is never
+shared while the stack runs through it. Checking out another branch of the same
+stack does not move it: lane 0 then follows the stack's base instead of HEAD.
+
+Only the lane is chosen this way. Rows, commits and parent links are the ones
+Git reports. When a branch of the stack does not descend from the commits drawn
+below it (siblings, or a parent that was amended), its line bends around them.
+A branch claims the commits on its first-parent line that its parent does not
+already have, so merged-in branches keep lanes of their own.
+
+The stack bar above every view lists one stack from bottom to top: the selected
+commit's, else the checked-out one, else the first. Pick a branch to select its
+tip; the branch list marks the same branch. **Down** and **Up** check out the
+neighbor, like the palette's stack commands. A branch whose declared parent is
+gone is labeled and drawn like any other branch. If the stacks can't be read,
+the graph draws without them and the branch list reports the error.
+
 ## Loaded history
 
 `gn-graph-canvas` hosts the loaded history. A presentation switch does not

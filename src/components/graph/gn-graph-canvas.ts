@@ -36,6 +36,7 @@ import {
   getCommitHistory,
   getCommitTotal,
   getRefsByCommit,
+  getStacks,
   getCommitsStats,
   getCommitsSignatures,
   searchCommits,
@@ -43,7 +44,14 @@ import {
   listPullRequests,
   checkGitHubConnection,
 } from '../../services/git.service.ts';
-import type { Commit, RefsByCommit } from '../../types/git.types.ts';
+import type { Commit, RefsByCommit, Stack } from '../../types/git.types.ts';
+import {
+  resolveStackLanes,
+  stackBranchOf,
+  type StackLane,
+  type StackLanes,
+  type StackSegment,
+} from '../../graph/stack-lanes.ts';
 import type { GraphPullRequest } from '../../graph/virtual-scroll.ts';
 import { searchIndexService } from '../../services/search-index.service.ts';
 import { embeddingIndexService } from '../../services/embedding-index.service.ts';
@@ -72,6 +80,7 @@ interface GraphCacheEntry {
   commits: Commit[];
   refsByCommit: RefsByCommit;
   hasMore: boolean;
+  stacks: Stack[];
 }
 
 const GRAPH_CACHE_MAX_REPOS = 8;
@@ -505,6 +514,66 @@ export class GnGraphCanvas extends LitElement {
         .graph-toolbar .toolbar-btn:has(svg) { font-size: 0; gap: 0; padding: 0 4px; }
       }
 
+      .stack-bar {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+        padding: 2px var(--spacing-md);
+        background: var(--color-bg-secondary);
+        border-bottom: 1px solid var(--color-border);
+        font-size: var(--font-size-xs);
+        color: var(--color-text-secondary);
+        white-space: nowrap;
+      }
+
+      .stack-bar select {
+        flex-shrink: 0;
+        max-width: 180px;
+        font-size: inherit;
+      }
+
+      .stack-bar ol, .stack-bar li {
+        display: flex;
+        align-items: center;
+      }
+
+      .stack-bar ol {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+        overflow-x: auto;
+        scrollbar-width: thin;
+        list-style: none;
+      }
+
+      .stack-bar li + li::before {
+        content: '›';
+        padding: 0 2px;
+      }
+
+      .stack-step.head {
+        font-weight: var(--font-weight-bold);
+      }
+
+      .stack-step[aria-current='true'] {
+        background: var(--color-bg-selected);
+        color: var(--color-text-primary);
+      }
+
+      .stack-bar .stack-status {
+        padding: 0 5px;
+        border-radius: var(--radius-sm);
+        background: var(--color-warning-bg);
+        color: var(--color-warning);
+      }
+
+      .stack-bar .stack-status.parent-missing {
+        background: var(--color-error-bg);
+        color: var(--color-error);
+      }
+
       .toolbar-btn {
         display: flex;
         align-items: center;
@@ -778,6 +847,15 @@ export class GnGraphCanvas extends LitElement {
   @state() private tooltipY = 0;
   @state() private tooltipAuthorName = '';
   @state() private tooltipAuthorEmail = '';
+
+  /** Declared stacks, as `get_stacks` reports them */
+  private stacks: Stack[] = [];
+  /** The same stacks placed on the visible commits */
+  private stackLanes: StackLanes | undefined;
+  /** Stack branch the user picked, to tell apart branches that share a tip */
+  private pickedStackBranch = '';
+  /** Stack branch to select again once the running reload has its new tip */
+  private pendingStackBranch = '';
 
   // Branch visibility
   @state() private hiddenBranches: Set<string> = new Set();
@@ -1162,6 +1240,9 @@ export class GnGraphCanvas extends LitElement {
       this.lastClickedNode = null;
       this.hoveredNode = null;
       this.replaceHistory([], {}, false);
+      this.stacks = [];
+      this.stackLanes = undefined;
+      this.pickedStackBranch = this.pendingStackBranch = '';
       // A catch-up load in flight for the previous repo must not block the
       // new repo's pagination (its own version guard discards its results)
       this.isLoadingMore = false;
@@ -1481,6 +1562,7 @@ export class GnGraphCanvas extends LitElement {
   /** Populate the graph synchronously from a cached page (no spinner) */
   private applyCachedGraph(cached: GraphCacheEntry): void {
     this.replaceHistory(cached.commits, cached.refsByCommit, false);
+    this.stacks = cached.stacks;
     this.totalLoadedCommits = cached.commits.length;
     this.hasMoreCommits = cached.hasMore;
     commitsStore.getState().setCommits(cached.commits, this.repositoryPath);
@@ -1525,7 +1607,7 @@ export class GnGraphCanvas extends LitElement {
       const hasSearch = this.hasActiveSearch();
 
       // Always fetch all commits first
-      const [commitsResult, refsResult, githubRepoResult] = await Promise.all([
+      const [commitsResult, refsResult, githubRepoResult, stacksResult] = await Promise.all([
         getCommitHistory({
           path: repoPath,
           limit: this.commitCount,
@@ -1533,6 +1615,7 @@ export class GnGraphCanvas extends LitElement {
         }),
         getRefsByCommit(repoPath),
         detectGitHubRepo(repoPath),
+        getStacks(repoPath),
       ]);
 
       // Abort if a newer load has started
@@ -1734,6 +1817,10 @@ export class GnGraphCanvas extends LitElement {
         commitsResult.data,
         refsResult.success && refsResult.data ? refsResult.data : {}
       );
+      // Stacks only decorate the graph. Without them it draws as usual, and the
+      // branch list is where a failure to read them is reported
+      if (!stacksResult.success) log.warn('Could not read stacks:', stacksResult.error?.message);
+      this.stacks = Array.isArray(stacksResult.data) ? stacksResult.data : [];
       this.totalLoadedCommits = commitsResult.data.length;
       this.hasMoreCommits = commitsResult.data.length >= this.commitCount;
       commitsStore.getState().setCommits(commitsResult.data, repoPath);
@@ -1774,12 +1861,15 @@ export class GnGraphCanvas extends LitElement {
         commits: commitsResult.data,
         refsByCommit: this.history.refsByCommit,
         hasMore: this.hasMoreCommits,
+        stacks: this.stacks,
       });
       // Any successful load clears a previous failure — including a queued
       // background reload succeeding after a failed foreground load, which
       // would otherwise leave the error panel painted over a healthy graph
       this.loadError = null;
       this.processLayout();
+      if (this.pendingStackBranch) this.revealStackBranch(this.pendingStackBranch);
+      this.pendingStackBranch = '';
       // A reload replaces the loaded set with just the FIRST page while the
       // scrollbar still spans the whole history, so a viewport that had been
       // paginated deep now sits below the last loaded row with nothing
@@ -1929,7 +2019,8 @@ export class GnGraphCanvas extends LitElement {
       // commits stable. A branch filter or active search changes which
       // commits are laid out, so those paths take the full recompute.
       if (this.layout?.appendState && this.hiddenBranches.size === 0 && !this.hasActiveSearch()) {
-        this.layout = appendLanes(this.layout, newGraphCommits);
+        if (this.stacks.length > 0) this.stackLanes = this.placeStacks(this.commits);
+        this.layout = appendLanes(this.layout, newGraphCommits, this.stackLanes);
         this.applyLayout();
       } else {
         this.processLayout();
@@ -2287,8 +2378,16 @@ export class GnGraphCanvas extends LitElement {
     return this.history.headOid;
   }
 
+  private placeStacks(visible: GraphCommit[]): StackLanes | undefined {
+    if (this.stacks.length === 0) return undefined;
+    const commits = new Map(visible.map((c) => [c.oid, c]));
+    return resolveStackLanes(this.stacks, this.history.refsByCommit, commits, this.getHeadOid());
+  }
+
   private processLayout(): void {
-    const result = computeGraphLayout(this.getVisibleCommits(), { headOid: this.getHeadOid() });
+    const commits = this.getVisibleCommits();
+    this.stackLanes = this.placeStacks(commits);
+    const result = computeGraphLayout(commits, { headOid: this.getHeadOid(), stacks: this.stackLanes });
     this.layout = result.layout;
     this.applyLayout();
   }
@@ -2338,6 +2437,7 @@ export class GnGraphCanvas extends LitElement {
       if (this.unavailable.oids.length === this.selectedNodes.size) this.unavailable = undefined;
       else this.applySelection(this.unavailable);
     }
+    this.publishStackSelection();
     this.requestUpdate();
 
     // Set highlighted commits for search results
@@ -3448,7 +3548,7 @@ export class GnGraphCanvas extends LitElement {
    * Public method to select and scroll to a commit by OID
    * Used by other components (like commit details panel) to navigate the graph
    */
-  public selectCommit(oid: string): boolean {
+  public selectCommit(oid: string, focus = true): boolean {
     if (!this.layout) {
       return false;
     }
@@ -3470,7 +3570,7 @@ export class GnGraphCanvas extends LitElement {
     this.scrollToNode(node);
 
     // Focus canvas for keyboard navigation
-    this.focusHistory();
+    if (focus) this.focusHistory();
 
     // Dispatch selection event after scroll is set
     this.dispatchSelectionEvent(true);
@@ -3479,6 +3579,115 @@ export class GnGraphCanvas extends LitElement {
     this.scheduleRender();
 
     return true;
+  }
+
+  /** The stack and branch of the selected commit. */
+  private selectedStackBranch(): { lane: StackLane; segment: StackSegment } | undefined {
+    const oid = this.selectedNode?.oid;
+    const lanes = this.stackLanes?.lanes ?? [];
+    for (const lane of lanes) {
+      const picked = lane.segments.find((s) => s.branch === this.pickedStackBranch && s.tipOid === oid);
+      if (picked) return { lane, segment: picked };
+    }
+    return stackBranchOf(lanes, oid);
+  }
+
+  /** Lets the branch list mark the same branch the graph has selected. */
+  private publishStackSelection(): void {
+    commitsStore.getState().selectStackBranch(this.selectedStackBranch()?.segment.branch ?? null);
+  }
+
+  /**
+   * Select the tip of a stack branch. A reload that is running or about to
+   * start may bring a newer tip, which is selected in turn unless the user has
+   * picked something else by then.
+   */
+  public revealStackBranch(branch: string): boolean {
+    const tip = this.stackLanes?.lanes.flatMap((l) => l.segments).find((s) => s.branch === branch)?.tipOid
+      ?? this.branchTip(branch);
+    this.pickedStackBranch = branch;
+    const found = tip !== undefined && (this.selectedNode?.oid === tip || this.selectCommit(tip, false));
+    this.pendingStackBranch = branch;
+    if (found) this.publishStackSelection();
+    this.requestUpdate();
+    return found;
+  }
+
+  private branchTip(branch: string): string | undefined {
+    return Object.entries(this.history.refsByCommit).find(([, refs]) =>
+      refs.some((r) => r.refType === 'localBranch' && r.shorthand === branch))?.[0];
+  }
+
+  private pickStackBranch(segment: StackSegment | undefined): void {
+    if (!segment) return;
+    if (!this.revealStackBranch(segment.branch)) {
+      this.dispatchEvent(new CustomEvent('graph-notice', {
+        detail: {
+          message: segment.tipOid !== undefined && this.hasLoadedCommit(segment.tipOid)
+            ? `${segment.branch} is hidden by the branch visibility filter`
+            : `The tip of ${segment.branch} is not loaded in the graph yet`,
+          type: 'info',
+        },
+        bubbles: true,
+        composed: true,
+      }));
+    }
+    this.pendingStackBranch = '';
+  }
+
+  private navigateStack(direction: 'up' | 'down'): void {
+    this.dispatchEvent(new CustomEvent('stack-navigate', {
+      detail: { direction }, bubbles: true, composed: true,
+    }));
+  }
+
+  /**
+   * One stack at a time, bottom to top: the selected commit's, else the one
+   * that is checked out, else the first. Shown in every history view.
+   */
+  private renderStackBar() {
+    const lanes = this.stackLanes?.lanes ?? [];
+    if (lanes.length === 0) return '';
+    const head = Object.values(this.history.refsByCommit).flat()
+      .find((r) => r.isHead && r.refType === 'localBranch')?.shorthand;
+    const holdsHead = (lane: StackLane): boolean =>
+      lane.base === head || lane.segments.some((s) => s.branch === head);
+    const selected = this.selectedStackBranch();
+    const lane = selected?.lane ?? lanes.find(holdsHead) ?? lanes[0];
+    const canMove = holdsHead(lane);
+    const why = canMove ? '' : ' (check out a branch of this stack first)';
+    return html`
+      <div class="stack-bar" role="group" aria-label="Stack on ${lane.base}">
+        ${lanes.length > 1 ? html`
+          <select aria-label="Stack" @change=${(e: Event) => {
+            const next = lanes[(e.target as HTMLSelectElement).selectedIndex];
+            this.pickStackBranch(next.segments.find((s) => s.tipOid !== undefined) ?? next.segments[0]);
+            this.requestUpdate();
+          }}>
+            ${lanes.map((l) => html`<option .selected=${l === lane}>Stack on ${l.base}</option>`)}
+          </select>
+        ` : html`<span class="stack-bar-title">Stack on ${lane.base}</span>`}
+        <ol>
+          ${lane.segments.map((segment) => html`
+            <li>
+              <button
+                class="toolbar-btn stack-step ${segment.branch === head ? 'head' : ''}"
+                data-branch=${segment.branch}
+                aria-current=${segment === selected?.segment ? 'true' : 'false'}
+                title=${`${segment.branch}, stacked on ${segment.parent}${segment.branch === head ? ' (checked out)' : ''}`}
+                @click=${() => this.pickStackBranch(segment)}
+              >${segment.branch}${segment.status === 'current' ? '' : html`
+                <span class="stack-status ${segment.status}">${segment.status === 'parent-missing' ? 'parent missing' : 'needs restack'}</span>`}
+              </button>
+            </li>
+          `)}
+        </ol>
+        <button class="toolbar-btn stack-down" ?disabled=${!canMove}
+          title="Check out the branch below${why}" @click=${() => this.navigateStack('down')}>Down</button>
+        <button class="toolbar-btn stack-up" ?disabled=${!canMove}
+          title="Check out the branch above${why}" @click=${() => this.navigateStack('up')}>Up</button>
+      </div>
+    `;
   }
 
   private handleJumpToHeadClick = (): void => {
@@ -3729,6 +3938,8 @@ export class GnGraphCanvas extends LitElement {
     const { commit } = detail;
 
     commitsStore.getState().selectCommit(commit?.oid ?? null);
+    if (!this.restoring) this.pendingStackBranch = '';
+    this.publishStackSelection();
 
     this.dispatchEvent(
       new CustomEvent<CommitSelectedEvent>('commit-selected', {
@@ -4611,6 +4822,7 @@ export class GnGraphCanvas extends LitElement {
           ` : ''}
         </div>
 
+        ${this.renderStackBar()}
         ${this.renderMissingSelection()}
         ${this.showBranchPanel ? this.renderBranchPanel() : ''}
         ${this.showExportMenu ? this.renderExportMenu() : ''}

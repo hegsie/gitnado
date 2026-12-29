@@ -130,6 +130,11 @@ export interface RenderTheme {
     additions: string;
     deletions: string;
   };
+  /** Branch boundaries in a stack lane that need attention */
+  stackColors: {
+    needsRestack: string;
+    parentMissing: string;
+  };
   /** Signature badge colors */
   badgeColors: {
     verified: string;
@@ -235,6 +240,10 @@ export function getThemeFromCSS(): RenderTheme {
       additions: getCSSVar('--graph-stat-additions', '#3fb950'),
       deletions: getCSSVar('--graph-stat-deletions', '#f85149'),
     },
+    stackColors: {
+      needsRestack: getCSSVar('--color-warning', '#d99b38'),
+      parentMissing: getCSSVar('--color-error', '#ef5350'),
+    },
     badgeColors: {
       verified: getCSSVar('--badge-verified-bg', '#238636'),
       unverified: getCSSVar('--badge-unverified-bg', '#8b949e'),
@@ -288,6 +297,10 @@ const DEFAULT_THEME: RenderTheme = {
   statsColors: {
     additions: '#3fb950',
     deletions: '#f85149',
+  },
+  stackColors: {
+    needsRestack: '#d99b38',
+    parentMissing: '#ef5350',
   },
   badgeColors: {
     verified: '#238636',
@@ -1068,6 +1081,8 @@ export class CanvasRenderer {
     const overflows = column.maxScrollLeft > 0;
     if (overflows) this.clipToGraphColumn(column);
 
+    this.renderStackBands(data, column, scrollLeft);
+
     // Draw edges (behind nodes)
     this.renderEdges(data, column, scrollLeft);
 
@@ -1190,6 +1205,51 @@ export class CanvasRenderer {
   }
 
   /**
+   * Render each declared stack as a band behind its lane, with a line above
+   * every branch tip. The line is dashed, not only recolored, where a branch
+   * needs a restack or has lost its parent.
+   */
+  private renderStackBands(data: RenderData, column: GraphColumnLayout, scrollLeft: number): void {
+    const { ctx, config, theme } = this;
+    const { range, offsetY, maxLane } = data;
+    const half = config.laneWidth / 2;
+    const rowTop = (row: number): number =>
+      offsetY + (row - 0.5) * config.rowHeight + this.HEADER_HEIGHT;
+
+    for (const stack of data.stacks ?? []) {
+      const drawn = stack.segments.filter((s) => s.rows.length > 0);
+      if (drawn.length === 0) continue;
+      const first = Math.min(...drawn.map((s) => s.tipRow));
+      const last = Math.max(...drawn.map((s) => s.rows[s.rows.length - 1]));
+      if (last < range.startRow || first > range.endRow) continue;
+
+      const color = this.getBranchColor(stack.colorIndex);
+      const x = this.laneX(column, maxLane, drawn[0].lane, scrollLeft);
+      ctx.save();
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = color;
+      ctx.fillRect(x - half, rowTop(first), config.laneWidth, (last - first + 1) * config.rowHeight);
+      ctx.restore();
+
+      ctx.lineWidth = 2;
+      for (const segment of drawn) {
+        const stale = segment.status === 'needs-restack';
+        const orphan = segment.status === 'parent-missing';
+        ctx.strokeStyle = stale
+          ? theme.stackColors.needsRestack
+          : orphan ? theme.stackColors.parentMissing : color;
+        ctx.setLineDash(stale || orphan ? [3, 2] : []);
+        const y = rowTop(segment.tipRow) + 1;
+        ctx.beginPath();
+        ctx.moveTo(x - half, y);
+        ctx.lineTo(x + half, y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+  }
+
+  /**
    * Render edges with smooth bezier curves (GitKraken style)
    */
   private renderEdges(data: RenderData, column: GraphColumnLayout, scrollLeft: number): void {
@@ -1213,7 +1273,16 @@ export class CanvasRenderer {
       ctx.setLineDash(edge.isMerge ? [5, 4] : []);
       ctx.beginPath();
 
-      if (edge.fromLane === edge.toLane) {
+      if (edge.bypass) {
+        // Commits this line does not lead to sit in between: go around them
+        const side = fromX - config.laneWidth * 0.45;
+        const bend = Math.min(config.rowHeight * 0.8, Math.abs(fromY - toY) / 2);
+        const dir = Math.sign(toY - fromY);
+        ctx.moveTo(fromX, fromY);
+        ctx.bezierCurveTo(fromX, fromY + dir * bend * 0.5, side, fromY + dir * bend * 0.5, side, fromY + dir * bend);
+        ctx.lineTo(side, toY - dir * bend);
+        ctx.bezierCurveTo(side, toY - dir * bend * 0.5, toX, toY - dir * bend * 0.5, toX, toY);
+      } else if (edge.fromLane === edge.toLane) {
         // Straight line for same lane
         ctx.moveTo(fromX, fromY);
         ctx.lineTo(toX, toY);

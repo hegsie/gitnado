@@ -1276,7 +1276,13 @@ export class AppShell extends LitElement {
     }
     const target = step.target;
     if (step.note) showToast(step.note, 'info');
-    await this.runRefExclusive(repoPath, () => this.checkoutBranchFromPalette(repoPath, target));
+    await this.runRefExclusive(repoPath, async () => {
+      const moved = await this.checkoutBranchFromPalette(repoPath, target);
+      // Take the graph's selection along, unless another tab is in front now
+      if (moved && this.activeRepository?.repository.path === repoPath) {
+        this.graphCanvas?.revealStackBranch(target);
+      }
+    });
   }
 
   /**
@@ -6195,15 +6201,15 @@ export class AppShell extends LitElement {
     if (!repoPath || this.activeRepository?.repository.path !== repoPath) {
       return Promise.resolve();
     }
-    return this.runRefExclusive(repoPath, () =>
-      this.checkoutBranchFromPalette(repoPath, e.detail.branch)
-    );
+    return this.runRefExclusive(repoPath, async () => {
+      await this.checkoutBranchFromPalette(repoPath, e.detail.branch);
+    });
   }
 
   private async checkoutBranchFromPalette(
     repoPath: string,
     branch: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const result = await gitService.checkoutWithAutoStash(repoPath, branch);
 
     if (result.success && result.data?.success) {
@@ -6211,9 +6217,11 @@ export class AppShell extends LitElement {
       // Pinned: the checkout ran on repoPath, which may be backgrounded by
       // the time it completes — refresh by path, not via the active tab.
       this.refreshConflictDialogRepo(repoPath);
+      return true;
     } else {
       log.error('Failed to checkout branch:', result.data?.message || result.error);
       showErrorWithSuggestion(result.data?.message || result.error?.message || '', 'Failed to checkout branch');
+      return false;
     }
   }
 
@@ -6614,6 +6622,7 @@ export class AppShell extends LitElement {
                     @copy-sha=${this.handleCopySha}
                     @graph-notice=${this.handleGraphNotice}
                     @graph-commits-changed=${this.handleGraphCommitsChanged}
+                    @stack-navigate=${(e: CustomEvent<{ direction: 'up' | 'down' }>) => this.navigateStack(e.detail.direction)}
                     @history-mode-changed=${() => this.syncAppMenuState(this.hasOpenRepository(), true)}
                   ></gn-graph-canvas>
                 </div>

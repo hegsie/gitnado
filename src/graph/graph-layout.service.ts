@@ -13,10 +13,13 @@ import {
   type LayoutNode,
   type LayoutEdge,
 } from './lane-assignment.ts';
+import type { StackLanes } from './stack-lanes.ts';
 
 export interface GraphLayoutOptions {
   /** OID of the HEAD commit — its first-parent chain is pinned to lane 0 */
   headOid?: string;
+  /** Declared stacks, each drawn in one lane (see `stack-lanes.ts`) */
+  stacks?: StackLanes;
   /** Enable validation checks (development only) */
   validate?: boolean;
 }
@@ -47,12 +50,12 @@ export function computeGraphLayout(
   commits: GraphCommit[],
   options: GraphLayoutOptions = {}
 ): GraphLayoutResult {
-  const { headOid, validate = false } = options;
+  const { headOid, stacks, validate = false } = options;
 
   const startTime = performance.now();
 
   // Compute layout
-  const layout = assignLanes(commits, { headOid });
+  const layout = assignLanes(commits, { headOid, stacks });
 
   const computeTimeMs = performance.now() - startTime;
 

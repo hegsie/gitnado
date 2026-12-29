@@ -1,0 +1,240 @@
+/**
+ * Declared stacks in the graph layout: which commits each stack claims, that
+ * a stack holds exactly one lane, and that drawing it never changes ancestry
+ * or the layout of anything outside it.
+ */
+import { expect } from '@open-wc/testing';
+import {
+  appendLanes,
+  assignLanes,
+  validateLayout,
+  type GraphCommit,
+  type GraphLayout,
+} from '../lane-assignment.ts';
+import { resolveStackLanes, stackBranchOf, type StackLanes } from '../stack-lanes.ts';
+import type { RefsByCommit, Stack, StackBranch } from '../../types/git.types.ts';
+
+/** `['b1', 'a1']` lines, newest first; later parents are merges. */
+function history(...rows: Array<[string, ...string[]]>): GraphCommit[] {
+  return rows.map(([oid, ...parentIds], i) => ({
+    oid,
+    parentIds,
+    timestamp: 10_000 - i,
+    message: oid,
+    author: 'Test',
+  }));
+}
+
+function refs(tips: Record<string, string>, head?: string): RefsByCommit {
+  const result: RefsByCommit = {};
+  for (const [name, oid] of Object.entries(tips)) {
+    (result[oid] ??= []).push({
+      name: `refs/heads/${name}`,
+      shorthand: name,
+      refType: 'localBranch',
+      isHead: name === head,
+    });
+  }
+  return result;
+}
+
+const entry = (name: string, parent: string, extra: Partial<StackBranch> = {}): StackBranch => ({
+  name,
+  parent,
+  depth: 1,
+  ahead: 1,
+  behind: 0,
+  isHead: false,
+  parentMissing: false,
+  ...extra,
+});
+
+const byOid = (commits: GraphCommit[]) => new Map(commits.map((c) => [c.oid, c]));
+
+function layOut(
+  commits: GraphCommit[],
+  tips: Record<string, string>,
+  stacks: Stack[],
+  head = 'main',
+): { layout: GraphLayout; stacks: StackLanes } {
+  const resolved = resolveStackLanes(stacks, refs(tips, head), byOid(commits), tips[head]);
+  const layout = assignLanes(commits, { headOid: tips[head], stacks: resolved });
+  expect(validateLayout(layout, commits)).to.deep.equal([]);
+  // One edge per parent link, exactly as in the commits
+  const drawn = layout.edges.map((e) => `${e.toOid}>${e.fromOid}`).sort();
+  const actual = commits
+    .flatMap((c) => c.parentIds.filter((p) => layout.nodes.has(p)).map((p) => `${c.oid}>${p}`))
+    .sort();
+  expect(drawn).to.deep.equal(actual);
+  return { layout, stacks: resolved };
+}
+
+const lanesOf = (layout: GraphLayout, ...oids: string[]) =>
+  oids.map((oid) => layout.nodes.get(oid)!.lane);
+
+const linear: Stack = { base: 'main', branches: [entry('a', 'main'), entry('b', 'a', { depth: 2 })] };
+
+describe('stack lanes', () => {
+  it('draws a stack in one lane and marks where each branch ends', () => {
+    const commits = history(['b2', 'b1'], ['m2', 'm1'], ['b1', 'a1'], ['a1', 'm1'], ['m1']);
+    const { layout } = layOut(commits, { main: 'm2', a: 'a1', b: 'b2' }, [linear]);
+
+    expect(new Set(lanesOf(layout, 'b2', 'b1', 'a1')).size).to.equal(1);
+    expect(lanesOf(layout, 'm2', 'm1')).to.deep.equal([0, 0]);
+    const [stack] = layout.stacks!;
+    expect(stack.base).to.equal('main');
+    expect(stack.segments.map((s) => [s.branch, s.tipOid, s.rows])).to.deep.equal([
+      ['a', 'a1', [layout.nodes.get('a1')!.row]],
+      ['b', 'b2', [layout.nodes.get('b2')!.row, layout.nodes.get('b1')!.row]],
+    ]);
+    expect(layout.edges.some((e) => e.bypass)).to.equal(false);
+  });
+
+  it('keeps two intertwined stacks and a loose branch in separate lanes', () => {
+    const commits = history(
+      ['y1', 'x1'],
+      ['b1', 'a1'],
+      ['l2', 'l1'],
+      ['x1', 'd1'],
+      ['a1', 'm1'],
+      ['l1', 'm1'],
+      ['d1', 'm1'],
+      ['m1'],
+    );
+    const other: Stack = { base: 'dev', branches: [entry('x', 'dev'), entry('y', 'x')] };
+    const { layout } = layOut(
+      commits,
+      { main: 'm1', dev: 'd1', a: 'a1', b: 'b1', x: 'x1', y: 'y1', loose: 'l2' },
+      [linear, other],
+    );
+    const [first] = new Set(lanesOf(layout, 'a1', 'b1'));
+    const [second] = new Set(lanesOf(layout, 'x1', 'y1'));
+    const [loose] = new Set(lanesOf(layout, 'l1', 'l2'));
+    expect(new Set([0, first, second, loose]).size).to.equal(4);
+    // The base branch is not part of the stack, even though it continues it
+    expect(layout.nodes.get('d1')!.colorIndex).to.not.equal(layout.nodes.get('x1')!.colorIndex);
+  });
+
+  it('follows first parents through merges and leaves the merged side alone', () => {
+    // a merges main back in, b merges a topic branch
+    const commits = history(
+      ['b2', 'b1', 't1'],
+      ['t1', 'b1'],
+      ['b1', 'a2'],
+      ['a2', 'a1', 'm2'],
+      ['m2', 'm1'],
+      ['a1', 'm1'],
+      ['m1'],
+    );
+    const { layout, stacks } = layOut(commits, { main: 'm2', a: 'a2', b: 'b2' }, [linear]);
+    expect(new Set(lanesOf(layout, 'b2', 'b1', 'a2', 'a1')).size).to.equal(1);
+    expect(stacks.claims.has('t1')).to.equal(false);
+    expect(stacks.claims.has('m2')).to.equal(false);
+    expect(layout.nodes.get('t1')!.lane).to.not.equal(layout.nodes.get('b1')!.lane);
+    expect(layout.nodes.get('m2')!.lane).to.equal(0);
+  });
+
+  it('draws siblings in the same lane, with lines going around commits they do not descend from', () => {
+    const forked: Stack = { base: 'main', branches: [entry('a', 'main'), entry('b', 'a'), entry('c', 'a')] };
+    const commits = history(['c1', 'a1'], ['b1', 'a1'], ['a1', 'm1'], ['m1']);
+    const { layout } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1', c: 'c1' }, [forked]);
+    expect(new Set(lanesOf(layout, 'a1', 'b1', 'c1')).size).to.equal(1);
+    const bypass = layout.edges.filter((e) => e.bypass).map((e) => e.toOid);
+    expect(bypass).to.deep.equal(['c1']);
+  });
+
+  it('keeps an amended parent and its stale child in one lane and reports the restack', () => {
+    // a1 was amended to a1x; b still sits on the old a1
+    const commits = history(['a1x', 'm1'], ['b1', 'a1'], ['a1', 'm1'], ['m1']);
+    const moved: Stack = { base: 'main', branches: [entry('a', 'main'), entry('b', 'a', { behind: 1, ahead: 2 })] };
+    const { layout } = layOut(commits, { main: 'm1', a: 'a1x', b: 'b1' }, [moved]);
+    expect(new Set(lanesOf(layout, 'a1x', 'b1', 'a1')).size).to.equal(1);
+    expect(layout.stacks![0].segments.map((s) => s.status)).to.deep.equal(['current', 'needs-restack']);
+  });
+
+  it('gives the stack the same lane whichever of its branches is checked out', () => {
+    const commits = history(['b1', 'a1'], ['m2', 'm1'], ['a1', 'm1'], ['m1']);
+    const tips = { main: 'm2', a: 'a1', b: 'b1' };
+    const seen = ['main', 'a', 'b'].map((head) => {
+      const { layout } = layOut(commits, tips, [linear], head);
+      return [...layout.nodes.values()].map((n) => [n.oid, n.row, n.lane, n.colorIndex]);
+    });
+    expect(seen[1]).to.deep.equal(seen[0]);
+    expect(seen[2]).to.deep.equal(seen[0]);
+  });
+
+  it('does not change a layout when nothing is stacked', () => {
+    const commits = history(['x2', 'x1'], ['m2', 'm1', 'x1'], ['x1', 'm1'], ['m1']);
+    const plain = assignLanes(commits, { headOid: 'm2' });
+    const { layout } = layOut(commits, { main: 'm2', x: 'x2' }, []);
+    expect([...layout.nodes.values()]).to.deep.equal([...plain.nodes.values()]);
+    expect(layout.edges).to.deep.equal(plain.edges);
+    expect(layout.stacks).to.deep.equal([]);
+  });
+
+  it('claims nothing for a branch that adds nothing or was merged, but still marks it', () => {
+    const commits = history(['m2', 'm1', 'a1'], ['a1', 'm1'], ['m1']);
+    const { layout, stacks } = layOut(commits, { main: 'm2', a: 'a1', b: 'a1' }, [linear]);
+    expect(stacks.claims.size).to.equal(0);
+    expect(layout.stacks![0].segments.map((s) => [s.branch, s.rows])).to.deep.equal([['a', []], ['b', []]]);
+  });
+
+  it('falls back to a marker when the parent is gone, and still lanes what sits on top', () => {
+    const orphan: Stack = {
+      base: 'gone',
+      branches: [entry('a', 'gone', { parentMissing: true, ahead: 0 }), entry('b', 'a')],
+    };
+    const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
+    const { layout, stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [orphan], 'b');
+    expect([...stacks.claims.keys()]).to.deep.equal(['b1']);
+    expect(layout.stacks![0].segments.map((s) => s.status)).to.deep.equal(['parent-missing', 'current']);
+    // The mainline is the history the stack grew from
+    expect(lanesOf(layout, 'a1', 'm1')).to.deep.equal([0, 0]);
+  });
+
+  it('uses the commit count as the limit when the parent tip is not loaded', () => {
+    const commits = history(['b1', 'o2'], ['o2', 'o1'], ['o1']);
+    const { stacks } = layOut(commits, { b: 'b1', loose: 'o1' }, [
+      { base: 'main', branches: [entry('b', 'main')] },
+    ], 'loose');
+    expect([...stacks.claims.keys()]).to.deep.equal(['b1']);
+  });
+
+  it('ignores branches whose tip is not loaded and stacks with no loaded branch', () => {
+    const commits = history(['m1']);
+    const { layout } = layOut(commits, { main: 'm1' }, [linear]);
+    expect(layout.stacks).to.deep.equal([]);
+  });
+
+  it('continues the same lane when an older page is appended', () => {
+    const page1 = history(['b1', 'a2'], ['m2', 'm1'], ['a2', 'a1']);
+    const page2 = history(['z1', 'm1'], ['a1', 'm1'], ['m1']);
+    page2.forEach((c) => { c.timestamp -= 5000; });
+    const all = refs({ main: 'm2', a: 'a2', b: 'b1', loose: 'z1' }, 'main');
+    const first = resolveStackLanes([linear], all, byOid(page1), 'm2');
+    expect(first.lanes[0].open).to.equal(true);
+    const layout = assignLanes(page1, { headOid: 'm2', stacks: first });
+    const before = lanesOf(layout, 'b1', 'a2');
+
+    const commits = [...page1, ...page2];
+    appendLanes(layout, page2, resolveStackLanes([linear], all, byOid(commits), 'm2'));
+    expect(validateLayout(layout, commits)).to.deep.equal([]);
+    expect(lanesOf(layout, 'b1', 'a2', 'a1')).to.deep.equal([...before, before[0]]);
+    expect(layout.nodes.get('z1')!.lane).to.not.equal(before[0]);
+    expect(layout.stacks![0].segments[0].rows).to.have.length(2);
+  });
+
+  it('frees the lane for others once the stack ends', () => {
+    const commits = history(['a1', 'm2'], ['m2', 'm1'], ['l1', 'm1'], ['m1']);
+    const { layout } = layOut(commits, { main: 'm2', a: 'a1', loose: 'l1' }, [linear]);
+    expect(layout.nodes.get('l1')!.lane).to.equal(layout.nodes.get('a1')!.lane);
+  });
+
+  it('finds the stack branch of a commit, or of a tip that adds nothing', () => {
+    const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
+    const { stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [linear]);
+    expect(stackBranchOf(stacks.lanes, 'a1')?.segment.branch).to.equal('a');
+    expect(stackBranchOf(stacks.lanes, 'm1')).to.equal(undefined);
+    expect(stackBranchOf(stacks.lanes, undefined)).to.equal(undefined);
+  });
+});

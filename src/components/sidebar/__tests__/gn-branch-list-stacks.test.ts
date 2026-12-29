@@ -19,6 +19,7 @@ const invokeCalls: Array<{ command: string; args?: unknown }> = [];
 };
 
 import { expect, fixture, html } from '@open-wc/testing';
+import { commitsStore } from '../../../stores/commits.store.ts';
 import { uiStore } from '../../../stores/ui.store.ts';
 import type { GnBranchList } from '../gn-branch-list.ts';
 import '../gn-branch-list.ts';
@@ -112,6 +113,20 @@ describe('gn-branch-list stacks', () => {
 
   afterEach(() => {
     document.querySelectorAll('gn-prompt-dialog').forEach((d) => d.remove());
+  });
+
+  it('marks the branch the graph has selected, and only that one', async () => {
+    const el = await createList();
+    const marked = () =>
+      [...el.shadowRoot!.querySelectorAll<HTMLElement>('.stack-branch[aria-current="true"]')].map((r) => r.dataset.branch);
+    expect(marked()).to.deep.equal([]);
+    const name = STACKS[0].branches[1].name;
+    commitsStore.getState().selectStackBranch(name);
+    await el.updateComplete;
+    expect(marked()).to.deep.equal([name]);
+    commitsStore.getState().selectStackBranch(null);
+    await el.updateComplete;
+    expect(marked()).to.deep.equal([]);
   });
 
   it('opens series comparison from stack and ordinary branch context menus', async () => {

@@ -8,7 +8,10 @@
  * 3. Keep related commits (same branch line) in the same lane and color
  * 4. Reuse lanes when branches end
  * 5. Handle merge commits with multiple parents
+ * 6. Keep each declared stack of branches in one lane of its own
  */
+
+import type { StackLanes, StackSegmentStatus } from './stack-lanes.ts';
 
 /**
  * Commit data required for graph layout
@@ -64,6 +67,32 @@ export interface LayoutEdge {
   isMerge: boolean;
   /** Color identity of the branch line this edge belongs to */
   colorIndex: number;
+  /**
+   * True when other commits of the same stack lane sit between the two ends
+   * (sibling branches, or a parent that moved). The line is drawn around them
+   * so that they don't look like ancestors.
+   */
+  bypass?: boolean;
+}
+
+/** Where a declared stack ended up in the layout. */
+export interface PlacedStack {
+  base: string;
+  colorIndex: number;
+  /** One entry per branch with a loaded tip, bottom to top */
+  segments: PlacedStackSegment[];
+}
+
+export interface PlacedStackSegment {
+  branch: string;
+  parent: string;
+  status: StackSegmentStatus;
+  tipOid: string;
+  /** Row and lane of the branch tip, which is the segment's upper boundary */
+  tipRow: number;
+  lane: number;
+  /** Rows of the commits the branch adds. Empty when it adds none */
+  rows: number[];
 }
 
 export interface GraphLayout {
@@ -76,6 +105,8 @@ export interface GraphLayout {
    * extend it with older pages without recomputing existing rows.
    */
   appendState?: LayoutAppendState;
+  /** Declared stacks with at least one loaded branch */
+  stacks?: PlacedStack[];
 }
 
 export interface LayoutAppendState {
@@ -87,7 +118,20 @@ export interface LayoutAppendState {
   reservedLanes: number;
   /** First-parent OID continuing the mainline beyond the laid-out set */
   mainlineContinuation?: string;
+  /** Declared stacks, and the lane and color each one holds */
+  stacks?: StackLanes;
+  stackSlots: Map<string, StackSlot>;
 }
+
+interface StackSlot {
+  lane: number;
+  colorIndex: number;
+  /** Last row placed in the lane, to spot lines that must go around it */
+  lastRow: number;
+}
+
+/** Marks a lane as held by a stack. Never a valid OID. */
+const stackMarker = (base: string): string => `stack:${base}`;
 
 export interface AssignLanesOptions {
   /**
@@ -95,6 +139,12 @@ export interface AssignLanesOptions {
    * the mainline: pinned to lane 0 and colored with index 0.
    */
   headOid?: string;
+  /**
+   * Declared stacks resolved against the same commits. Each keeps one lane and
+   * one color from its first commit to its last. Its `mainlineOid` replaces
+   * `headOid` as the start of lane 0.
+   */
+  stacks?: StackLanes;
 }
 
 /**
@@ -241,7 +291,10 @@ export function assignLanes(
   const layout: GraphLayout = { nodes: new Map(), edges: [], maxLane: 0, totalRows: 0 };
 
   const commitMap = new Map<string, GraphCommit>(commits.map((c) => [c.oid, c]));
-  const { chain, continuation } = firstParentChain(options.headOid, commitMap);
+  const { chain, continuation } = firstParentChain(
+    options.stacks ? options.stacks.mainlineOid : options.headOid,
+    commitMap
+  );
   // Reserve lane 0 / color 0 whenever a HEAD exists — even when its chain
   // is not in THIS page (e.g. detached HEAD on an older commit): the
   // mainline may arrive via appendLanes later and must not collide with an
@@ -253,6 +306,8 @@ export function assignLanes(
     // Color 0 belongs to the mainline
     nextColorIndex: hasMainline ? 1 : 0,
     mainlineContinuation: continuation,
+    stacks: options.stacks,
+    stackSlots: new Map(),
   };
 
   layoutInto(layout, commits, chain, state);
@@ -267,9 +322,14 @@ export function assignLanes(
  * whose parents just arrived lose their "history continues" stub.
  *
  * Falls back are the caller's job: a changed filter or a refresh needs a
- * full `assignLanes()` recompute.
+ * full `assignLanes()` recompute. `stacks` is the stack placement resolved
+ * against the extended history.
  */
-export function appendLanes(layout: GraphLayout, newCommits: GraphCommit[]): GraphLayout {
+export function appendLanes(
+  layout: GraphLayout,
+  newCommits: GraphCommit[],
+  stacks?: StackLanes
+): GraphLayout {
   const state = layout.appendState;
   if (!state) {
     throw new Error('appendLanes requires a layout produced by assignLanes');
@@ -279,6 +339,8 @@ export function appendLanes(layout: GraphLayout, newCommits: GraphCommit[]): Gra
   if (fresh.length === 0) {
     return layout;
   }
+
+  if (stacks) state.stacks = stacks;
 
   // Continue the mainline chain into the new page
   const freshMap = new Map<string, GraphCommit>(fresh.map((c) => [c.oid, c]));
@@ -296,6 +358,11 @@ export function appendLanes(layout: GraphLayout, newCommits: GraphCommit[]): Gra
     ) {
       while (state.lanes.length <= node.lane) {
         state.lanes.push(null);
+      }
+      const claim = state.stacks?.claims.get(node.oid);
+      if (claim !== undefined) {
+        state.lanes[node.lane] ??= stackMarker(state.stacks!.lanes[claim].base);
+        continue;
       }
       state.lanes[node.lane] = node.oid;
     }
@@ -324,6 +391,21 @@ function layoutInto(
   const { nodes, edges } = layout;
   const { lanes, reservedLanes } = state;
   const freshOids = new Set(commits.map((c) => c.oid));
+  const stackLanes = state.stacks?.lanes ?? [];
+  const claims = state.stacks?.claims ?? new Map<string, number>();
+
+  // Commits of each stack still to be placed. The stack holds its lane until
+  // there are none left
+  const pendingInStack = new Map<string, number>();
+  for (const [oid, index] of claims) {
+    if (nodes.has(oid)) continue;
+    const marker = stackMarker(stackLanes[index].base);
+    pendingInStack.set(marker, (pendingInStack.get(marker) ?? 0) + 1);
+  }
+  for (const lane of stackLanes) {
+    // More may arrive with an older page
+    if (lane.open) pendingInStack.set(stackMarker(lane.base), Infinity);
+  }
 
   // Children within this batch...
   const childrenMap = new Map<string, string[]>();
@@ -373,7 +455,7 @@ function layoutInto(
   }
 
   function releaseLane(lane: number): void {
-    if (lane < lanes.length) {
+    if (lane < lanes.length && !pendingInStack.get(lanes[lane] ?? '')) {
       lanes[lane] = null;
     }
   }
@@ -390,8 +472,27 @@ function layoutInto(
 
     let lane: number | undefined;
     let colorIndex: number | undefined;
+    let slot: StackSlot | undefined;
 
-    if (mainline.has(commit.oid)) {
+    const claim = claims.get(commit.oid);
+    if (claim !== undefined) {
+      const { base } = stackLanes[claim];
+      const marker = stackMarker(base);
+      slot = state.stackSlots.get(base);
+      if (!slot) {
+        slot = { lane: getFreeLane(), colorIndex: state.nextColorIndex++, lastRow: -1 };
+        state.stackSlots.set(base, slot);
+      } else if (lanes[slot.lane] != null && lanes[slot.lane] !== marker) {
+        // The stack looked finished and its lane was reused, then an older
+        // page brought more of it
+        slot.lane = getFreeLane();
+        slot.lastRow = -1;
+      }
+      lane = slot.lane;
+      colorIndex = slot.colorIndex;
+      occupyLane(lane, marker);
+      pendingInStack.set(marker, (pendingInStack.get(marker) ?? 1) - 1);
+    } else if (mainline.has(commit.oid)) {
       // Mainline commits always sit in lane 0 with color 0
       lane = 0;
       colorIndex = 0;
@@ -404,6 +505,10 @@ function layoutInto(
         if (childNode && childNode.commit.parentIds[0] === commit.oid) {
           // Never inherit the reserved mainline lane for non-mainline commits
           if (childNode.lane === 0 && reservedLanes > 0) {
+            continue;
+          }
+          // What a stack grew from is not part of the stack
+          if (claims.has(childOid)) {
             continue;
           }
           // The branch COLOR always continues through this commit
@@ -432,7 +537,7 @@ function layoutInto(
       colorIndex = state.nextColorIndex++;
     }
 
-    occupyLane(lane, commit.oid);
+    if (!slot) occupyLane(lane, commit.oid);
 
     // Create layout node (children — in this batch or already laid out —
     // are always placed before their parents, so childLanes is complete)
@@ -471,6 +576,7 @@ function layoutInto(
           // A first-parent edge continues the child's branch line; a merge
           // edge belongs to the merged (this commit's) branch line
           colorIndex: isMergeEdge ? colorIndex : childNode.colorIndex,
+          ...(slot && lane === childLane && slot.lastRow > childNode.row ? { bypass: true } : {}),
         });
 
         // Release child's lane if we're not using it and all its parents are done
@@ -490,6 +596,7 @@ function layoutInto(
     if (!hasParentsInWindow) {
       releaseLane(lane);
     }
+    if (slot) slot.lastRow = row;
   }
 
   // Second pass: parent lanes and missing-parent flags for the new nodes,
@@ -520,6 +627,36 @@ function layoutInto(
   }
   layout.maxLane = maxLane;
   layout.totalRows = startRow + sortedCommits.length;
+  if (state.stacks) layout.stacks = placeStacks(layout, state.stacks);
+}
+
+/** Read the final rows of every declared stack off the finished layout. */
+function placeStacks({ nodes }: GraphLayout, stacks: StackLanes): PlacedStack[] {
+  const placed: PlacedStack[] = [];
+  for (const lane of stacks.lanes) {
+    const segments: PlacedStackSegment[] = [];
+    for (const segment of lane.segments) {
+      const tip = segment.tipOid === undefined ? undefined : nodes.get(segment.tipOid);
+      if (!tip) continue;
+      segments.push({
+        branch: segment.branch,
+        parent: segment.parent,
+        status: segment.status,
+        tipOid: tip.oid,
+        tipRow: tip.row,
+        lane: tip.lane,
+        rows: segment.oids.flatMap((oid) => nodes.get(oid)?.row ?? []),
+      });
+    }
+    if (segments.length === 0) continue;
+    const withRows = segments.find((s) => s.rows.length > 0);
+    placed.push({
+      base: lane.base,
+      colorIndex: nodes.get((withRows ?? segments[0]).tipOid)!.colorIndex,
+      segments,
+    });
+  }
+  return placed;
 }
 
 /**

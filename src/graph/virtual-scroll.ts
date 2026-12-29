@@ -5,7 +5,7 @@
  * Essential for maintaining 60fps with large graphs.
  */
 
-import type { LayoutNode, LayoutEdge, GraphLayout } from './lane-assignment.ts';
+import type { LayoutNode, LayoutEdge, GraphLayout, PlacedStack } from './lane-assignment.ts';
 import type { RefsByCommit } from '../types/git.types.ts';
 
 export interface VirtualScrollConfig {
@@ -90,6 +90,8 @@ export interface RenderData {
   maxLane: number;
   /** Pull requests by commit SHA (head commit of PR) */
   pullRequestsByCommit?: Record<string, GraphPullRequest[]>;
+  /** Declared stacks, drawn as a band behind their lane */
+  stacks?: PlacedStack[];
 }
 
 const DEFAULT_CONFIG: VirtualScrollConfig = {
@@ -289,6 +291,7 @@ export class VirtualScrollManager {
       authorEmails: this.authorEmails,
       maxLane: this.layout?.maxLane ?? 0,
       pullRequestsByCommit: this.pullRequestsByCommit,
+      stacks: this.layout?.stacks,
     };
   }
 

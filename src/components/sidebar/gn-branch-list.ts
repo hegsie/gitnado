@@ -22,6 +22,7 @@ import {
   type StackPrStep,
 } from '../../services/stack-pr.service.ts';
 import { repositoryStore } from '../../stores/repository.store.ts';
+import { commitsStore } from '../../stores/commits.store.ts';
 import { fuzzyScore } from '../../utils/fuzzy-search.ts';
 import '../dialogs/gn-branch-cleanup-dialog.ts';
 import type { GnBranchCleanupDialog } from '../dialogs/gn-branch-cleanup-dialog.ts';
@@ -366,6 +367,9 @@ export class GnBranchList extends LitElement {
         opacity: 0.5;
         cursor: default;
       }
+      .stack-branch.in-graph {
+        box-shadow: inset 2px 0 0 var(--color-primary);
+      }
       .stack-ahead {
         margin-left: auto;
         font-size: var(--font-size-xs, 11px);
@@ -708,6 +712,8 @@ export class GnBranchList extends LitElement {
   /** Declared stacks of dependent branches (roadmap 4.3). */
   @state() private stacks: Stack[] = [];
   @state() private stacksError: string | null = null;
+  /** The stack branch the graph's selected commit belongs to. */
+  @state() private graphStackBranch: string | null = null;
   /** A stack's pull requests are being synced (network round trips). */
   @state() private stackPrSyncing = false;
   /** Local branches by name, for resolving stack rows to Branch objects. */
@@ -819,6 +825,7 @@ export class GnBranchList extends LitElement {
   private static readonly HIDDEN_BRANCHES_STORAGE_PREFIX = 'gn-hidden-branches:';
 
   private storeUnsubscribe?: () => void;
+  private graphUnsubscribe?: () => void;
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
@@ -850,6 +857,10 @@ export class GnBranchList extends LitElement {
     // guard, so the hand-written arm this replaces reported "branch cleanup
     // cancelled" while the force-delete loop went right on deleting.
     //
+    this.graphStackBranch = commitsStore.getState().selectedStackBranch;
+    this.graphUnsubscribe = commitsStore.subscribe((state) => {
+      this.graphStackBranch = state.selectedStackBranch;
+    });
     // Registered BEFORE the load, for the same reason as the listeners above:
     // loadBranches() awaits three IPC round trips, and closing the last tab
     // inside that window ran disconnectedCallback() while `storeUnsubscribe`
@@ -887,6 +898,8 @@ export class GnBranchList extends LitElement {
     window.removeEventListener('repository-refresh', this.handleRepositoryRefresh);
     this.storeUnsubscribe?.();
     this.storeUnsubscribe = undefined;
+    this.graphUnsubscribe?.();
+    this.graphUnsubscribe = undefined;
   }
 
   private handleRepositoryRefresh = (e: Event): void => {
@@ -3299,8 +3312,9 @@ export class GnBranchList extends LitElement {
               const branch = this.localBranchesByName.get(entry.name);
               return html`
                 <li
-                  class="branch-item stack-branch ${entry.isHead ? 'active' : ''}"
+                  class="branch-item stack-branch ${entry.isHead ? 'active' : ''} ${entry.name === this.graphStackBranch ? 'in-graph' : ''}"
                   role="listitem"
+                  aria-current=${entry.name === this.graphStackBranch ? 'true' : 'false'}
                   data-branch=${entry.name}
                   style="padding-left: ${8 + entry.depth * 12}px"
                   title=${entry.parentMissing
