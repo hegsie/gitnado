@@ -321,6 +321,21 @@ describe('app-shell settings tab integration', () => {
       { fn: 'select:filtered', panelHidden: false },
     ]);
 
+    // Launchpad hides the graph as well, so both leave it first
+    for (const [run, event] of [
+      [() => el.revealCommitInGraph('found'), 'select:found'],
+      [() => el.jumpToHeadInGraph(), 'jumpToHead'],
+    ] as const) {
+      graphEvents.length = 0;
+      dialogs.open('launchpad');
+      await el.updateComplete;
+      expect(centerPanel().hidden).to.be.true;
+      run();
+      await el.updateComplete;
+      expect(dialogs.isOpen('launchpad')).to.be.false;
+      expect(graphEvents[0]).to.deep.equal({ fn: event, panelHidden: false });
+    }
+
     // jumpToHeadInGraph synchronous hit & undefined HEAD paths
     mockCanvas.getHeadOid = () => undefined as unknown as string;
     el.jumpToHeadInGraph();

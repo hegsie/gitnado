@@ -6339,7 +6339,7 @@ export class AppShell extends LitElement {
    * silently doing nothing. ALL reveal-in-graph flows must go through this.
    */
   revealCommitInGraph(oid: string): void {
-    if (this.settingsActive) {
+    if (this.settingsActive || dialogs.isOpen('launchpad')) {
       this.activateRepositoryCenterPane();
       void this.updateComplete.then(() => this.performRevealCommitInGraph(oid));
       return;
@@ -6349,7 +6349,7 @@ export class AppShell extends LitElement {
 
   /**
    * Jump the commit graph to HEAD, waiting for the center pane to unhide when
-   * invoked while the Settings tab is active so viewport scrolling succeeds.
+   * invoked while Settings or Launchpad covers it so viewport scrolling succeeds.
    */
   jumpToHeadInGraph(): void {
     const run = (): void => {
@@ -6365,7 +6365,7 @@ export class AppShell extends LitElement {
         showToast('HEAD commit is not loaded in the graph', 'info', 4000);
       }
     };
-    if (this.settingsActive) {
+    if (this.settingsActive || dialogs.isOpen('launchpad')) {
       this.activateRepositoryCenterPane();
       void this.updateComplete.then(run);
       return;
