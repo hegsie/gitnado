@@ -186,10 +186,25 @@ fn head_branch_movements(repo: &Repository) -> HashSet<BranchMovement> {
         .ok()
         .and_then(|r| r.symbolic_target().ok().flatten().map(str::to_string))
         .and_then(|t| t.strip_prefix("refs/heads/").map(str::to_string));
+    let mut session_end_ts: i64 = i64::MAX;
+    let mut pending_libgit2_renames = active_branch
+        .as_deref()
+        .map(|b| libgit2_renames_for(repo, b, session_end_ts))
+        .unwrap_or_default();
 
     for entry in reflog.iter() {
         let message = entry.message().ok().flatten().unwrap_or("");
-        let new = entry.id_new().to_string();
+        let entry_ts = entry.committer().when().seconds();
+        let entry_new_oid = entry.id_new();
+        while let Some((rename_ts, rename_oid, prev)) = pending_libgit2_renames.first() {
+            if entry_ts < *rename_ts || (entry_ts == *rename_ts && entry_new_oid == *rename_oid) {
+                active_branch = Some(prev.clone());
+                pending_libgit2_renames.remove(0);
+            } else {
+                break;
+            }
+        }
+        let new = entry_new_oid.to_string();
         let title = if message.is_empty() {
             format!("Moved to {}", short(&new))
         } else {
@@ -200,7 +215,7 @@ fn head_branch_movements(repo: &Repository) -> HashSet<BranchMovement> {
             Some(entry.id_old())
                 .filter(|oid| !oid.is_zero())
                 .map(|oid| oid.to_string()),
-            Some(entry.committer().when().seconds()),
+            Some(entry_ts),
             title,
         );
         if let Some(branch) = &active_branch {
@@ -213,14 +228,56 @@ fn head_branch_movements(repo: &Repository) -> HashSet<BranchMovement> {
                 } else {
                     Some(from.to_string())
                 };
+                session_end_ts = entry_ts;
+                pending_libgit2_renames = active_branch
+                    .as_deref()
+                    .map(|b| libgit2_renames_for(repo, b, session_end_ts))
+                    .unwrap_or_default();
             }
         } else if let Some(branch) = active_branch.as_deref() {
             if let Some(prev) = renamed_from_branch(message, branch) {
                 active_branch = Some(prev);
+                pending_libgit2_renames.clear();
             }
         }
     }
     found
+}
+
+/// Lowercase `branch: renamed ...` records from `refs/heads/<branch>`'s reflog
+/// that occurred at or before `session_end_ts` (newest-to-oldest). libgit2
+/// writes these to the branch reflog without writing a matching entry to HEAD.
+fn libgit2_renames_for(
+    repo: &Repository,
+    branch: &str,
+    session_end_ts: i64,
+) -> Vec<(i64, Oid, String)> {
+    let mut out = Vec::new();
+    let ref_name = format!("refs/heads/{branch}");
+    let Ok(true) = repo.reference_has_log(&ref_name) else {
+        return out;
+    };
+    let Ok(reflog) = repo.reflog(&ref_name) else {
+        return out;
+    };
+    let mut current = branch.to_string();
+    for entry in reflog.iter() {
+        let message = entry.message().ok().flatten().unwrap_or("");
+        if let Some(prev) = renamed_from_branch(message, &current) {
+            let ts = entry.committer().when().seconds();
+            if ts > session_end_ts {
+                // This rename happened after HEAD had already left `branch`,
+                // so `branch`'s current reflog belongs to a later branch that
+                // reused the name.
+                break;
+            }
+            if message.starts_with("branch: renamed refs/heads/") {
+                out.push((ts, entry.id_new(), prev.clone()));
+            }
+            current = prev;
+        }
+    }
+    out
 }
 
 /// Every other worktree of this repository, the main one included.
@@ -293,30 +350,23 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
         match log_entries(repo, name, label, TimelineSource::Reflog, "") {
             Ok(found) => {
                 // Git moves a branch's reflog on rename without rewriting older
-                // HEAD checkout messages, and libgit2 updates HEAD silently on
-                // in-place branch rename. Walk newest-to-oldest, rewinding across
-                // `Branch: renamed ...` / `branch: renamed ...` records and
-                // matching against any name in this branch's rename chain.
+                // HEAD checkout messages. Walk newest-to-oldest, rewinding
+                // `historical_name` across `Branch: renamed ...` / `branch: renamed ...`
+                // records so each entry is matched strictly under the name this
+                // branch held at that point in time.
                 let mut historical_name = label.to_string();
-                let mut known_names = vec![label.to_string()];
                 for entry in found {
                     let old_name = if is_local_branch {
                         renamed_from_branch(&entry.title, &historical_name)
                     } else {
                         None
                     };
-                    let mv = movement(&entry);
-                    let seen_on_head = is_local_branch
-                        && known_names
-                            .iter()
-                            .any(|n| head_movements.contains(&(n.clone(), mv.clone())));
-                    if !seen_on_head {
+                    if !is_local_branch
+                        || !head_movements.contains(&(historical_name.clone(), movement(&entry)))
+                    {
                         entries.push(entry);
                     }
                     if let Some(prev) = old_name {
-                        if !known_names.contains(&prev) {
-                            known_names.push(prev.clone());
-                        }
                         historical_name = prev;
                     }
                 }

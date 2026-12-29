@@ -572,6 +572,60 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
         !reflog2.iter().any(|e| e.title.contains("pre-rename cli")),
         "pre-rename commit after in-place git branch -m should be deduplicated against HEAD: {reflog2:?}"
     );
+
+    // Case 3: branch-name reuse must not hide an independent move on `old`
+    // that happened while a different branch held the name `new`.
+    let t3 = TestRepo::with_initial_commit();
+    let default3 = t3.repo().head().unwrap().shorthand().unwrap().to_string();
+    let c1 = t3.create_commit("base commit", &[("f.txt", "1\n")]);
+    let c2 = t3.create_commit("tip commit", &[("f.txt", "2\n")]);
+    t3.create_branch("old");
+    t3.create_branch("new");
+    t3.checkout_branch("new");
+    {
+        let repo = t3.repo();
+        let sig_early =
+            git2::Signature::new("T", "t@example.com", &git2::Time::new(100, 0)).unwrap();
+        let sig_checkout =
+            git2::Signature::new("T", "t@example.com", &git2::Time::new(150, 0)).unwrap();
+        // Record identical reset at t=100 on checked-out `new` (HEAD + refs/heads/new)
+        // and independently on unchecked-out `old`.
+        let mut head_log = repo.reflog("HEAD").unwrap();
+        head_log
+            .append(c1, &sig_early, Some("reset: moving to HEAD~1"))
+            .unwrap();
+        head_log
+            .append(
+                c2,
+                &sig_checkout,
+                Some(&format!("checkout: moving from new to {default3}")),
+            )
+            .unwrap();
+        head_log.write().unwrap();
+
+        let mut old_log = repo.reflog("refs/heads/old").unwrap();
+        old_log
+            .append(c1, &sig_early, Some("reset: moving to HEAD~1"))
+            .unwrap();
+        old_log.write().unwrap();
+
+        repo.set_head(&format!("refs/heads/{default3}")).unwrap();
+        repo.find_branch("new", git2::BranchType::Local)
+            .unwrap()
+            .rename("archived", false)
+            .unwrap();
+        repo.find_branch("old", git2::BranchType::Local)
+            .unwrap()
+            .rename("new", false)
+            .unwrap();
+    }
+    let reflog3 = all_of(t3.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        reflog3
+            .iter()
+            .any(|e| e.ref_name.as_deref() == Some("new") && e.title.contains("moving to HEAD~1")),
+        "independent move on renamed `old` must not be hidden by prior `new` branch HEAD entry: {reflog3:?}"
+    );
 }
 
 #[tokio::test]
