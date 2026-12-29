@@ -385,6 +385,99 @@ describe('stack lanes', () => {
     expect(result.claims.has('m0')).to.equal(false);
   });
 
+  it('does not route an unrelated boundary continuation straight through intervening stack commits', () => {
+    const commits = history(
+      ['loose', 'up'],
+      ['b', 'a'],
+      ['main', 'root'],
+      ['a', 'root'],
+      ['root'],
+      ['up'],
+    );
+    const allRefs = refs({ main: 'main', a: 'a', b: 'b', loose: 'loose' }, 'main');
+    const page1 = commits.slice(0, 3);
+    const page2 = commits.slice(3);
+    const layout = assignLanes(page1, {
+      headOid: 'main',
+      stacks: resolveStackLanes([linear], allRefs, byOid(page1), 'main'),
+    });
+    appendLanes(
+      layout,
+      page2,
+      resolveStackLanes([linear], allRefs, byOid(commits), 'main'),
+    );
+    expect(validateLayout(layout, commits)).to.deep.equal([]);
+    expect(layout.nodes.get('a')!.lane).to.equal(layout.nodes.get('b')!.lane);
+    // `loose` (row 0) and `up` (row 5) must not share lane 1 across `b` and `a`.
+    expect(layout.nodes.get('up')!.lane).to.not.equal(layout.nodes.get('loose')!.lane);
+  });
+
+  it('does not let a finished stack steal a lane from a continuing stack on an appended page', () => {
+    const stackA: Stack = { base: 'baseA', branches: [entry('a1', 'baseA')] };
+    const stackB: Stack = { base: 'main', branches: [entry('b1', 'main'), entry('b2', 'main')] };
+    const commits = history(
+      ['a1', 'baseA'],
+      ['b1', 'main'],
+      ['main', 'root'],
+      ['b2', 'root'],
+      ['root'],
+      ['baseA'],
+    );
+    const allRefs = refs({ baseA: 'baseA', a1: 'a1', main: 'main', b1: 'b1', b2: 'b2' }, 'main');
+    const page1 = commits.slice(0, 3);
+    const page2 = commits.slice(3);
+    const layout = assignLanes(page1, {
+      headOid: 'main',
+      stacks: resolveStackLanes([stackA, stackB], allRefs, byOid(page1), 'main'),
+    });
+    appendLanes(
+      layout,
+      page2,
+      resolveStackLanes([stackA, stackB], allRefs, byOid(commits), 'main'),
+    );
+    expect(validateLayout(layout, commits)).to.deep.equal([]);
+    expect(layout.nodes.get('b2')!.lane).to.equal(layout.nodes.get('b1')!.lane);
+  });
+
+  it('handles reconverging diamond chains without quadratic treap rescanning', () => {
+    const diamonds = 1500;
+    const specs: Array<[string, ...string[]]> = [];
+    const branchTips: Record<string, string> = { main: 'm0' };
+    const entries: Stack['branches'] = [];
+    // Each diamond i has left/right arms adding sibling branches that reconverge at d_i
+    for (let i = diamonds; i >= 1; i--) {
+      const prev = i === 1 ? 'm0' : `d_${i - 1}`;
+      specs.push([`lchild_${i}`, `lsib_${i}`]);
+      specs.push([`rchild_${i}`, `rsib_${i}`]);
+      specs.push([`lsib_${i}`, `l_${i}`]);
+      specs.push([`rsib_${i}`, `r_${i}`]);
+      specs.push([`d_${i}`, `l_${i}`, `r_${i}`]);
+      specs.push([`l_${i}`, prev]);
+      specs.push([`r_${i}`, prev]);
+      branchTips[`lsib_${i}`] = `lsib_${i}`;
+      branchTips[`lchild_${i}`] = `lchild_${i}`;
+      branchTips[`rsib_${i}`] = `rsib_${i}`;
+      branchTips[`rchild_${i}`] = `rchild_${i}`;
+      entries.push(entry(`lsib_${i}`, 'main'));
+      entries.push(entry(`lchild_${i}`, `lsib_${i}`));
+      entries.push(entry(`rsib_${i}`, 'main'));
+      entries.push(entry(`rchild_${i}`, `rsib_${i}`));
+    }
+    specs.push(['m0']);
+    const commits = history(...specs);
+    const start = performance.now();
+    const result = resolveStackLanes(
+      [{ base: 'main', branches: entries }],
+      refs(branchTips, 'main'),
+      byOid(commits),
+      'm0',
+    );
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).to.be.lessThan(500);
+    expect(result.lanes[0].segments).to.have.lengthOf(diamonds * 4);
+    expect(result.claims.has('m0')).to.equal(false);
+  });
+
   it('finds the stack branch of a commit, or of a tip that adds nothing', () => {
     const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
     const { stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [linear]);

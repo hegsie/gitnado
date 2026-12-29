@@ -13,7 +13,7 @@ import {
   createPullRequestFor,
   getPullRequestBody,
   listOpenPullRequests,
-  listRecentMergedPullRequests,
+  listMergedPullRequestsWithCoverage,
   updatePullRequestFor,
   type PullRequestProviderTarget,
   type SidebarPullRequest,
@@ -106,44 +106,74 @@ async function findMergedBranches(
     if (justMerged) merged.add(justMerged);
     return { success: true, data: merged };
   }
-  const landed = await listRecentMergedPullRequests(target, token, MERGED_LOOKUP_SIZE);
-  if (!landed.success) return { success: false, error: landed.error };
   const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
-  const effectiveBaseOf = (name: string): string => {
-    let parent = parentOf.get(name) ?? stack.base;
-    const seen = new Set<string>([name]);
-    while (merged.has(parent) && !seen.has(parent)) {
-      seen.add(parent);
-      parent = parentOf.get(parent) ?? stack.base;
+  const matchLanded = (items: SidebarPullRequest[]): Set<string> => {
+    const found = new Set<string>();
+    const effectiveBaseOf = (name: string): string => {
+      let parent = parentOf.get(name) ?? stack.base;
+      const seen = new Set<string>([name]);
+      while (found.has(parent) && !seen.has(parent)) {
+        seen.add(parent);
+        parent = parentOf.get(parent) ?? stack.base;
+      }
+      return parent;
+    };
+    for (const entry of stack.branches) {
+      if (entry.name === justMerged) {
+        found.add(justMerged);
+        continue;
+      }
+      if (!unknownSet.has(entry.name)) continue;
+      const tip = branches.get(entry.name)?.targetOid;
+      const effectiveBase = effectiveBaseOf(entry.name);
+      // Only collapse a branch when its effective base is the stack's base and
+      // a merged PR for its current tip targeted that base directly. Failing
+      // closed on intermediate-branch merges keeps pre-merge previews and
+      // post-merge plans consistent and avoids dropping unverified work.
+      if (effectiveBase !== stack.base || !tip) continue;
+      const match = items.find(
+        (r) =>
+          !r.isCrossRepository &&
+          r.state === 'merged' &&
+          r.sourceBranch === entry.name &&
+          r.targetBranch === stack.base &&
+          commitsMatch(r.headSha, tip),
+      );
+      if (match) found.add(entry.name);
     }
-    return parent;
+    if (justMerged) found.add(justMerged);
+    return found;
   };
-  for (const entry of stack.branches) {
-    if (entry.name === justMerged) {
-      merged.add(justMerged);
-      continue;
+
+  const landed = await listMergedPullRequestsWithCoverage(
+    target,
+    token,
+    MERGED_LOOKUP_SIZE,
+    true,
+    (items) => {
+      const found = matchLanded(items);
+      for (const name of unknownSet) {
+        if (!found.has(name)) return false;
+      }
+      return true;
+    },
+  );
+  if (!landed.success) return { success: false, error: landed.error };
+  const resolved = matchLanded(landed.data?.items ?? []);
+  if (landed.data?.truncated) {
+    for (const name of unknownSet) {
+      if (!resolved.has(name)) {
+        return {
+          success: false,
+          error: {
+            code: 'OPERATION_FAILED',
+            message: `Could not verify whether ${name} has merged because the provider returned more closed ${target.itemNounPlural} than the lookup limit.`,
+          },
+        };
+      }
     }
-    if (!unknownSet.has(entry.name)) continue;
-    const tip = branches.get(entry.name)?.targetOid;
-    const effectiveBase = effectiveBaseOf(entry.name);
-    // Only mark a branch landed when a merged PR for its current tip targeted
-    // its effective base directly. Provider listings cannot prove that a child
-    // merged into an intermediate branch survived into that parent's landed
-    // history (e.g., if the parent was force-pushed), so fail closed.
-    const match = tip
-      ? landed.data?.find(
-          (r) =>
-            !r.isCrossRepository &&
-            r.state === 'merged' &&
-            r.sourceBranch === entry.name &&
-            r.targetBranch === effectiveBase &&
-            commitsMatch(r.headSha, tip),
-        )
-      : undefined;
-    if (match) merged.add(entry.name);
   }
-  if (justMerged) merged.add(justMerged);
-  return { success: true, data: merged };
+  return { success: true, data: resolved };
 }
 
 /**

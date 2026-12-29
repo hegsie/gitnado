@@ -144,13 +144,13 @@ export function resolveStackLanes(
     }
 
     // Persistent treap of minimal, pairwise-disjoint Euler-tour [tin, tout]
-    // intervals. Sharing immutable subtrees keeps both single-fork and
-    // staggered sibling fan-ins O(N log K) in time and memory.
+    // intervals. Reference-preserving splits and sharing-aware treap union skip
+    // identical shared subtrees in O(1), keeping single-fork, staggered fan-in,
+    // and reconverging-diamond histories O(N log K) in time and memory.
     interface OwnerNode {
       readonly tin: number;
       readonly tout: number;
       readonly prio: number;
-      readonly size: number;
       readonly left: OwnerNode | null;
       readonly right: OwnerNode | null;
     }
@@ -171,7 +171,6 @@ export function resolveStackLanes(
       tin: t,
       tout: out,
       prio,
-      size: 1 + (left?.size ?? 0) + (right?.size ?? 0),
       left,
       right,
     });
@@ -201,10 +200,16 @@ export function resolveStackLanes(
       if (node === null) return [null, null];
       if (node.tin < key) {
         const [rl, rr] = splitLt(node.right, key);
-        return [makeOwnerNode(node.tin, node.tout, node.prio, node.left, rl), rr];
+        return [
+          rl === node.right ? node : makeOwnerNode(node.tin, node.tout, node.prio, node.left, rl),
+          rr,
+        ];
       }
       const [ll, lr] = splitLt(node.left, key);
-      return [ll, makeOwnerNode(node.tin, node.tout, node.prio, lr, node.right)];
+      return [
+        ll,
+        lr === node.left ? node : makeOwnerNode(node.tin, node.tout, node.prio, lr, node.right),
+      ];
     };
 
     const splitLe = (
@@ -214,19 +219,27 @@ export function resolveStackLanes(
       if (node === null) return [null, null];
       if (node.tin <= key) {
         const [rl, rr] = splitLe(node.right, key);
-        return [makeOwnerNode(node.tin, node.tout, node.prio, node.left, rl), rr];
+        return [
+          rl === node.right ? node : makeOwnerNode(node.tin, node.tout, node.prio, node.left, rl),
+          rr,
+        ];
       }
       const [ll, lr] = splitLe(node.left, key);
-      return [ll, makeOwnerNode(node.tin, node.tout, node.prio, lr, node.right)];
+      return [
+        ll,
+        lr === node.left ? node : makeOwnerNode(node.tin, node.tout, node.prio, lr, node.right),
+      ];
     };
 
     const joinTrees = (a: OwnerNode | null, b: OwnerNode | null): OwnerNode | null => {
       if (a === null) return b;
       if (b === null) return a;
       if (a.prio >= b.prio) {
-        return makeOwnerNode(a.tin, a.tout, a.prio, a.left, joinTrees(a.right, b));
+        const right = joinTrees(a.right, b);
+        return right === a.right ? a : makeOwnerNode(a.tin, a.tout, a.prio, a.left, right);
       }
-      return makeOwnerNode(b.tin, b.tout, b.prio, joinTrees(a, b.left), b.right);
+      const left = joinTrees(a, b.left);
+      return left === b.left ? b : makeOwnerNode(b.tin, b.tout, b.prio, left, b.right);
     };
 
     const insertOwner = (
@@ -241,18 +254,26 @@ export function resolveStackLanes(
       return joinTrees(joinTrees(left, fresh), right)!;
     };
 
-    const mergeOwnerTrees = (a: OwnerNode, b: OwnerNode): OwnerNode => {
-      if (a === b) return a;
-      let target = a.size >= b.size ? a : b;
-      const source = a.size >= b.size ? b : a;
-      const stackNodes: OwnerNode[] = [source];
-      while (stackNodes.length > 0) {
-        const cur = stackNodes.pop()!;
-        target = insertOwner(target, cur.tin, cur.tout);
-        if (cur.left !== null) stackNodes.push(cur.left);
-        if (cur.right !== null) stackNodes.push(cur.right);
+    const unionOwnerTrees = (
+      a: OwnerNode | null,
+      b: OwnerNode | null,
+    ): OwnerNode | null => {
+      if (a === null) return b;
+      if (b === null || a === b) return a;
+      if (a.prio < b.prio) {
+        const tmp = a;
+        a = b;
+        b = tmp;
       }
-      return target;
+      if (hasAncestorInTree(b, a.tin, a.tout)) {
+        return unionOwnerTrees(joinTrees(a.left, a.right), b);
+      }
+      const [bLeft, bRest] = splitLt(b, a.tin);
+      const [, bRight] = splitLe(bRest, a.tout);
+      const left = unionOwnerTrees(a.left, bLeft);
+      const right = unionOwnerTrees(a.right, bRight);
+      if (left === a.left && right === a.right) return a;
+      return makeOwnerNode(a.tin, a.tout, a.prio, left, right);
     };
 
     // Map each commit reachable from neededParents (above baseAncestry) to its
@@ -307,7 +328,7 @@ export function resolveStackLanes(
         if (pOwners === undefined) {
           ownersOf.set(p, uOwners);
         } else if (pOwners !== uOwners) {
-          ownersOf.set(p, mergeOwnerTrees(pOwners, uOwners));
+          ownersOf.set(p, unionOwnerTrees(pOwners, uOwners)!);
         }
         const rem = (inDegree.get(p) ?? 1) - 1;
         inDegree.set(p, rem);

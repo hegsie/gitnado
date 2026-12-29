@@ -112,6 +112,8 @@ export interface GraphLayout {
 export interface LayoutAppendState {
   /** Lane occupancy at the end of the laid-out rows (null = free) */
   lanes: (string | null)[];
+  /** Row index of the most recent commit placed in each lane */
+  lastRowInLane: number[];
   /** Next unused branch color index */
   nextColorIndex: number;
   /** Number of lanes reserved for the mainline (0 or 1) */
@@ -302,6 +304,7 @@ export function assignLanes(
   const hasMainline = options.headOid !== undefined;
   const state: LayoutAppendState = {
     lanes: [],
+    lastRowInLane: [],
     reservedLanes: hasMainline ? 1 : 0,
     // Color 0 belongs to the mainline
     nextColorIndex: hasMainline ? 1 : 0,
@@ -347,10 +350,22 @@ export function appendLanes(
   const { chain, continuation } = firstParentChain(state.mainlineContinuation, freshMap);
   state.mainlineContinuation = continuation;
 
+  // Identify stacks that still have commits to place so finished stacks never
+  // overwrite a live reservation held by a different continuing stack.
+  const activeStacks = new Set<number>();
+  if (state.stacks) {
+    for (const [oid, index] of state.stacks.claims) {
+      if (!layout.nodes.has(oid)) activeStacks.add(index);
+    }
+    state.stacks.lanes.forEach((lane, index) => {
+      if (lane.open) activeStacks.add(index);
+    });
+  }
+
   // Re-reserve lanes of boundary lines that continue below the appended
   // rows, so new branch lines don't get placed on top of them.
-  // Stack reservations take precedence over unrelated boundary commits that
-  // previously shared the lane, so a continuing stack never splits across lanes.
+  // Active stack reservations take precedence over unrelated boundary commits,
+  // while finished stacks never steal a lane from another stack.
   for (const node of layout.nodes.values()) {
     const firstParent = node.commit.parentIds[0];
     if (
@@ -363,11 +378,16 @@ export function appendLanes(
       }
       const claim = state.stacks?.claims.get(node.oid);
       if (claim !== undefined) {
-        state.lanes[node.lane] = stackMarker(state.stacks!.lanes[claim].base);
+        if (activeStacks.has(claim)) {
+          state.lanes[node.lane] = stackMarker(state.stacks!.lanes[claim].base);
+        }
         continue;
       }
       const existing = state.lanes[node.lane];
-      if (existing === null || !existing.startsWith('stack:')) {
+      if (
+        (existing === null || !existing.startsWith('stack:')) &&
+        state.lastRowInLane[node.lane] === node.row
+      ) {
         state.lanes[node.lane] = node.oid;
       }
     }
@@ -441,10 +461,10 @@ function layoutInto(
   // A commit counts as "in the window" when it is in this batch or already laid out
   const inWindow = (oid: string): boolean => freshOids.has(oid) || nodes.has(oid);
 
-  function getFreeLane(): number {
+  function getFreeLane(blocked?: ReadonlySet<number>): number {
     // Lane 0 stays reserved for the mainline while one exists
     for (let i = reservedLanes; i < lanes.length; i++) {
-      if (lanes[i] === null) {
+      if (lanes[i] === null && !blocked?.has(i)) {
         return i;
       }
     }
@@ -526,7 +546,10 @@ function layoutInto(
           // straight through the other's commits. The loser keeps its color
           // and takes a free lane — its edge routes diagonally instead.
           const occupant = lanes[childNode.lane];
-          if (occupant == null || occupant === childOid) {
+          if (
+            (occupant == null || occupant === childOid) &&
+            state.lastRowInLane[childNode.lane] === childNode.row
+          ) {
             lane = childNode.lane;
           }
           break;
@@ -534,15 +557,25 @@ function layoutInto(
       }
     }
 
-    // No lane inherited: this commit starts a new branch line
+    // No lane inherited: this commit starts a new branch line. Avoid any lane
+    // where a child sits above an intervening commit, so the edge cannot draw
+    // straight through that commit.
     if (lane === undefined) {
-      lane = getFreeLane();
+      let blocked: Set<number> | undefined;
+      for (const childOid of children) {
+        const childNode = nodes.get(childOid);
+        if (childNode && state.lastRowInLane[childNode.lane] > childNode.row) {
+          (blocked ??= new Set()).add(childNode.lane);
+        }
+      }
+      lane = getFreeLane(blocked);
     }
     if (colorIndex === undefined) {
       colorIndex = state.nextColorIndex++;
     }
 
     if (!slot) occupyLane(lane, commit.oid);
+    state.lastRowInLane[lane] = row;
 
     // Create layout node (children — in this batch or already laid out —
     // are always placed before their parents, so childLanes is complete)

@@ -671,6 +671,62 @@ describe('stack pull requests', () => {
       ]);
     });
 
+    it('does not collapse a branch merged into an open intermediate parent so pre-merge and post-merge plans agree', async () => {
+      const mergedB = {
+        ...merged(12, 'feat-b', 'feat-b-oid'),
+        baseRef: 'feat-a',
+      };
+      mockInvoke = listing([ghPr(11, 'feat-a', 'main'), ghPr(13, 'feat-c', 'feat-b')], [mergedB]);
+      const preMerge = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(preMerge.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'refresh', 'main'],
+        ['feat-b', 'create', 'feat-a'],
+        ['feat-c', 'refresh', 'feat-b'],
+      ]);
+      const postMerge = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok', 'feat-a')).data!;
+      expect(postMerge.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'skip', 'main'],
+        ['feat-b', 'create', 'main'],
+        ['feat-c', 'refresh', 'feat-b'],
+      ]);
+    });
+
+    it('paginates closed pull requests past the first 50 and fails closed when truncated', async () => {
+      const noise = (page: number) =>
+        Array.from({ length: 50 }, (_, i) => ({
+          ...ghPr(1000 + page * 50 + i, `other-${page}-${i}`, 'main'),
+          state: 'closed',
+          mergedAt: null,
+          headSha: `other-sha-${page}-${i}`,
+        }));
+
+      // Page 1 has 50 unrelated closed PRs; feat-a is on page 2.
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command !== 'list_pull_requests') return null;
+        if (args.state === 'open') return [ghPr(12, 'feat-b', 'main'), ghPr(13, 'feat-c', 'feat-b')];
+        return args.page === 1 ? noise(1) : [merged(11, 'feat-a', 'feat-a-oid')];
+      };
+      const foundOnPage2 = await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok');
+      expect(foundOnPage2.success).to.be.true;
+      expect(foundOnPage2.data!.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'skip', 'main'],
+        ['feat-b', 'refresh', 'main'],
+        ['feat-c', 'refresh', 'feat-b'],
+      ]);
+
+      // Every page up to the pagination cap is full of unrelated closed PRs -> fail closed.
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command !== 'list_pull_requests') return null;
+        if (args.state === 'open') return [ghPr(12, 'feat-b', 'main'), ghPr(13, 'feat-c', 'feat-b')];
+        return noise(Number(args.page ?? 1));
+      };
+      const truncated = await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok');
+      expect(truncated.success).to.be.false;
+      expect(truncated.error?.message).to.contain('feat-a');
+    });
+
     it('stops rather than guess when the merged requests cannot be read', async () => {
       mockInvoke = async (_command, raw) => {
         if ((raw as { state?: string }).state === 'closed') throw 'rate limited';
