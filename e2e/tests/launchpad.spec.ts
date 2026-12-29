@@ -25,9 +25,13 @@ const account = (
   id, name, integrationType: config.type as MockIntegrationAccount['integrationType'], config,
   color: null, cachedUser: null, urlPatterns: [], isDefault: true,
 });
+// One per provider: the keyring mock answers for every key, so a provider without
+// an account would show up through its token from before accounts existed.
 const ACCOUNTS = [
   account('gh', 'Work', { type: 'github' }),
   account('gl', 'Home', { type: 'gitlab', instanceUrl: 'https://gitlab.com' }),
+  account('bb', 'Team', { type: 'bitbucket', workspace: 'team' }),
+  account('az', 'Corp', { type: 'azure-devops', organization: 'corp' }),
 ];
 const PROFILE = {
   id: 'p1', name: 'Default', gitName: 'Ada', gitEmail: 'ada@example.com', signingKey: null,
@@ -38,6 +42,8 @@ const CHECK_URL = 'https://gitlab.com/group/lib/-/pipelines/90';
 const MOCKS = {
   get_keyring_token: 'token',
   'plugin:shell|open': null,
+  get_bitbucket_launchpad: { items: [], warnings: [] },
+  get_ado_launchpad: { items: [], warnings: [] },
   get_github_launchpad: {
     items: [{
       url: REVIEW_URL, repository: 'octo/app', number: 7, title: 'Add retry to uploads',

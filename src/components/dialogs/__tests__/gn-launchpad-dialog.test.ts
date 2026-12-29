@@ -13,6 +13,7 @@ let calls: { command: string; args: Args }[] = [];
 
 import '../gn-launchpad-dialog.ts';
 import type { GnLaunchpadDialog } from '../gn-launchpad-dialog.ts';
+import { CredentialKeys } from '../../../services/credential.service.ts';
 import { unifiedProfileStore } from '../../../stores/unified-profile.store.ts';
 import type { IntegrationAccount, IntegrationConfig } from '../../../types/unified-profile.types.ts';
 
@@ -22,6 +23,11 @@ const account = (id: string, name: string, config: IntegrationConfig): Integrati
 });
 const GITHUB = account('gh', 'Work', { type: 'github' });
 const GITLAB = account('gl', 'Home', { type: 'gitlab', instanceUrl: 'https://gitlab.com' });
+
+/** Accounts are signed in; nothing is left from before accounts existed. */
+const LEGACY_KEYS: string[] = Object.values(CredentialKeys);
+const accountToken = ({ key }: Args) =>
+  LEGACY_KEYS.includes(String(key)) || String(key).endsWith('_oauth') ? null : 'token';
 
 const review = {
   url: 'https://github.com/octo/app/pull/1', repository: 'octo/app', number: 1,
@@ -53,7 +59,7 @@ describe('gn-launchpad-dialog', () => {
   beforeEach(() => {
     calls = [];
     handlers = {
-      get_keyring_token: ({ key }) => (String(key).endsWith('_oauth') ? null : 'token'),
+      get_keyring_token: accountToken,
       get_github_launchpad: ready(review),
       get_gitlab_launchpad: ready(failing),
     };
