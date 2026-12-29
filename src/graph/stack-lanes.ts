@@ -81,34 +81,95 @@ export function resolveStackLanes(
 
   for (const stack of stacks) {
     const lane: StackLane = { base: stack.base, segments: [], open: false };
-    // Walk stack.base ancestry once per stack (O(N)), then cache only the small
-    // per-branch delta above baseAncestry so each segment is bounded by stack.base
-    // plus its declared ancestor chain without rescanning shared history or
-    // letting unrelated siblings swallow each other's commits.
+    // Walk stack.base ancestry once per stack (O(V)), then index the declared
+    // stack tree with Euler-tour intervals (tin/tout) so ancestor checks are O(1)
+    // and each branch walk stops immediately at commits already owned by a
+    // declared ancestor (O(N) total across deep linear stacks while keeping
+    // cross-sibling merges isolated).
     const baseAncestry = new Set<string>();
     addAncestry(tips.get(stack.base), baseAncestry);
-    const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
-    const extraCache = new Map<string, Set<string>>();
-    const extraOf = (branchName: string): Set<string> => {
-      let set = extraCache.get(branchName);
-      if (!set) {
-        set = new Set<string>();
-        addAncestry(tips.get(branchName), set, baseAncestry);
-        extraCache.set(branchName, set);
+
+    const childrenOf = new Map<string, string[]>();
+    const branchSet = new Set(stack.branches.map((b) => b.name));
+    for (const b of stack.branches) {
+      const list = childrenOf.get(b.parent) ?? [];
+      list.push(b.name);
+      childrenOf.set(b.parent, list);
+    }
+
+    const tin = new Map<string, number>();
+    const tout = new Map<string, number>();
+    const preorder: string[] = [];
+    let clock = 0;
+    const visitTree = (root: string): void => {
+      const stackFrames: Array<{ name: string; entered: boolean }> = [
+        { name: root, entered: false },
+      ];
+      while (stackFrames.length > 0) {
+        const frame = stackFrames.pop()!;
+        if (frame.entered) {
+          tout.set(frame.name, clock);
+          continue;
+        }
+        if (tin.has(frame.name)) continue;
+        tin.set(frame.name, ++clock);
+        if (branchSet.has(frame.name)) preorder.push(frame.name);
+        stackFrames.push({ name: frame.name, entered: true });
+        const kids = childrenOf.get(frame.name);
+        if (kids) {
+          for (let i = kids.length - 1; i >= 0; i--) {
+            if (!tin.has(kids[i])) stackFrames.push({ name: kids[i], entered: false });
+          }
+        }
       }
-      return set;
     };
-    const inBound = (oid: string, parentName: string): boolean => {
-      if (baseAncestry.has(oid)) return true;
-      let cur: string | undefined = parentName;
-      const seen = new Set<string>();
-      while (cur !== undefined && cur !== stack.base && !seen.has(cur)) {
-        seen.add(cur);
-        if (extraOf(cur).has(oid)) return true;
-        cur = parentOf.get(cur);
+    visitTree(stack.base);
+    for (const b of stack.branches) {
+      if (!tin.has(b.name)) visitTree(b.name);
+    }
+
+    const isAncestor = (anc: string, desc: string): boolean => {
+      const aIn = tin.get(anc);
+      const aOut = tout.get(anc);
+      const dIn = tin.get(desc);
+      const dOut = tout.get(desc);
+      return (
+        aIn !== undefined &&
+        aOut !== undefined &&
+        dIn !== undefined &&
+        dOut !== undefined &&
+        aIn <= dIn &&
+        dOut <= aOut
+      );
+    };
+
+    // Map each commit above baseAncestry to the minimal set of branches that
+    // reach it without already having a declared ancestor in that set.
+    const ownersOf = new Map<string, string[]>();
+    const hasAncestorOwner = (oid: string, branch: string): boolean => {
+      const owners = ownersOf.get(oid);
+      if (!owners) return false;
+      for (const owner of owners) {
+        if (isAncestor(owner, branch)) return true;
       }
       return false;
     };
+    for (const branchName of preorder) {
+      const tip = tips.get(branchName);
+      if (tip === undefined) continue;
+      const pending = [tip];
+      while (pending.length > 0) {
+        const next = pending.pop()!;
+        if (baseAncestry.has(next) || hasAncestorOwner(next, branchName)) continue;
+        const owners = ownersOf.get(next);
+        if (owners) owners.push(branchName);
+        else ownersOf.set(next, [branchName]);
+        pending.push(...(commits.get(next)?.parentIds ?? []));
+      }
+    }
+
+    const inBound = (oid: string, parentName: string): boolean =>
+      baseAncestry.has(oid) || hasAncestorOwner(oid, parentName);
 
     for (const entry of stack.branches) {
       const tipOid = tips.get(entry.name);

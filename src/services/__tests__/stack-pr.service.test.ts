@@ -182,6 +182,53 @@ describe('stack pull requests', () => {
     expect(desc).to.contain('[!4](https://gl/mr/4) `feat-a`');
   });
 
+  it('does not drop a child merged into justMerged after justMerged landed, or when justMerged has no provider timestamp', async () => {
+    const closed = (
+      number: number,
+      headRef: string,
+      baseRef: string,
+      headSha: string,
+      mergedAt: string | null,
+    ) => ({ ...ghPr(number, headRef, baseRef), state: 'closed', headSha, mergedAt });
+
+    // Case 1: provider has feat-a merged at 10:00 and feat-b merged into feat-a at 11:00.
+    // Even with justMerged='feat-a' (retry at 12:00), feat-b must NOT be collapsed.
+    mockInvoke = async (command, raw) => {
+      const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+      if (command !== 'list_pull_requests') return null;
+      if (args.state === 'open') return [ghPr(3, 'feat-c', 'feat-b')];
+      return [
+        closed(1, 'feat-a', 'main', 'sha-a', '2026-01-01T10:00:00Z'),
+        closed(2, 'feat-b', 'feat-a', 'sha-b', '2026-01-01T11:00:00Z'),
+      ];
+    };
+    const planWithTs = (
+      await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok', 'feat-a')
+    ).data!;
+    expect(planWithTs.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+      ['feat-a', 'skip', 'main'],
+      ['feat-b', 'create', 'main'],
+      ['feat-c', 'refresh', 'feat-b'],
+    ]);
+
+    // Case 2: provider listing has not caught up yet (feat-a missing from closed list).
+    // Fail closed instead of synthesizing Date.now().
+    mockInvoke = async (command, raw) => {
+      const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+      if (command !== 'list_pull_requests') return null;
+      if (args.state === 'open') return [ghPr(3, 'feat-c', 'feat-b')];
+      return [closed(2, 'feat-b', 'feat-a', 'sha-b', '2026-01-01T09:00:00Z')];
+    };
+    const planWithoutTs = (
+      await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok', 'feat-a')
+    ).data!;
+    expect(planWithoutTs.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+      ['feat-a', 'skip', 'main'],
+      ['feat-b', 'create', 'main'],
+      ['feat-c', 'refresh', 'feat-b'],
+    ]);
+  });
+
   it('summarises a clean sync', () => {
     const s = summarizeStackSync([
       { branch: 'a', action: 'create', ok: true },

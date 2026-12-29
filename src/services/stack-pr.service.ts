@@ -104,12 +104,24 @@ async function findMergedBranches(
   if (!landed.success) return { success: false, error: landed.error };
   const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
   const mergedAtMs = new Map<string, number | null>();
-  if (justMerged) mergedAtMs.set(justMerged, Date.now());
   const parseMs = (iso?: string): number | null => {
     if (!iso) return null;
     const ms = Date.parse(iso);
     return Number.isNaN(ms) ? null : ms;
   };
+  if (justMerged) {
+    const justMergedTip = branches.get(justMerged)?.targetOid;
+    const justMergedParent = parentOf.get(justMerged) ?? stack.base;
+    const justMergedMatch = landed.data?.find(
+      (r) =>
+        !r.isCrossRepository &&
+        r.state === 'merged' &&
+        r.sourceBranch === justMerged &&
+        r.targetBranch === justMergedParent &&
+        (!justMergedTip || commitsMatch(r.headSha, justMergedTip)),
+    );
+    mergedAtMs.set(justMerged, parseMs(justMergedMatch?.mergedAt));
+  }
   const ancestorChain = (name: string): { effectiveBase: string; mergedAncestors: Set<string> } => {
     const mergedAncestors = new Set<string>();
     let parent = parentOf.get(name) ?? stack.base;

@@ -312,8 +312,17 @@ fn stash_entries(repo: &Repository) -> Result<Listing> {
     for (index, entry) in entries.iter_mut().enumerate() {
         entry.ref_name = Some(format!("stash@{{{index}}}"));
         entry.base_oid = None;
-        // Dropping a stash rewrites the log, so positions are not stable here
-        entry.id = format!("stash:{}:{}", entry.oid, entry.timestamp.unwrap_or(0));
+    }
+    // Count duplicate (oid, timestamp) occurrences from oldest to newest so
+    // every entry has a unique cursor ID that stays stable as new stashes are
+    // pushed onto the top of the reflog.
+    let mut seen: std::collections::HashMap<(String, i64), usize> =
+        std::collections::HashMap::new();
+    for entry in entries.iter_mut().rev() {
+        let ts = entry.timestamp.unwrap_or(0);
+        let occ = seen.entry((entry.oid.clone(), ts)).or_insert(0);
+        entry.id = format!("stash:{}:{ts}:{occ}", entry.oid);
+        *occ += 1;
     }
     let reflog = if entries.is_empty() {
         None

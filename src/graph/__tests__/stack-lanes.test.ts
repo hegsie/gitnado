@@ -267,6 +267,28 @@ describe('stack lanes', () => {
     expect(r2.stacks.mainlineOid).to.equal('mm');
   });
 
+  it('handles deep linear stacks in linear time without quadratic ancestry rescanning', () => {
+    const depth = 1000;
+    const specs: Array<[string, ...string[]]> = [];
+    const branchTips: Record<string, string> = { main: 'm0' };
+    const entries: Stack['branches'] = [];
+    for (let i = depth; i >= 1; i--) {
+      specs.push([`c${i}`, i === 1 ? 'm0' : `c${i - 1}`]);
+    }
+    specs.push(['m0']);
+    for (let i = 1; i <= depth; i++) {
+      const name = `b${i}`;
+      branchTips[name] = `c${i}`;
+      entries.push(entry(name, i === 1 ? 'main' : `b${i - 1}`));
+    }
+    const commits = history(...specs);
+    const { stacks } = layOut(commits, branchTips, [{ base: 'main', branches: entries }], 'main');
+    expect(stacks.lanes[0].segments).to.have.lengthOf(depth);
+    expect(stacks.lanes[0].segments[0].oids).to.deep.equal(['c1']);
+    expect(stacks.lanes[0].segments[depth - 1].oids).to.deep.equal([`c${depth}`]);
+    expect(stacks.claims.has('m0')).to.equal(false);
+  });
+
   it('finds the stack branch of a commit, or of a tip that adds nothing', () => {
     const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
     const { stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [linear]);

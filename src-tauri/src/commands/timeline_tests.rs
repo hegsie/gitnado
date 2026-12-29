@@ -362,6 +362,38 @@ async fn undo_entries_sort_newest_first_even_when_clock_moves_backward() {
 }
 
 #[tokio::test]
+async fn duplicate_same_second_stash_entries_paginate_without_looping() {
+    let t = TestRepo::with_initial_commit();
+    let repo = t.repo();
+    let head = repo.head().unwrap().target().unwrap();
+    let sig = git2::Signature::new("T", "t@example.com", &git2::Time::new(3_000, 0)).unwrap();
+    let mut log = repo.reflog("refs/stash").unwrap();
+    for i in 0..6 {
+        log.append(head, &sig, Some(&format!("dup stash {i}")))
+            .unwrap();
+    }
+    log.write().unwrap();
+
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = get_timeline_page(t.path_str(), TimelineSource::Stash, after, Some(2))
+            .await
+            .unwrap();
+        assert!(!page.entries.is_empty());
+        after = page.next_cursor;
+        seen.extend(page.entries);
+        if !page.has_more {
+            break;
+        }
+        assert!(seen.len() <= 6, "pagination looped on duplicate stash IDs");
+    }
+    assert_eq!(seen.len(), 6);
+    let unique_ids: std::collections::HashSet<&str> = seen.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(unique_ids.len(), 6);
+}
+
+#[tokio::test]
 async fn work_in_another_worktree_is_named_after_it() {
     let t = TestRepo::with_initial_commit();
     let repo = t.repo();

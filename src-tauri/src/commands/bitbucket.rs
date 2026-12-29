@@ -498,8 +498,6 @@ pub async fn list_bitbucket_pull_requests(
         state: String,
         author: ApiUser,
         created_on: String,
-        #[serde(default)]
-        updated_on: Option<String>,
         source: ApiBranch,
         destination: ApiBranch,
         links: ApiPrLinks,
@@ -592,7 +590,7 @@ pub async fn list_bitbucket_pull_requests(
                 url: pr.links.html.href,
                 head_sha: pr.source.commit.and_then(|c| c.hash),
                 is_cross_repository,
-                merged_at: pr.updated_on,
+                merged_at: None,
             }
         })
         .collect())
