@@ -74,6 +74,7 @@ export interface PullRequestSummary {
   headRef: string;
   headSha: string;
   baseRef: string;
+  isCrossRepository?: boolean;
   draft: boolean;
   mergeable: boolean | null;
   htmlUrl: string;
@@ -1032,6 +1033,7 @@ export interface PullRequestMergeInfo {
   sourceBranch: string;
   targetBranch: string;
   headSha: string;
+  baseSha?: string | null;
   /** The methods this repository allows, the default first. */
   methods: PullRequestMergeMethod[];
   /** Why it cannot be merged now. */
@@ -1043,6 +1045,7 @@ export interface PullRequestMergeInfo {
 /** What was confirmed; the backend refuses to merge anything else. */
 export interface ExpectedPullRequest {
   headSha: string;
+  baseSha?: string | null;
   sourceBranch: string;
   targetBranch: string;
 }

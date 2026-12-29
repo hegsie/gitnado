@@ -189,4 +189,28 @@ describe('gn-graph-canvas stacks', () => {
       expect(listed()).to.equal(null);
     }
   });
+
+  it('hasStackBranch + revealStackBranch disambiguate stacked branches sharing a tip commit', async () => {
+    refs = {
+      m2: [branchRef('main', true)],
+      a1: [branchRef('a'), branchRef('b')],
+    };
+    const el = await render('/test/shared-tip');
+    expect(el.hasStackBranch('a')).to.equal(true);
+    expect(el.hasStackBranch('b')).to.equal(true);
+    expect(el.hasStackBranch('main')).to.equal(false);
+
+    expect(el.revealStackBranch('b')).to.equal(true);
+    await el.updateComplete;
+    expect([selectedStep(el), listed()]).to.deep.equal(['b', 'b']);
+
+    expect(el.revealStackBranch('a')).to.equal(true);
+    await el.updateComplete;
+    expect([selectedStep(el), listed()]).to.deep.equal(['a', 'a']);
+
+    // Direct selectCommit by OID clears pickedStackBranch
+    el.selectCommit('m2');
+    await el.updateComplete;
+    expect(listed()).to.equal(null);
+  });
 });

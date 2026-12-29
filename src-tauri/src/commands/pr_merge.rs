@@ -64,6 +64,8 @@ pub struct PullRequestMergeInfo {
     pub source_branch: String,
     pub target_branch: String,
     pub head_sha: String,
+    #[serde(default)]
+    pub base_sha: Option<String>,
     /// The methods this repository allows, the default first.
     pub methods: Vec<MergeMethod>,
     /// Why it cannot be merged now. Empty when nothing the provider reports
@@ -78,6 +80,8 @@ pub struct PullRequestMergeInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ExpectedPullRequest {
     pub head_sha: String,
+    #[serde(default)]
+    pub base_sha: Option<String>,
     pub source_branch: String,
     pub target_branch: String,
 }
@@ -384,6 +388,7 @@ impl Host {
             source_branch: required(request, "/head/ref", label)?,
             target_branch: required(request, "/base/ref", label)?,
             head_sha,
+            base_sha: text(request, "/base/sha").map(str::to_string),
             methods,
             blockers,
             warnings,
@@ -479,6 +484,7 @@ impl Host {
             source_branch: required(request, "/source_branch", label)?,
             target_branch: required(request, "/target_branch", label)?,
             head_sha: required(request, "/sha", label)?,
+            base_sha: text(request, "/diff_refs/base_sha").map(str::to_string),
             methods,
             blockers,
             warnings,
@@ -543,6 +549,7 @@ impl Host {
             source_branch: required(request, "/source/branch/name", label)?,
             target_branch: required(request, "/destination/branch/name", label)?,
             head_sha: required(request, "/source/commit/hash", label)?,
+            base_sha: text(request, "/destination/commit/hash").map(str::to_string),
             methods,
             blockers,
             warnings,
@@ -621,6 +628,7 @@ impl Host {
             source_branch: branch("/sourceRefName")?,
             target_branch: branch("/targetRefName")?,
             head_sha: required(request, "/lastMergeSourceCommit/commitId", label)?,
+            base_sha: text(request, "/lastMergeTargetCommit/commitId").map(str::to_string),
             methods,
             blockers,
             warnings,
@@ -668,6 +676,14 @@ impl Host {
                 MergeStatus::Stale,
                 format!("New commits were pushed to {}", info.source_branch),
             ));
+        }
+        if let Some(expected_base) = expected.base_sha.as_deref().filter(|s| !s.is_empty()) {
+            if info.base_sha.as_deref() != Some(expected_base) {
+                return Ok(PullRequestMergeResult::new(
+                    MergeStatus::Stale,
+                    format!("New commits were pushed to {}", info.target_branch),
+                ));
+            }
         }
         if !info.blockers.is_empty() {
             return Ok(PullRequestMergeResult {
@@ -747,6 +763,13 @@ impl Host {
     }
 
     fn classify(&self, status: StatusCode, body: &Value) -> Sent {
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::NON_AUTHORITATIVE_INFORMATION
+        {
+            return Sent::Blocked(format!(
+                "{} authentication failed. Please reconnect your account.",
+                self.label()
+            ));
+        }
         if status.is_success() {
             return if self.state(body) == RequestState::Merged {
                 Sent::Merged

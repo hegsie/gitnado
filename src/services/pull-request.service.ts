@@ -73,6 +73,8 @@ export interface SidebarPullRequest {
   draft: boolean;
   /** Optional head commit SHA when provided by the hosting API. */
   headSha?: string;
+  /** True when the source branch lives in a fork rather than the target repo. */
+  isCrossRepository?: boolean;
   /** Optional normalized PR state ('open' | 'closed' | 'merged'). */
   state?: 'open' | 'closed' | 'merged';
   /**
@@ -376,6 +378,8 @@ export async function listOpenPullRequests(
           sourceBranch: pr.headRef,
           targetBranch: pr.baseRef,
           draft: pr.draft,
+          headSha: pr.headSha,
+          isCrossRepository: pr.isCrossRepository ?? false,
           // `mergeable` is null until GitHub finishes computing it; only an
           // explicit false is a real conflict signal.
           status: pr.mergeable === false ? 'Conflicts' : null,

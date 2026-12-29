@@ -3558,6 +3558,7 @@ export class GnGraphCanvas extends LitElement {
       return false;
     }
 
+    this.pickedStackBranch = '';
     this.saveClassic();
     // Update selection state first
     this.selectedNode = node;
@@ -3597,6 +3598,11 @@ export class GnGraphCanvas extends LitElement {
     commitsStore.getState().selectStackBranch(this.selectedStackBranch()?.segment.branch ?? null);
   }
 
+  /** Whether `branch` is a segment of any declared stack currently loaded. */
+  public hasStackBranch(branch: string): boolean {
+    return (this.stackLanes?.lanes ?? []).some((l) => l.segments.some((s) => s.branch === branch));
+  }
+
   /**
    * Select the tip of a stack branch. A reload that is running or about to
    * start may bring a newer tip, which is selected in turn unless the user has
@@ -3605,8 +3611,8 @@ export class GnGraphCanvas extends LitElement {
   public revealStackBranch(branch: string): boolean {
     const tip = this.stackLanes?.lanes.flatMap((l) => l.segments).find((s) => s.branch === branch)?.tipOid
       ?? this.branchTip(branch);
-    this.pickedStackBranch = branch;
     const found = tip !== undefined && (this.selectedNode?.oid === tip || this.selectCommit(tip, false));
+    this.pickedStackBranch = branch;
     this.pendingStackBranch = branch;
     if (found) this.publishStackSelection();
     this.requestUpdate();

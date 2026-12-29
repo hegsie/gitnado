@@ -254,4 +254,41 @@ describe('gn-stack-merge-dialog', () => {
     mockInvoke = (command, args) => (command === 'get_keyring_token' ? null : inner(command, args));
     expect(text(await open())).to.contain('Connect a GitHub account');
   });
+
+  it('matches abbreviated 12-char Bitbucket headSha without a false local-tip warning', async () => {
+    const fullOid = 'abcdef1234567890abcdef1234567890abcdef12';
+    const matchingBranches = new Map(BRANCHES);
+    matchingBranches.set('feat-a', { ...BRANCHES.get('feat-a')!, targetOid: fullOid });
+    respond.info = () => info({ headSha: 'abcdef123456', baseSha: '111111111111' });
+    const el = await fixture<GnStackMergeDialog>(html`<gn-stack-merge-dialog></gn-stack-merge-dialog>`);
+    await el.open({ repositoryPath: '/repo', stack: STACK, branches: matchingBranches, target: TARGETS.github });
+    await el.updateComplete;
+    expect($(el, '.notice.warning')).to.be.null;
+
+    // Differing 12-char hash still warns
+    respond.info = () => info({ headSha: '999999999999' });
+    const el2 = await fixture<GnStackMergeDialog>(html`<gn-stack-merge-dialog></gn-stack-merge-dialog>`);
+    await el2.open({ repositoryPath: '/repo', stack: STACK, branches: matchingBranches, target: TARGETS.github });
+    await el2.updateComplete;
+    expect($(el2, '.notice.warning')!.textContent).to.contain('not the commit being merged');
+  });
+
+  it('sends baseSha in expected state and does not bleed refusal after closing during reload', async () => {
+    respond.info = () => info({ baseSha: 'base-sha-1' });
+    respond.merge = () => ({ status: 'blocked', messages: ['Blocked by policy'] });
+    const el = await open();
+    let releaseReload: () => void = () => {};
+    respond.info = () => new Promise((r) => { releaseReload = () => r(info()); });
+    $(el, '.merge-btn')!.click();
+    await waitUntil(() => sent('merge').length === 1);
+    const mergeArgs = sent('merge')[0].args.expected as { baseSha?: string };
+    expect(mergeArgs.baseSha).to.equal('base-sha-1');
+
+    // Close dialog while post-failure reload is in flight
+    el.close();
+    await el.updateComplete;
+    releaseReload();
+    await new Promise((r) => setTimeout(r, 20));
+    expect($(el, '.notice.error')).to.be.null;
+  });
 });

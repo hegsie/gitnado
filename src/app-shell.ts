@@ -5017,6 +5017,9 @@ export class AppShell extends LitElement {
 
   private handleBranchSelected(e: CustomEvent<{ branch: Branch }>): void {
     const branch = e.detail.branch;
+    if (!branch.isRemote && this.graphCanvas?.hasStackBranch(branch.shorthand)) {
+      if (this.graphCanvas.revealStackBranch(branch.shorthand)) return;
+    }
     if (branch.targetOid) {
       this.revealCommitInGraph(branch.targetOid);
     }

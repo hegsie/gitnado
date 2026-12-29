@@ -28,6 +28,11 @@ const GITLAB: PullRequestProviderTarget = {
   itemNounTitle: 'Merge Requests', repoLabel: 'octo/gitnado',
   gitlab: { instanceUrl: 'https://gitlab.com', projectPath: 'octo/gitnado' } as PullRequestProviderTarget['gitlab'],
 };
+const BITBUCKET: PullRequestProviderTarget = {
+  provider: 'bitbucket', providerName: 'Bitbucket', itemNoun: 'pull request', itemNounPlural: 'pull requests',
+  itemNounTitle: 'Pull Requests', repoLabel: 'ws/gitnado',
+  bitbucket: { workspace: 'ws', repoSlug: 'gitnado' } as PullRequestProviderTarget['bitbucket'],
+};
 
 const entry = (name: string, parent: string, depth: number, parentMissing = false) => ({
   name, parent, depth, ahead: 1, behind: 0, isHead: false, parentMissing,
@@ -494,6 +499,47 @@ describe('stack pull requests', () => {
       const after = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok', 'feat-a')).data!;
       expect(after.map((s) => s.action)).to.deep.equal(['skip', 'retarget', 'create']);
       expect(withoutCreating(after, 'pull request')[2]).to.include({ action: 'skip', reason: 'it has no pull request yet' });
+    });
+
+    it('matches abbreviated 12-char Bitbucket merged hashes against 40-char local tips', async () => {
+      const fullOid = 'abcdef1234567890abcdef1234567890abcdef12';
+      const bbBranches = new Map(BRANCHES);
+      bbBranches.set('feat-a', { ...BRANCHES.get('feat-a')!, targetOid: fullOid });
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command === 'list_bitbucket_pull_requests') {
+          if (args.state === 'OPEN') {
+            return [{
+              id: 12, title: 'B', sourceBranch: 'feat-b', destinationBranch: 'feat-a',
+              url: 'https://bb/12', author: { username: 'a' },
+            }];
+          }
+          return [{
+            id: 11, title: 'A', sourceBranch: 'feat-a', destinationBranch: 'main',
+            url: 'https://bb/11', author: { username: 'a' }, headSha: 'abcdef123456',
+          }];
+        }
+        return null;
+      };
+      const plan = (await planStackPullRequests(STACK, bbBranches, BITBUCKET, 'tok')).data!;
+      expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'skip', 'main'],
+        ['feat-b', 'retarget', 'main'],
+        ['feat-c', 'create', 'feat-b'],
+      ]);
+    });
+
+    it('excludes cross-repository fork PRs when matching stack branches', async () => {
+      const forkPr = { ...ghPr(99, 'feat-a', 'main'), isCrossRepository: true };
+      const ownPr = { ...ghPr(11, 'feat-a', 'main'), isCrossRepository: false };
+      mockInvoke = listing([forkPr, ownPr], []);
+      const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(plan[0].existing?.number).to.equal(11);
+
+      mockInvoke = listing([forkPr], []);
+      const withoutOwn = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(withoutOwn[0].action).to.equal('create');
+      expect(withoutOwn[0].existing).to.be.undefined;
     });
   });
 });

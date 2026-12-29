@@ -432,24 +432,41 @@ impl Api {
         // turn it is has to be looked up
         let waiting = each(requests.iter().map(|request| async {
             let url = format!("{}/reviewers", self.gitlab_request_url(request));
-            // Older servers do not have this. Better a review too many
-            let Ok(reviewers) = self.get(&url).await else {
-                return true;
-            };
-            !items(&reviewers, "").iter().any(|r| {
-                r.pointer("/user/id") == Some(&user["id"])
-                    && matches!(
-                        text(r, "/state"),
-                        Some("reviewed" | "requested_changes" | "approved")
-                    )
-            })
+            match self.get(&url).await {
+                Ok(reviewers) => (
+                    !items(&reviewers, "").iter().any(|r| {
+                        r.pointer("/user/id") == Some(&user["id"])
+                            && matches!(
+                                text(r, "/state"),
+                                Some("reviewed" | "requested_changes" | "approved")
+                            )
+                    }),
+                    None,
+                ),
+                // Older servers do not have /reviewers (404). Better a review too many.
+                Err(e) if e.to_string().contains("404") => (true, None),
+                Err(e) => (true, Some(e)),
+            }
         }))
         .await;
-        for (request, waiting) in requests.iter().zip(waiting) {
+        let mut reviewer_errors = 0usize;
+        let mut first_reviewer_error = None;
+        for (request, (waiting, err)) in requests.iter().zip(waiting) {
+            if let Some(e) = err {
+                reviewer_errors += 1;
+                if first_reviewer_error.is_none() {
+                    first_reviewer_error = Some(e);
+                }
+            }
             if let Some(mut item) = gitlab_item(request).filter(|_| waiting) {
                 item.review_requested = true;
                 found.items.push(item);
             }
+        }
+        if let Some(err) = first_reviewer_error {
+            found.warnings.push(format!(
+                "Reviewer status not read ({reviewer_errors}): {err}"
+            ));
         }
         Ok(found)
     }
@@ -504,19 +521,58 @@ fn bitbucket_item(request: &Value) -> Option<LaunchpadItem> {
 
 impl Api {
     /// A Bitbucket listing; `path` already has a query string.
+    /// Follows Bitbucket's opaque `next` continuation URL while verifying it
+    /// stays on the same origin as `self.base`.
     async fn bitbucket_list(
         &self,
         path: &str,
         pagelen: usize,
         warnings: &mut Vec<String>,
     ) -> Result<Vec<Value>> {
-        self.list(
-            "/values",
-            |page| format!("{}/{path}&pagelen={pagelen}&page={}", self.base, page + 1),
-            |body, _| body["next"].is_string(),
-            warnings,
-        )
-        .await
+        let base_origin = reqwest::Url::parse(&self.base).ok();
+        let mut next_url = format!("{}/{path}&pagelen={pagelen}", self.base);
+        let mut all = Vec::new();
+        for page in 0..MAX_PAGES {
+            let body = match self.get(&next_url).await {
+                Ok(body) => body,
+                Err(e) if page > 0 => {
+                    warnings.push(format!("Only part of a long list could be read: {e}"));
+                    return Ok(all);
+                }
+                Err(e) => return Err(e),
+            };
+            let found = items(&body, "/values");
+            let count = found.len();
+            all.extend(found);
+            let Some(next) = text(&body, "/next").filter(|s| !s.is_empty()) else {
+                return Ok(all);
+            };
+            if count == 0 {
+                return Ok(all);
+            }
+            let Ok(parsed) = reqwest::Url::parse(next) else {
+                warnings.push("Bitbucket returned an invalid next page URL".to_string());
+                return Ok(all);
+            };
+            let same_origin = base_origin.as_ref().is_some_and(|origin| {
+                origin.scheme().eq_ignore_ascii_case(parsed.scheme())
+                    && origin
+                        .host_str()
+                        .zip(parsed.host_str())
+                        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && origin.port_or_known_default() == parsed.port_or_known_default()
+            });
+            if !same_origin {
+                warnings.push("Bitbucket returned a cross-origin next page URL".to_string());
+                return Ok(all);
+            }
+            next_url = next.to_string();
+        }
+        warnings.push(format!(
+            "Only the first {} entries of a long list were read",
+            all.len()
+        ));
+        Ok(all)
     }
 
     async fn bitbucket(&self, workspace: &str) -> Result<Launchpad> {
@@ -652,11 +708,15 @@ impl Api {
                     url: web_url(text(s, "/url")).unwrap_or_else(|| item.url.clone()),
                 })
                 .collect();
-            Ok(item)
+            Ok((item, warnings))
         }))
         .await;
-        found.items = split(checked, "Builds not read", &mut found.warnings);
-        found.items.retain(|item| !item.failing_checks.is_empty());
+        for (item, warnings) in split(checked, "Builds not read", &mut found.warnings) {
+            found.warnings.extend(warnings);
+            if !item.failing_checks.is_empty() {
+                found.items.push(item);
+            }
+        }
         Ok(found)
     }
 }
@@ -806,20 +866,28 @@ impl Api {
         let checked = each(requests.iter().map(|request| async move {
             let mut item = azure_item(root, request)?;
             Some(match self.azure_checks(root, request, &item.url).await {
-                Ok(checks) => {
+                Ok((checks, warnings)) => {
                     item.failing_checks = checks;
-                    Ok(item)
+                    Ok((item, warnings))
                 }
                 Err(e) => Err(e),
             })
         }))
         .await;
-        found.items = split(
+        for (item, warnings) in split(
             checked.into_iter().flatten().collect(),
             "Checks not read",
             &mut found.warnings,
-        );
-        found.items.retain(|item| !item.failing_checks.is_empty());
+        ) {
+            for warning in warnings {
+                if !found.warnings.contains(&warning) {
+                    found.warnings.push(warning);
+                }
+            }
+            if !item.failing_checks.is_empty() {
+                found.items.push(item);
+            }
+        }
         Ok(found)
     }
 
@@ -829,7 +897,7 @@ impl Api {
         root: &str,
         request: &Value,
         url: &str,
-    ) -> Result<Vec<FailingCheck>> {
+    ) -> Result<(Vec<FailingCheck>, Vec<String>)> {
         let project = string(request, "/repository/project/id");
         let number = &request["pullRequestId"];
         let artifact = format!("vstfs:///CodeReview/CodeReviewId/{project}/{number}");
@@ -842,26 +910,48 @@ impl Api {
             string(request, "/repository/id")
         );
         let (policies, statuses) = tokio::join!(self.get(&policies), self.get(&statuses));
-        let mut failing: Vec<FailingCheck> = items(&policies?, "/value")
-            .iter()
-            .filter(|p| {
-                text(p, "/configuration/type/id") == Some(ADO_BUILD_POLICY)
-                    && matches!(text(p, "/status"), Some("rejected" | "broken"))
-            })
-            .map(|p| FailingCheck {
-                name: text(p, "/configuration/settings/displayName")
-                    .filter(|n| !n.is_empty())
-                    .or(text(p, "/context/buildDefinitionName"))
-                    .unwrap_or("Build")
-                    .to_string(),
-                url: match p.pointer("/context/buildId").and_then(Value::as_u64) {
-                    Some(id) => format!("{root}/{project}/_build/results?buildId={id}"),
-                    None => url.to_string(),
-                },
-            })
-            .collect();
-        failing.extend(azure_failing_statuses(&items(&statuses?, "/value"), url));
-        Ok(failing)
+        let mut failing = Vec::new();
+        let mut warnings = Vec::new();
+        let mut policies_err = None;
+        match policies {
+            Ok(body) => {
+                failing.extend(
+                    items(&body, "/value")
+                        .iter()
+                        .filter(|p| {
+                            text(p, "/configuration/type/id") == Some(ADO_BUILD_POLICY)
+                                && matches!(text(p, "/status"), Some("rejected" | "broken"))
+                        })
+                        .map(|p| FailingCheck {
+                            name: text(p, "/configuration/settings/displayName")
+                                .filter(|n| !n.is_empty())
+                                .or(text(p, "/context/buildDefinitionName"))
+                                .unwrap_or("Build")
+                                .to_string(),
+                            url: match p.pointer("/context/buildId").and_then(Value::as_u64) {
+                                Some(id) => format!("{root}/{project}/_build/results?buildId={id}"),
+                                None => url.to_string(),
+                            },
+                        }),
+                );
+            }
+            Err(e) => policies_err = Some(e),
+        }
+        match statuses {
+            Ok(body) => {
+                failing.extend(azure_failing_statuses(&items(&body, "/value"), url));
+            }
+            Err(e) => {
+                if let Some(pe) = policies_err {
+                    return Err(pe);
+                }
+                warnings.push(format!("Commit statuses could not be read: {e}"));
+            }
+        }
+        if let Some(pe) = policies_err {
+            warnings.push(format!("Build policies could not be read: {pe}"));
+        }
+        Ok((failing, warnings))
     }
 }
 

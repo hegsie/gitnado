@@ -22,6 +22,7 @@ import {
 } from '../../services/pull-request.service.ts';
 import {
   bottomRequests,
+  commitsMatch,
   planStackPullRequests,
   summarizeStackSync,
   syncStackPullRequests,
@@ -293,7 +294,12 @@ export class GnStackMergeDialog extends LitElement {
         request.target,
         token,
         info.number,
-        { headSha: info.headSha, sourceBranch: info.sourceBranch, targetBranch: info.targetBranch },
+        {
+          headSha: info.headSha,
+          ...(info.baseSha ? { baseSha: info.baseSha } : {}),
+          sourceBranch: info.sourceBranch,
+          targetBranch: info.targetBranch,
+        },
         this.method,
       );
       const status = result.data?.status;
@@ -311,6 +317,7 @@ export class GnStackMergeDialog extends LitElement {
     // Whatever stopped it, what the user confirmed is out of date: read it
     // again and ask again. If the merge did land after all, that read shows it.
     await this.load();
+    if (!this.open || this.request !== request) return;
     if (this.info?.state === 'merged') return;
     this.refusal = refusal;
     this.refusalTitle = title;
@@ -379,7 +386,7 @@ export class GnStackMergeDialog extends LitElement {
     const busy = this.phase === 'merging';
     const warnings = [...info.warnings];
     const localTip = branches.get(info.sourceBranch)?.targetOid;
-    if (localTip && localTip !== info.headSha) {
+    if (localTip && !commitsMatch(localTip, info.headSha)) {
       warnings.push(`Your local ${info.sourceBranch} is not the commit being merged. Push or pull it first if it should be.`);
     }
     const dependents = this.dependents;

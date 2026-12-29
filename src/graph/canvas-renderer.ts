@@ -1207,7 +1207,8 @@ export class CanvasRenderer {
   /**
    * Render each declared stack as a band behind its lane, with a line above
    * every branch tip. The line is dashed, not only recolored, where a branch
-   * needs a restack or has lost its parent.
+   * needs a restack. Segments are grouped by lane so a stack whose lane
+   * relocated on an older page draws each band and boundary on its actual lane.
    */
   private renderStackBands(data: RenderData, column: GraphColumnLayout, scrollLeft: number): void {
     const { ctx, config, theme } = this;
@@ -1224,21 +1225,39 @@ export class CanvasRenderer {
       if (last < range.startRow || first > range.endRow) continue;
 
       const color = this.getBranchColor(stack.colorIndex);
-      const x = this.laneX(column, maxLane, drawn[0].lane, scrollLeft);
+      const laneBounds = new Map<number, { first: number; last: number }>();
+      for (const segment of drawn) {
+        const segFirst = segment.tipRow;
+        const segLast = segment.rows[segment.rows.length - 1];
+        const existing = laneBounds.get(segment.lane);
+        if (existing) {
+          existing.first = Math.min(existing.first, segFirst);
+          existing.last = Math.max(existing.last, segLast);
+        } else {
+          laneBounds.set(segment.lane, { first: segFirst, last: segLast });
+        }
+      }
+
       ctx.save();
       ctx.globalAlpha = 0.16;
       ctx.fillStyle = color;
-      ctx.fillRect(x - half, rowTop(first), config.laneWidth, (last - first + 1) * config.rowHeight);
+      for (const [lane, bounds] of laneBounds) {
+        const x = this.laneX(column, maxLane, lane, scrollLeft);
+        ctx.fillRect(
+          x - half,
+          rowTop(bounds.first),
+          config.laneWidth,
+          (bounds.last - bounds.first + 1) * config.rowHeight,
+        );
+      }
       ctx.restore();
 
       ctx.lineWidth = 2;
       for (const segment of drawn) {
         const stale = segment.status === 'needs-restack';
-        const orphan = segment.status === 'parent-missing';
-        ctx.strokeStyle = stale
-          ? theme.stackColors.needsRestack
-          : orphan ? theme.stackColors.parentMissing : color;
-        ctx.setLineDash(stale || orphan ? [3, 2] : []);
+        ctx.strokeStyle = stale ? theme.stackColors.needsRestack : color;
+        ctx.setLineDash(stale ? [3, 2] : []);
+        const x = this.laneX(column, maxLane, segment.lane, scrollLeft);
         const y = rowTop(segment.tipRow) + 1;
         ctx.beginPath();
         ctx.moveTo(x - half, y);

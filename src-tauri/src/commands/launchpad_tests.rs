@@ -337,16 +337,60 @@ async fn bitbucket_searches_every_workspace_and_repository() {
         .warnings
         .iter()
         .any(|w| w.contains("Workspaces not read (1)")));
+    // A cross-origin next URL is refused with a warning instead of followed
+    assert!(found
+        .warnings
+        .iter()
+        .any(|w| w.contains("cross-origin next page URL")));
     let pages = server.requests("GET /repositories/ws/app/pullrequests?q=");
-    assert!(
-        pages[1].0.ends_with("page=2"),
-        "the next page is asked for here"
-    );
+    assert_eq!(pages.len(), 1);
 
     // A configured workspace narrows it down
     let before = server.requests("GET /user/workspaces").len();
     api("Bitbucket", &server).bitbucket("ws").await.unwrap();
     assert_eq!(server.requests("GET /user/workspaces").len(), before);
+}
+
+#[tokio::test]
+async fn bitbucket_follows_same_origin_opaque_next_cursor() {
+    let _guard = no_policy();
+    let server = MockHttp::start_with(|base| {
+        vec![
+            (
+                "GET /repositories/ws?",
+                vec![(
+                    200,
+                    json!({ "values": [{ "full_name": "ws/app", "updated_on": "2026" }] }),
+                )],
+            ),
+            (
+                "GET /repositories/ws/app/pullrequests?cursor=opaque-abc-2",
+                vec![(200, json!({ "values": [bitbucket_pr(2)] }))],
+            ),
+            (
+                "GET /repositories/ws/app/pullrequests?q=",
+                vec![(
+                    200,
+                    json!({
+                        "values": [bitbucket_pr(1)],
+                        "next": format!("{base}/repositories/ws/app/pullrequests?cursor=opaque-abc-2"),
+                    }),
+                )],
+            ),
+        ]
+    });
+    let found = api("Bitbucket", &server)
+        .bitbucket_reviews(&["ws".to_string()], "{me}")
+        .await
+        .unwrap();
+    assert_eq!(numbers(&found), [1, 2]);
+    assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    assert_eq!(
+        server
+            .requests("GET /repositories/ws/app/pullrequests?cursor=opaque-abc-2")
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -500,6 +544,86 @@ async fn a_dead_token_is_told_apart() {
         .unwrap_err();
         assert!(matches!(err, GitnadoError::AuthenticationRequired), "{err}");
     }
+}
+
+#[tokio::test]
+async fn azure_partial_check_failure_preserves_failing_checks() {
+    let _guard = no_policy();
+    let pr = azure_pr(5, 0);
+    // Policies fail (500), statuses succeed with a failing check -> item is kept + warning emitted
+    let server = MockHttp::start(vec![
+        (
+            "GET /org/_apis/connectionData",
+            vec![(200, json!({ "authenticatedUser": { "id": "me" } }))],
+        ),
+        (
+            "GET /org/_apis/projects",
+            vec![(200, json!({ "value": [{ "id": "p1" }] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.reviewerId=me",
+            vec![(200, json!({ "value": [] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.creatorId=me",
+            vec![(200, json!({ "value": [pr] }))],
+        ),
+        (
+            "GET /org/p1/_apis/policy/evaluations",
+            vec![(500, json!({ "message": "policy svc down" }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/5/statuses",
+            vec![(
+                200,
+                json!({ "value": [
+                    { "id": 1, "state": "failed", "context": { "genre": "ci", "name": "tests" }, "targetUrl": "https://ci.test/5" }
+                ] }),
+            )],
+        ),
+    ]);
+    let found = api("Azure DevOps", &server).azure("org").await.unwrap();
+    assert_eq!(numbers(&found), [5]);
+    assert_eq!(
+        found.items[0].failing_checks,
+        [check("ci/tests", "https://ci.test/5")]
+    );
+    assert!(found
+        .warnings
+        .iter()
+        .any(|w| w.contains("Build policies could not be read")));
+}
+
+#[tokio::test]
+async fn gitlab_reviewer_rate_limit_emits_warning_while_keeping_review() {
+    let _guard = no_policy();
+    let mr = json!({
+        "iid": 9, "project_id": 1, "title": "Need review",
+        "web_url": "https://gitlab.com/g/p/-/merge_requests/9",
+        "references": { "full": "g/p!9" },
+        "author": { "username": "alice" }, "draft": false, "updated_at": "2026-01-01T00:00:00Z",
+    });
+    let server = MockHttp::start(vec![
+        ("GET /api/v4/user", vec![(200, json!({ "id": 7 }))]),
+        (
+            "GET /api/v4/merge_requests?state=opened&scope=all&reviewer_id=7",
+            vec![(200, json!([mr]))],
+        ),
+        (
+            "GET /api/v4/projects/1/merge_requests/9/reviewers",
+            vec![(429, json!({ "message": "too many requests" }))],
+        ),
+        (
+            "GET /api/v4/merge_requests?state=opened&scope=created_by_me",
+            vec![(200, json!([]))],
+        ),
+    ]);
+    let found = api("GitLab", &server).gitlab_reviews().await.unwrap();
+    assert_eq!(numbers(&found), [9]);
+    assert!(found
+        .warnings
+        .iter()
+        .any(|w| w.contains("Reviewer status not read (1)")));
 }
 
 #[tokio::test]

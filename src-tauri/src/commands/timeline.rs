@@ -190,28 +190,26 @@ fn other_worktrees(repo: &Repository, failed: &mut Vec<String>) -> Vec<Repositor
 fn reflog_entries(repo: &Repository) -> Result<Listing> {
     let mut failed = Vec::new();
     let mut entries = Vec::new();
-    let mut seen: HashSet<Movement> = undo_entries(repo)
+    // Only deduplicate a branch's log against HEAD movements (this worktree's
+    // HEAD in Undo and other worktrees' HEADs) so two distinct branches or
+    // worktrees that make the same move in the same second are both kept.
+    let mut head_movements: HashSet<Movement> = undo_entries(repo)
         .map(|(own, _)| own.iter().map(movement).collect())
         .unwrap_or_default();
-
-    let mut add =
-        |found: Result<Vec<TimelineEntry>>, name: &str, failed: &mut Vec<String>| match found {
-            Ok(found) => {
-                for entry in found {
-                    if seen.insert(movement(&entry)) {
-                        entries.push(entry);
-                    }
-                }
-            }
-            Err(e) => failed.push(format!("{name} ({e})")),
-        };
 
     for other in other_worktrees(repo, &mut failed) {
         let name = worktree_name(&other).unwrap_or_else(|| "worktree".to_string());
         // Folder names can repeat, administrative directories cannot
         let scope = format!("{}:", other.path().display());
-        let found = log_entries(&other, "HEAD", "HEAD", TimelineSource::Reflog, &scope);
-        add(found, &name, &mut failed);
+        match log_entries(&other, "HEAD", "HEAD", TimelineSource::Reflog, &scope) {
+            Ok(found) => {
+                for entry in found {
+                    head_movements.insert(movement(&entry));
+                    entries.push(entry);
+                }
+            }
+            Err(e) => failed.push(format!("{name} ({e})")),
+        }
     }
 
     // By name rather than by reference: a branch pointing at a missing object
@@ -229,8 +227,16 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
         else {
             continue;
         };
-        let found = log_entries(repo, name, label, TimelineSource::Reflog, "");
-        add(found, label, &mut failed);
+        match log_entries(repo, name, label, TimelineSource::Reflog, "") {
+            Ok(found) => {
+                for entry in found {
+                    if !head_movements.contains(&movement(&entry)) {
+                        entries.push(entry);
+                    }
+                }
+            }
+            Err(e) => failed.push(format!("{label} ({e})")),
+        }
     }
 
     // Stable: entries of one log that share a second keep the log's order
@@ -389,8 +395,11 @@ fn trees_of<'r>(
                 None => Ok(Err(gone(base))),
             },
             // The first commit of a repository is the one creation that does
-            // have an earlier state: nothing
-            None if super::diff::comparison::is_root(&commit) => Ok(Ok(vec![(None, tree)])),
+            // have an earlier state: nothing (only on HEAD/Undo, not when
+            // another ref is created pointing at that root commit)
+            None if source == TimelineSource::Undo && super::diff::comparison::is_root(&commit) => {
+                Ok(Ok(vec![(None, tree)]))
+            }
             None => Ok(Err(
                 "This is the first record of this ref, so there is no earlier state to compare with."
                     .to_string(),

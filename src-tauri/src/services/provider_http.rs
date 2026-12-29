@@ -20,13 +20,40 @@ pub fn ensure_url_allowed(url: &str) -> Result<()> {
     crate::services::security::guard_url(url)
 }
 
+fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn guarded_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        if let Some(origin) = attempt.previous().first() {
+            if !same_origin(origin, attempt.url()) {
+                return attempt.error("cross-origin redirect blocked");
+            }
+        }
+        if let Err(err) = ensure_url_allowed(attempt.url().as_str()) {
+            return attempt.error(err);
+        }
+        attempt.follow()
+    })
+}
+
 /// Construct a configured `reqwest::Client` with the standard provider
-/// timeout (`DEFAULT_PROVIDER_TIMEOUT_SECS`) and user agent
-/// (`DEFAULT_PROVIDER_USER_AGENT`).
+/// timeout (`DEFAULT_PROVIDER_TIMEOUT_SECS`), user agent
+/// (`DEFAULT_PROVIDER_USER_AGENT`), and a redirect policy that enforces the
+/// host allowlist and blocks cross-origin credential forwarding.
 pub fn build_provider_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(DEFAULT_PROVIDER_TIMEOUT_SECS))
         .user_agent(DEFAULT_PROVIDER_USER_AGENT)
+        .redirect(guarded_redirect_policy())
         .build()
         .map_err(|e| GitnadoError::OperationFailed(format!("Failed to build HTTP client: {}", e)))
 }
@@ -76,6 +103,7 @@ pub async fn send_json(
     serde_json::Value,
 )> {
     let client = build_guarded_provider_http_client(base)?;
+    ensure_url_allowed(url)?;
     let attempt = |header: &'static str, value: String| {
         let mut request = client.request(method.clone(), url).header(header, value);
         if matches!(auth, Auth::GitHub(_)) {
@@ -247,6 +275,7 @@ mod tests {
 
     #[test]
     fn test_build_provider_http_client_succeeds() {
+        let _guard = crate::services::security::test_support::no_policy();
         let client = build_provider_http_client();
         assert!(client.is_ok());
     }
@@ -358,5 +387,32 @@ mod tests {
             true,
         );
         assert!(matches!(ado_203, GitnadoError::AuthenticationRequired));
+    }
+
+    #[tokio::test]
+    async fn test_send_json_blocks_non_allowlisted_request_url() {
+        let _guard = test_support::allowlist(&["allowed.example.com"]);
+        let err = send_json(
+            "GitLab",
+            "https://allowed.example.com",
+            &Auth::GitLab("tok".into()),
+            reqwest::Method::GET,
+            "https://other.example.com/api/v4/user",
+            None,
+        )
+        .await
+        .expect_err("non-allowlisted target URL must be rejected");
+        assert!(matches!(err, GitnadoError::NetworkBlocked(_)));
+    }
+
+    #[test]
+    fn test_same_origin_checks_scheme_host_and_port() {
+        let a = reqwest::Url::parse("https://gitlab.example.com/api/v4/user").unwrap();
+        let b = reqwest::Url::parse("https://GITLAB.EXAMPLE.COM:443/api/v4/projects").unwrap();
+        let c = reqwest::Url::parse("https://other.example.com/api/v4/user").unwrap();
+        let d = reqwest::Url::parse("http://gitlab.example.com/api/v4/user").unwrap();
+        assert!(same_origin(&a, &b));
+        assert!(!same_origin(&a, &c));
+        assert!(!same_origin(&a, &d));
     }
 }

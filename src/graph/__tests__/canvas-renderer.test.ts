@@ -1035,4 +1035,39 @@ describe('CanvasRenderer stack bands', () => {
     expect(boundaries.filter((b) => b === 'dashed')).to.have.length(1);
     renderer.destroy();
   });
+
+  it('draws separate bands and boundaries on each segment lane when a stack relocates lanes', () => {
+    const renderer = makeRenderer();
+    const { ctx } = renderer as unknown as { ctx: CanvasRenderingContext2D };
+    const bandXs: number[] = [];
+    const fillRect = ctx.fillRect.bind(ctx);
+    ctx.fillRect = (x, y, w, h) => {
+      if (Math.abs(ctx.globalAlpha - 0.16) < 0.01) bandXs.push(x);
+      fillRect(x, y, w, h);
+    };
+    renderer.render({
+      nodes: [],
+      edges: [],
+      range: { startRow: 0, endRow: 9, startLane: 0, endLane: 3 },
+      offsetX: 20,
+      offsetY: 20,
+      scrollLeft: 0,
+      refsByCommit: {},
+      authorEmails: {},
+      maxLane: 3,
+      stacks: [
+        {
+          base: 'main',
+          colorIndex: 1,
+          segments: [
+            { branch: 'a', parent: 'main', lane: 1, tipOid: 'a1', status: 'current', tipRow: 3, rows: [3, 4] },
+            { branch: 'b', parent: 'a', lane: 2, tipOid: 'b1', status: 'current', tipRow: 1, rows: [1, 2] },
+          ],
+        },
+      ],
+    });
+    expect(bandXs).to.have.length(2);
+    expect(bandXs[0]).to.not.equal(bandXs[1]);
+    renderer.destroy();
+  });
 });

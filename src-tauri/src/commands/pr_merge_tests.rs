@@ -5,6 +5,7 @@ use crate::test_utils::MockHttp;
 fn expected() -> ExpectedPullRequest {
     ExpectedPullRequest {
         head_sha: "head1".into(),
+        base_sha: None,
         source_branch: "feat-a".into(),
         target_branch: "main".into(),
     }
@@ -545,4 +546,161 @@ async fn offline_mode_refuses_every_provider() {
     for error in errors {
         assert!(matches!(error, GitnadoError::NetworkBlocked(_)), "{error}");
     }
+}
+
+#[tokio::test]
+async fn stale_target_base_sha_stops_merge_for_all_providers() {
+    let _guard = no_policy();
+    let old_base = "1".repeat(40);
+    let new_base = "2".repeat(40);
+    let full_head = "a".repeat(40);
+    let bb_head = "abcdef123456";
+    let bb_old_base = "111111111111";
+    let bb_new_base = "222222222222";
+
+    // GitHub
+    let gh_server = MockHttp::start(vec![
+        (
+            GH_PR,
+            vec![(
+                200,
+                github_pr(json!({
+                    "head": { "ref": "feat-a", "sha": full_head },
+                    "base": { "ref": "main", "sha": new_base },
+                })),
+            )],
+        ),
+        (GH_REPO, vec![(200, json!({ "allow_merge_commit": true }))]),
+    ]);
+    let res = github(&gh_server)
+        .merge(
+            7,
+            &ExpectedPullRequest {
+                head_sha: full_head.clone(),
+                base_sha: Some(old_base.clone()),
+                source_branch: "feat-a".into(),
+                target_branch: "main".into(),
+            },
+            "merge",
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, MergeStatus::Stale);
+    assert!(res.messages[0].contains("main"));
+    assert!(gh_server.requests(GH_MERGE).is_empty());
+
+    // GitLab
+    let gl_server = MockHttp::start(vec![
+        (
+            GL_MR,
+            vec![(
+                200,
+                gitlab_mr(json!({
+                    "sha": full_head,
+                    "diff_refs": { "base_sha": new_base },
+                })),
+            )],
+        ),
+        (GL_PROJECT, vec![(200, json!({ "merge_method": "merge" }))]),
+    ]);
+    let res = gitlab(&gl_server)
+        .merge(
+            7,
+            &ExpectedPullRequest {
+                head_sha: full_head.clone(),
+                base_sha: Some(old_base.clone()),
+                source_branch: "feat-a".into(),
+                target_branch: "main".into(),
+            },
+            "merge",
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, MergeStatus::Stale);
+    assert!(gl_server.requests(GL_MERGE).is_empty());
+
+    // Bitbucket (12-char abbreviated hashes)
+    let bb_server = MockHttp::start(vec![
+        (
+            BB_PR,
+            vec![(
+                200,
+                bitbucket_pr(json!({
+                    "source": { "branch": { "name": "feat-a" }, "commit": { "hash": bb_head } },
+                    "destination": {
+                        "branch": {
+                            "name": "main",
+                            "merge_strategies": ["merge_commit", "squash"],
+                            "default_merge_strategy": "squash",
+                        },
+                        "commit": { "hash": bb_new_base },
+                    },
+                })),
+            )],
+        ),
+        (BB_STATUSES, vec![(200, json!({ "values": [] }))]),
+    ]);
+    let res = bitbucket(&bb_server)
+        .merge(
+            7,
+            &ExpectedPullRequest {
+                head_sha: bb_head.into(),
+                base_sha: Some(bb_old_base.into()),
+                source_branch: "feat-a".into(),
+                target_branch: "main".into(),
+            },
+            "squash",
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, MergeStatus::Stale);
+    assert!(bb_server.requests(BB_MERGE).is_empty());
+
+    // Azure DevOps
+    let ado_server = MockHttp::start(vec![
+        (
+            ADO_PR,
+            vec![(
+                200,
+                azure_pr(json!({
+                    "lastMergeSourceCommit": { "commitId": full_head },
+                    "lastMergeTargetCommit": { "commitId": new_base },
+                })),
+            )],
+        ),
+        (ADO_POLICY, vec![(200, json!({ "value": [] }))]),
+    ]);
+    let res = azure(&ado_server)
+        .merge(
+            7,
+            &ExpectedPullRequest {
+                head_sha: full_head,
+                base_sha: Some(old_base),
+                source_branch: "feat-a".into(),
+                target_branch: "main".into(),
+            },
+            "noFastForward",
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, MergeStatus::Stale);
+    assert!(ado_server.requests(ADO_MERGE).is_empty());
+}
+
+#[tokio::test]
+async fn azure_203_signin_page_is_blocked_immediately_without_polling() {
+    let _guard = no_policy();
+    let server = MockHttp::start(vec![
+        (ADO_PR, vec![(200, azure_pr(json!({})))]),
+        (ADO_POLICY, vec![(200, json!({ "value": [] }))]),
+        (ADO_MERGE, vec![(203, Value::Null)]),
+    ]);
+    let result = azure(&server)
+        .merge(7, &expected(), "noFastForward")
+        .await
+        .unwrap();
+    assert_eq!(result.status, MergeStatus::Blocked);
+    assert!(result.messages[0].contains("authentication failed"));
+    // Must not have polled ADO_PR again after the 203 response
+    assert_eq!(server.requests(ADO_PR).len(), 1);
 }

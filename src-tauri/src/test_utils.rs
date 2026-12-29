@@ -603,10 +603,15 @@ type MockRoute = (&'static str, Vec<(u16, serde_json::Value)>);
 
 impl MockHttp {
     pub fn start(routes: Vec<MockRoute>) -> Self {
+        Self::start_with(move |_| routes)
+    }
+
+    pub fn start_with(build: impl FnOnce(&str) -> Vec<MockRoute>) -> Self {
         use std::io::{BufRead, BufReader, Read, Write};
 
         let listener = std::net::TcpListener::bind(("127.0.0.1", reserve_test_port())).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let routes = build(&url);
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = requests.clone();
         // Detached: it blocks in `accept` until the test process ends.

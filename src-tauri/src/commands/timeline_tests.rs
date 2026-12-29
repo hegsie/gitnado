@@ -404,3 +404,64 @@ async fn a_file_the_entry_does_not_touch_has_no_patch() {
     .unwrap();
     assert!(diff.is_none());
 }
+
+#[tokio::test]
+async fn branch_created_at_root_commit_has_no_diff() {
+    let t = TestRepo::with_initial_commit();
+    let repo = t.repo();
+    let root = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.branch("feature", &root, false).unwrap();
+
+    let reflog = all_of(t.path_str(), TimelineSource::Reflog).await;
+    let entry = reflog
+        .iter()
+        .find(|e| e.ref_name.as_deref() == Some("feature"))
+        .expect("feature branch creation reflog entry");
+    assert!(entry.base_oid.is_none());
+
+    let preview = get_timeline_preview(
+        t.path_str(),
+        TimelineSource::Reflog,
+        entry.oid.clone(),
+        entry.base_oid.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(preview.files.is_empty());
+    assert!(preview
+        .unavailable
+        .as_deref()
+        .is_some_and(|m| m.contains("first record of this ref")));
+}
+
+#[tokio::test]
+async fn distinct_branches_with_same_movement_are_both_kept() {
+    let t = TestRepo::with_initial_commit();
+    let c1 = t.repo().head().unwrap().peel_to_commit().unwrap().id();
+    t.create_commit("second", &[("b.txt", "two")]);
+    let c2 = t.repo().head().unwrap().peel_to_commit().unwrap().id();
+    let repo = t.repo();
+    let sig = repo.signature().unwrap();
+    let commit1 = repo.find_commit(c1).unwrap();
+    let commit2 = repo.find_commit(c2).unwrap();
+
+    // Two distinct branches both move from c2 -> c1 with the same message in the same second
+    repo.branch("branch-a", &commit2, false).unwrap();
+    repo.branch("branch-b", &commit2, false).unwrap();
+    repo.reference("refs/heads/branch-a", c1, true, "reset: moving to c1")
+        .unwrap();
+    repo.reference("refs/heads/branch-b", c1, true, "reset: moving to c1")
+        .unwrap();
+    let _ = (&sig, &commit1);
+
+    let reflog = all_of(t.path_str(), TimelineSource::Reflog).await;
+    let c1_hex = c1.to_string();
+    let c2_hex = c2.to_string();
+    let resets: Vec<_> = reflog
+        .iter()
+        .filter(|e| e.base_oid.as_deref() == Some(c2_hex.as_str()) && e.oid == c1_hex)
+        .filter_map(|e| e.ref_name.as_deref())
+        .collect();
+    assert!(resets.contains(&"branch-a"), "missing branch-a: {resets:?}");
+    assert!(resets.contains(&"branch-b"), "missing branch-b: {resets:?}");
+}

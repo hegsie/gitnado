@@ -1582,6 +1582,7 @@ pub async fn list_ado_organizations(token: Option<String>) -> Result<Vec<AdoOrga
     // Step 1: Resolve the member id via the org-less profile endpoint.
     let profile_url =
         "https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1";
+    provider_http::ensure_url_allowed(profile_url)?;
     debug!("Requesting: {}", profile_url);
 
     let profile_response = client

@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { setupOpenRepository } from '../fixtures/tauri-mock';
 import {
+  getCapturedCommands,
   injectCommandError,
   openViaCommandPalette,
   startCommandCaptureWithMocks,
@@ -60,6 +61,14 @@ test.describe('Operation timeline', () => {
     await expect(dialog(page).locator('.line.addition')).toHaveText('+after');
     // Looking is all there is to do here
     await expect(dialog(page).getByRole('button', { name: /restore|reset to|undo this/i })).toHaveCount(0);
+    const invoked = (await getCapturedCommands(page)).map((c) => c.command);
+    expect(invoked).toContain('get_timeline_page');
+    expect(invoked).toContain('get_timeline_preview');
+    expect(invoked).toContain('get_timeline_file_diff');
+    const mutating = invoked.filter(
+      (cmd) => /^(reset|checkout|restore|revert|stash_apply|stash_pop|stash_drop|undo|redo|commit|rebase|merge|cherry_pick)/i.test(cmd),
+    );
+    expect(mutating).toEqual([]);
 
     await page.keyboard.press('Escape');
     await expect(dialog(page).locator('.entry-btn')).toHaveCount(0);

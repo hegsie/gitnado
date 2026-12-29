@@ -41,6 +41,23 @@ export interface StackPrStep {
 /** How many recently landed requests are searched for a branch without one. */
 const MERGED_LOOKUP_SIZE = 50;
 
+/** Minimum length for an abbreviated commit SHA (Bitbucket returns 12-char hashes). */
+const MIN_SHORT_SHA_LEN = 12;
+
+/**
+ * Compare two commit SHAs, accepting a prefix match when one side is an
+ * abbreviated hash of at least 12 characters (as Bitbucket returns).
+ */
+export function commitsMatch(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const left = a.toLowerCase();
+  const right = b.toLowerCase();
+  if (left === right) return true;
+  const shorter = left.length < right.length ? left : right;
+  const longer = left.length < right.length ? right : left;
+  return shorter.length >= MIN_SHORT_SHA_LEN && longer.startsWith(shorter);
+}
+
 export interface StackPrOutcome {
   branch: string;
   action: StackPrAction;
@@ -71,7 +88,16 @@ async function findMergedBranches(
   if (!landed.success) return { success: false, error: landed.error };
   for (const entry of unknown) {
     const tip = branches.get(entry.name)?.targetOid;
-    if (tip && landed.data?.some((r) => r.state === 'merged' && r.sourceBranch === entry.name && r.headSha === tip)) {
+    if (
+      tip &&
+      landed.data?.some(
+        (r) =>
+          !r.isCrossRepository &&
+          r.state === 'merged' &&
+          r.sourceBranch === entry.name &&
+          commitsMatch(r.headSha, tip),
+      )
+    ) {
       merged.add(entry.name);
     }
   }
@@ -93,7 +119,9 @@ export async function planStackPullRequests(
 ): Promise<CommandResult<StackPrStep[]>> {
   const open = await listOpenPullRequests(target, token, 100, true);
   if (!open.success) return { success: false, error: open.error };
-  const requests = (open.data ?? []).filter((r) => r.sourceBranch !== justMerged);
+  const requests = (open.data ?? []).filter(
+    (r) => !r.isCrossRepository && r.sourceBranch !== justMerged,
+  );
 
   const landed = await findMergedBranches(stack, branches, requests, target, token);
   if (!landed.success) return { success: false, error: landed.error };
@@ -114,7 +142,11 @@ export async function planStackPullRequests(
     if (entry.parentMissing) return skip(`its parent ${entry.parent} no longer exists`);
     if (skipped.has(entry.parent)) return skip(`${entry.parent} below it has no ${target.itemNoun}`);
     if (!branches.get(entry.name)?.upstream) return skip('it has not been pushed yet');
-    const existing = requests.find((r) => r.sourceBranch === entry.name);
+    const matches = requests.filter((r) => r.sourceBranch === entry.name);
+    if (matches.length > 1) {
+      return skip(`multiple open ${target.itemNoun}s exist for ${entry.name}`);
+    }
+    const existing = matches[0];
     if (!existing) return { branch: entry.name, base: entry.parent, action: 'create' };
     return {
       branch: entry.name,
