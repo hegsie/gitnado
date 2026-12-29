@@ -158,11 +158,12 @@ async function findMergedBranches(
           if (r.targetBranch === effectiveBase) return true;
           if (!mergedAncestors.has(r.targetBranch)) return false;
           // Top-down merge into an ancestor that later landed: require the child
-          // to have merged no later than that ancestor so work merged into an
-          // already-landed stale branch is never falsely dropped from the stack.
+          // to have merged strictly earlier than that ancestor (failing closed on
+          // same-second ties since providers like GitHub report second precision)
+          // so work merged into an already-landed stale branch is never dropped.
           const childMs = parseMs(r.mergedAt);
           const ancMs = mergedAtMs.get(r.targetBranch) ?? null;
-          return childMs !== null && ancMs !== null && childMs <= ancMs;
+          return childMs !== null && ancMs !== null && childMs < ancMs;
         })
       : undefined;
     if (match) {

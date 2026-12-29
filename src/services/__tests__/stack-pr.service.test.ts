@@ -272,6 +272,33 @@ describe('stack pull requests', () => {
     ]);
   });
 
+  it('fails closed on same-second merge timestamps so work merged into a stale parent is never dropped', async () => {
+    const stack3: Stack = {
+      base: 'main',
+      branches: [
+        entry('feat-a', 'main', 1),
+        entry('feat-b', 'feat-a', 2),
+        entry('feat-c', 'feat-b', 3),
+      ],
+    };
+    const sameSecond = '2026-01-01T10:00:00Z';
+    mockInvoke = async (command, raw) => {
+      const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+      if (command !== 'list_pull_requests') return null;
+      if (args.state === 'open') return [ghPr(3, 'feat-c', 'feat-b')];
+      return [
+        { ...ghPr(1, 'feat-a', 'main'), state: 'closed', headSha: 'feat-a-oid', mergedAt: sameSecond },
+        { ...ghPr(2, 'feat-b', 'feat-a'), state: 'closed', headSha: 'feat-b-oid', mergedAt: sameSecond },
+      ];
+    };
+    const plan = (await planStackPullRequests(stack3, BRANCHES, GITHUB, 'tok')).data!;
+    expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+      ['feat-a', 'skip', 'main'],
+      ['feat-b', 'create', 'main'],
+      ['feat-c', 'refresh', 'feat-b'],
+    ]);
+  });
+
   it('summarises a clean sync', () => {
     const s = summarizeStackSync([
       { branch: 'a', action: 'create', ok: true },

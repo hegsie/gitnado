@@ -98,7 +98,7 @@ export function resolveStackLanes(
     }
 
     const tin = new Map<string, number>();
-    const tout = new Map<string, number>();
+    const toutByTin: number[] = [0];
     const preorder: string[] = [];
     let clock = 0;
     const visitTree = (root: string): void => {
@@ -108,11 +108,13 @@ export function resolveStackLanes(
       while (stackFrames.length > 0) {
         const frame = stackFrames.pop()!;
         if (frame.entered) {
-          tout.set(frame.name, clock);
+          toutByTin[tin.get(frame.name)!] = clock;
           continue;
         }
         if (tin.has(frame.name)) continue;
-        tin.set(frame.name, ++clock);
+        const entryTime = ++clock;
+        tin.set(frame.name, entryTime);
+        toutByTin[entryTime] = entryTime;
         if (branchSet.has(frame.name)) preorder.push(frame.name);
         stackFrames.push({ name: frame.name, entered: true });
         const kids = childrenOf.get(frame.name);
@@ -128,24 +130,8 @@ export function resolveStackLanes(
       if (!tin.has(b.name)) visitTree(b.name);
     }
 
-    const isAncestor = (anc: string, desc: string): boolean => {
-      const aIn = tin.get(anc);
-      const aOut = tout.get(anc);
-      const dIn = tin.get(desc);
-      const dOut = tout.get(desc);
-      return (
-        aIn !== undefined &&
-        aOut !== undefined &&
-        dIn !== undefined &&
-        dOut !== undefined &&
-        aIn <= dIn &&
-        dOut <= aOut
-      );
-    };
-
     // Only branches that act as a declared parent (or ancestor of one) can ever
-    // bound a segment walk. Skipping leaf branches avoids walking shared history
-    // across wide sibling fans (e.g. many siblings stacked directly on base).
+    // bound a segment walk.
     const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
     const neededParents = new Set<string>();
     for (const b of stack.branches) {
@@ -157,31 +143,115 @@ export function resolveStackLanes(
       }
     }
 
-    // Map each commit above baseAncestry to the minimal set of needed parent
-    // branches that reach it without already having a declared ancestor in that set.
-    const ownersOf = new Map<string, string[]>();
-    const hasAncestorOwner = (oid: string, branch: string): boolean => {
-      const owners = ownersOf.get(oid);
-      if (!owners) return false;
-      for (const owner of owners) {
-        if (isAncestor(owner, branch)) return true;
+    // Merge two sorted, pairwise-disjoint minimal Euler-tour tin arrays in O(|a| + |b|).
+    const mergeMinimalOwners = (a: number[], b: number[]): number[] => {
+      if (a === b) return a;
+      const merged: number[] = [];
+      let i = 0;
+      let j = 0;
+      while (i < a.length || j < b.length) {
+        let nextTin: number;
+        if (j >= b.length || (i < a.length && a[i] < b[j])) {
+          nextTin = a[i++];
+        } else if (i >= a.length || b[j] < a[i]) {
+          nextTin = b[j++];
+        } else {
+          nextTin = a[i++];
+          j++;
+        }
+        const last = merged[merged.length - 1];
+        if (last !== undefined && toutByTin[last] >= toutByTin[nextTin]) continue;
+        merged.push(nextTin);
       }
-      return false;
+      return merged;
     };
+
+    // Map each commit reachable from neededParents (above baseAncestry) to its
+    // minimal sorted Euler-tour owner set in a single topological DAG pass so
+    // shared chains reuse the same array reference in O(1) per commit.
+    const ownersOf = new Map<string, number[]>();
+    const reachable = new Set<string>();
+    const inDegree = new Map<string, number>();
+    const bfsQueue: string[] = [];
+
     for (const branchName of preorder) {
       if (!neededParents.has(branchName)) continue;
       const tip = tips.get(branchName);
-      if (tip === undefined) continue;
-      const pending = [tip];
-      while (pending.length > 0) {
-        const next = pending.pop()!;
-        if (baseAncestry.has(next) || hasAncestorOwner(next, branchName)) continue;
-        const owners = ownersOf.get(next);
-        if (owners) owners.push(branchName);
-        else ownersOf.set(next, [branchName]);
-        pending.push(...(commits.get(next)?.parentIds ?? []));
+      const bTin = tin.get(branchName);
+      if (tip === undefined || bTin === undefined || baseAncestry.has(tip)) continue;
+      const existing = ownersOf.get(tip);
+      if (!existing) {
+        ownersOf.set(tip, [bTin]);
+      } else {
+        const last = existing[existing.length - 1];
+        if (toutByTin[last] < toutByTin[bTin]) existing.push(bTin);
+      }
+      if (!reachable.has(tip)) {
+        reachable.add(tip);
+        inDegree.set(tip, 0);
+        bfsQueue.push(tip);
       }
     }
+
+    for (let head = 0; head < bfsQueue.length; head++) {
+      const u = bfsQueue[head];
+      const parentIds = commits.get(u)?.parentIds;
+      if (!parentIds) continue;
+      for (const p of parentIds) {
+        if (baseAncestry.has(p)) continue;
+        if (!reachable.has(p)) {
+          reachable.add(p);
+          inDegree.set(p, 1);
+          bfsQueue.push(p);
+        } else {
+          inDegree.set(p, (inDegree.get(p) ?? 0) + 1);
+        }
+      }
+    }
+
+    const topoQueue: string[] = [];
+    for (const v of reachable) {
+      if ((inDegree.get(v) ?? 0) === 0) topoQueue.push(v);
+    }
+
+    for (let head = 0; head < topoQueue.length; head++) {
+      const u = topoQueue[head];
+      const uOwners = ownersOf.get(u);
+      const parentIds = commits.get(u)?.parentIds;
+      if (!uOwners || !parentIds) continue;
+      for (const p of parentIds) {
+        if (baseAncestry.has(p)) continue;
+        const pOwners = ownersOf.get(p);
+        if (pOwners === undefined) {
+          ownersOf.set(p, uOwners);
+        } else if (pOwners !== uOwners) {
+          ownersOf.set(p, mergeMinimalOwners(pOwners, uOwners));
+        }
+        const rem = (inDegree.get(p) ?? 1) - 1;
+        inDegree.set(p, rem);
+        if (rem === 0) topoQueue.push(p);
+      }
+    }
+
+    const hasAncestorOwner = (oid: string, branch: string): boolean => {
+      const owners = ownersOf.get(oid);
+      if (!owners) return false;
+      const dTin = tin.get(branch);
+      if (dTin === undefined) return false;
+      let lo = 0;
+      let hi = owners.length - 1;
+      let idx = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        if (owners[mid] <= dTin) {
+          idx = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return idx >= 0 && toutByTin[dTin] <= toutByTin[owners[idx]];
+    };
 
     const inBound = (oid: string, parentName: string): boolean =>
       baseAncestry.has(oid) || hasAncestorOwner(oid, parentName);
@@ -206,7 +276,7 @@ export function resolveStackLanes(
         const parentLoaded = parentTip !== undefined && commits.has(parentTip);
         let budget = parentLoaded ? Infinity : entry.ahead;
         let oid: string | undefined = tipOid;
-        while (oid !== undefined && !inBound(oid, entry.parent) && !claims.has(oid) && budget-- > 0) {
+        while (oid !== undefined && !claims.has(oid) && !inBound(oid, entry.parent) && budget-- > 0) {
           const commit = commits.get(oid);
           if (!commit) {
             lane.open = true;

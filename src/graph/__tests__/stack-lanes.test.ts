@@ -289,6 +289,42 @@ describe('stack lanes', () => {
     expect(stacks.claims.has('m0')).to.equal(false);
   });
 
+  it('handles wide sibling fans with children over deep shared history without quadratic blowup', () => {
+    const sharedDepth = 5000;
+    const siblingCount = 200;
+    const specs: Array<[string, ...string[]]> = [];
+    const branchTips: Record<string, string> = { main: 'm0' };
+    const entries: Stack['branches'] = [];
+    for (let i = 1; i <= siblingCount; i++) {
+      specs.push([`child_${i}`, `sib_${i}`]);
+      specs.push([`sib_${i}`, `s${sharedDepth}`]);
+      branchTips[`sib_${i}`] = `sib_${i}`;
+      branchTips[`child_${i}`] = `child_${i}`;
+      entries.push(entry(`sib_${i}`, 'main'));
+      entries.push(entry(`child_${i}`, `sib_${i}`));
+    }
+    for (let i = sharedDepth; i >= 1; i--) {
+      specs.push([`s${i}`, i === 1 ? 'm0' : `s${i - 1}`]);
+    }
+    specs.push(['m0']);
+    const commits = history(...specs);
+    const start = performance.now();
+    const result = resolveStackLanes(
+      [{ base: 'main', branches: entries }],
+      refs(branchTips, 'main'),
+      byOid(commits),
+      'm0',
+    );
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).to.be.lessThan(500);
+    expect(result.lanes[0].segments).to.have.lengthOf(siblingCount * 2);
+    expect(result.lanes[0].segments[0].oids).to.have.lengthOf(sharedDepth + 1);
+    expect(result.lanes[0].segments[1].oids).to.deep.equal(['child_1']);
+    expect(result.lanes[0].segments[2].oids).to.deep.equal(['sib_2']);
+    expect(result.lanes[0].segments[3].oids).to.deep.equal(['child_2']);
+    expect(result.claims.has('m0')).to.equal(false);
+  });
+
   it('finds the stack branch of a commit, or of a tip that adds nothing', () => {
     const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
     const { stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [linear]);
