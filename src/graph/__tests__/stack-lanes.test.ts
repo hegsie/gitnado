@@ -325,6 +325,66 @@ describe('stack lanes', () => {
     expect(result.claims.has('m0')).to.equal(false);
   });
 
+  it('keeps a continuing stack on one lane when an unrelated boundary commit shared its lane on the first page', () => {
+    const commits = history(
+      ['loose', 'x'],
+      ['b', 'a'],
+      ['main', 'root'],
+      ['a', 'root'],
+      ['x', 'root'],
+      ['root'],
+    );
+    const allRefs = refs({ main: 'main', a: 'a', b: 'b', loose: 'loose' }, 'main');
+    const page1 = commits.slice(0, 3);
+    const page2 = commits.slice(3);
+    const layout = assignLanes(page1, {
+      headOid: 'main',
+      stacks: resolveStackLanes([linear], allRefs, byOid(page1), 'main'),
+    });
+    appendLanes(
+      layout,
+      page2,
+      resolveStackLanes([linear], allRefs, byOid(commits), 'main'),
+    );
+    expect(validateLayout(layout, commits)).to.deep.equal([]);
+    expect(layout.nodes.get('a')!.lane).to.equal(layout.nodes.get('b')!.lane);
+  });
+
+  it('handles staggered sibling fan-ins over deep shared history in O(N log K) time and memory', () => {
+    const count = 2000;
+    const specs: Array<[string, ...string[]]> = [];
+    const branchTips: Record<string, string> = { main: 'm0' };
+    const entries: Stack['branches'] = [];
+    for (let i = 1; i <= count; i++) {
+      specs.push([`child_${i}`, `sib_${i}`]);
+      specs.push([`sib_${i}`, `s${i}`]);
+      branchTips[`sib_${i}`] = `sib_${i}`;
+      branchTips[`child_${i}`] = `child_${i}`;
+      entries.push(entry(`sib_${i}`, 'main'));
+      entries.push(entry(`child_${i}`, `sib_${i}`));
+    }
+    for (let i = count; i >= 1; i--) {
+      specs.push([`s${i}`, i === 1 ? 'm0' : `s${i - 1}`]);
+    }
+    specs.push(['m0']);
+    const commits = history(...specs);
+    const start = performance.now();
+    const result = resolveStackLanes(
+      [{ base: 'main', branches: entries }],
+      refs(branchTips, 'main'),
+      byOid(commits),
+      'm0',
+    );
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).to.be.lessThan(500);
+    expect(result.lanes[0].segments).to.have.lengthOf(count * 2);
+    expect(result.lanes[0].segments[0].oids).to.deep.equal(['sib_1', 's1']);
+    expect(result.lanes[0].segments[1].oids).to.deep.equal(['child_1']);
+    expect(result.lanes[0].segments[count * 2 - 2].oids).to.deep.equal([`sib_${count}`, `s${count}`]);
+    expect(result.lanes[0].segments[count * 2 - 1].oids).to.deep.equal([`child_${count}`]);
+    expect(result.claims.has('m0')).to.equal(false);
+  });
+
   it('finds the stack branch of a commit, or of a tip that adds nothing', () => {
     const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
     const { stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [linear]);

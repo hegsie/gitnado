@@ -229,7 +229,7 @@ describe('stack pull requests', () => {
     ]);
   });
 
-  it('resolves justMerged timestamp against effectiveBase when an earlier ancestor already landed', async () => {
+  it('fails closed for a child merged into an intermediate branch even when merged earlier than its parent', async () => {
     const stack4: Stack = {
       base: 'main',
       branches: [
@@ -251,6 +251,9 @@ describe('stack pull requests', () => {
       mergedAt: string,
     ) => ({ ...ghPr(number, headRef, baseRef), state: 'closed', headSha, mergedAt });
 
+    // Even if feat-c merged into feat-b before feat-b landed on main, provider
+    // listings cannot prove feat-b wasn't force-pushed before landing, so feat-c
+    // stays in the plan targeting main while direct merges (feat-a, feat-b) collapse.
     mockInvoke = async (command, raw) => {
       const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
       if (command !== 'list_pull_requests') return null;
@@ -267,8 +270,8 @@ describe('stack pull requests', () => {
     expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
       ['feat-a', 'skip', 'main'],
       ['feat-b', 'skip', 'feat-a'],
-      ['feat-c', 'skip', 'feat-b'],
-      ['feat-d', 'retarget', 'main'],
+      ['feat-c', 'create', 'main'],
+      ['feat-d', 'refresh', 'feat-c'],
     ]);
   });
 
@@ -628,7 +631,7 @@ describe('stack pull requests', () => {
       ]);
     });
 
-    it('recognises a child PR merged into its declared parent before that parent landed on base', async () => {
+    it('does not collapse a child PR merged into an intermediate branch without proof it reached base', async () => {
       const mergedB = {
         ...merged(12, 'feat-b', 'feat-b-oid'),
         baseRef: 'feat-a',
@@ -643,8 +646,8 @@ describe('stack pull requests', () => {
       const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
       expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
         ['feat-a', 'skip', 'main'],
-        ['feat-b', 'skip', 'feat-a'],
-        ['feat-c', 'retarget', 'main'],
+        ['feat-b', 'create', 'main'],
+        ['feat-c', 'refresh', 'feat-b'],
       ]);
     });
 

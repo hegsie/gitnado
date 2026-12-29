@@ -143,33 +143,121 @@ export function resolveStackLanes(
       }
     }
 
-    // Merge two sorted, pairwise-disjoint minimal Euler-tour tin arrays in O(|a| + |b|).
-    const mergeMinimalOwners = (a: number[], b: number[]): number[] => {
-      if (a === b) return a;
-      const merged: number[] = [];
-      let i = 0;
-      let j = 0;
-      while (i < a.length || j < b.length) {
-        let nextTin: number;
-        if (j >= b.length || (i < a.length && a[i] < b[j])) {
-          nextTin = a[i++];
-        } else if (i >= a.length || b[j] < a[i]) {
-          nextTin = b[j++];
+    // Persistent treap of minimal, pairwise-disjoint Euler-tour [tin, tout]
+    // intervals. Sharing immutable subtrees keeps both single-fork and
+    // staggered sibling fan-ins O(N log K) in time and memory.
+    interface OwnerNode {
+      readonly tin: number;
+      readonly tout: number;
+      readonly prio: number;
+      readonly size: number;
+      readonly left: OwnerNode | null;
+      readonly right: OwnerNode | null;
+    }
+
+    const ownerPrio = (k: number): number => {
+      let h = Math.imul(k ^ 0x9e3779b9, 0x85ebca6b);
+      h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+      return (h ^ (h >>> 16)) >>> 0;
+    };
+
+    const makeOwnerNode = (
+      t: number,
+      out: number,
+      prio: number,
+      left: OwnerNode | null,
+      right: OwnerNode | null,
+    ): OwnerNode => ({
+      tin: t,
+      tout: out,
+      prio,
+      size: 1 + (left?.size ?? 0) + (right?.size ?? 0),
+      left,
+      right,
+    });
+
+    const hasAncestorInTree = (
+      root: OwnerNode | null,
+      dTin: number,
+      dTout: number,
+    ): boolean => {
+      let best: OwnerNode | null = null;
+      let cur = root;
+      while (cur !== null) {
+        if (cur.tin <= dTin) {
+          best = cur;
+          cur = cur.right;
         } else {
-          nextTin = a[i++];
-          j++;
+          cur = cur.left;
         }
-        const last = merged[merged.length - 1];
-        if (last !== undefined && toutByTin[last] >= toutByTin[nextTin]) continue;
-        merged.push(nextTin);
       }
-      return merged;
+      return best !== null && dTout <= best.tout;
+    };
+
+    const splitLt = (
+      node: OwnerNode | null,
+      key: number,
+    ): [OwnerNode | null, OwnerNode | null] => {
+      if (node === null) return [null, null];
+      if (node.tin < key) {
+        const [rl, rr] = splitLt(node.right, key);
+        return [makeOwnerNode(node.tin, node.tout, node.prio, node.left, rl), rr];
+      }
+      const [ll, lr] = splitLt(node.left, key);
+      return [ll, makeOwnerNode(node.tin, node.tout, node.prio, lr, node.right)];
+    };
+
+    const splitLe = (
+      node: OwnerNode | null,
+      key: number,
+    ): [OwnerNode | null, OwnerNode | null] => {
+      if (node === null) return [null, null];
+      if (node.tin <= key) {
+        const [rl, rr] = splitLe(node.right, key);
+        return [makeOwnerNode(node.tin, node.tout, node.prio, node.left, rl), rr];
+      }
+      const [ll, lr] = splitLe(node.left, key);
+      return [ll, makeOwnerNode(node.tin, node.tout, node.prio, lr, node.right)];
+    };
+
+    const joinTrees = (a: OwnerNode | null, b: OwnerNode | null): OwnerNode | null => {
+      if (a === null) return b;
+      if (b === null) return a;
+      if (a.prio >= b.prio) {
+        return makeOwnerNode(a.tin, a.tout, a.prio, a.left, joinTrees(a.right, b));
+      }
+      return makeOwnerNode(b.tin, b.tout, b.prio, joinTrees(a, b.left), b.right);
+    };
+
+    const insertOwner = (
+      root: OwnerNode | null,
+      bTin: number,
+      bTout: number,
+    ): OwnerNode => {
+      if (root !== null && hasAncestorInTree(root, bTin, bTout)) return root;
+      const [left, rest] = splitLt(root, bTin);
+      const [, right] = splitLe(rest, bTout);
+      const fresh = makeOwnerNode(bTin, bTout, ownerPrio(bTin), null, null);
+      return joinTrees(joinTrees(left, fresh), right)!;
+    };
+
+    const mergeOwnerTrees = (a: OwnerNode, b: OwnerNode): OwnerNode => {
+      if (a === b) return a;
+      let target = a.size >= b.size ? a : b;
+      const source = a.size >= b.size ? b : a;
+      const stackNodes: OwnerNode[] = [source];
+      while (stackNodes.length > 0) {
+        const cur = stackNodes.pop()!;
+        target = insertOwner(target, cur.tin, cur.tout);
+        if (cur.left !== null) stackNodes.push(cur.left);
+        if (cur.right !== null) stackNodes.push(cur.right);
+      }
+      return target;
     };
 
     // Map each commit reachable from neededParents (above baseAncestry) to its
-    // minimal sorted Euler-tour owner set in a single topological DAG pass so
-    // shared chains reuse the same array reference in O(1) per commit.
-    const ownersOf = new Map<string, number[]>();
+    // minimal persistent Euler-tour owner tree in a single topological DAG pass.
+    const ownersOf = new Map<string, OwnerNode>();
     const reachable = new Set<string>();
     const inDegree = new Map<string, number>();
     const bfsQueue: string[] = [];
@@ -179,13 +267,7 @@ export function resolveStackLanes(
       const tip = tips.get(branchName);
       const bTin = tin.get(branchName);
       if (tip === undefined || bTin === undefined || baseAncestry.has(tip)) continue;
-      const existing = ownersOf.get(tip);
-      if (!existing) {
-        ownersOf.set(tip, [bTin]);
-      } else {
-        const last = existing[existing.length - 1];
-        if (toutByTin[last] < toutByTin[bTin]) existing.push(bTin);
-      }
+      ownersOf.set(tip, insertOwner(ownersOf.get(tip) ?? null, bTin, toutByTin[bTin]));
       if (!reachable.has(tip)) {
         reachable.add(tip);
         inDegree.set(tip, 0);
@@ -225,7 +307,7 @@ export function resolveStackLanes(
         if (pOwners === undefined) {
           ownersOf.set(p, uOwners);
         } else if (pOwners !== uOwners) {
-          ownersOf.set(p, mergeMinimalOwners(pOwners, uOwners));
+          ownersOf.set(p, mergeOwnerTrees(pOwners, uOwners));
         }
         const rem = (inDegree.get(p) ?? 1) - 1;
         inDegree.set(p, rem);
@@ -238,19 +320,7 @@ export function resolveStackLanes(
       if (!owners) return false;
       const dTin = tin.get(branch);
       if (dTin === undefined) return false;
-      let lo = 0;
-      let hi = owners.length - 1;
-      let idx = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >>> 1;
-        if (owners[mid] <= dTin) {
-          idx = mid;
-          lo = mid + 1;
-        } else {
-          hi = mid - 1;
-        }
-      }
-      return idx >= 0 && toutByTin[dTin] <= toutByTin[owners[idx]];
+      return hasAncestorInTree(owners, dTin, toutByTin[dTin]);
     };
 
     const inBound = (oid: string, parentName: string): boolean =>

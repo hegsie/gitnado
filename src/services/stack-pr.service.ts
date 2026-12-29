@@ -109,67 +109,38 @@ async function findMergedBranches(
   const landed = await listRecentMergedPullRequests(target, token, MERGED_LOOKUP_SIZE);
   if (!landed.success) return { success: false, error: landed.error };
   const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
-  const mergedAtMs = new Map<string, number | null>();
-  const parseMs = (iso?: string): number | null => {
-    if (!iso) return null;
-    const ms = Date.parse(iso);
-    return Number.isNaN(ms) ? null : ms;
-  };
-  const ancestorChain = (name: string): { effectiveBase: string; mergedAncestors: Set<string> } => {
-    const mergedAncestors = new Set<string>();
+  const effectiveBaseOf = (name: string): string => {
     let parent = parentOf.get(name) ?? stack.base;
     const seen = new Set<string>([name]);
     while (merged.has(parent) && !seen.has(parent)) {
       seen.add(parent);
-      mergedAncestors.add(parent);
       parent = parentOf.get(parent) ?? stack.base;
     }
-    return { effectiveBase: parent, mergedAncestors };
+    return parent;
   };
   for (const entry of stack.branches) {
     if (entry.name === justMerged) {
-      const tip = branches.get(justMerged)?.targetOid;
-      const { effectiveBase } = ancestorChain(justMerged);
-      const match = landed.data?.find(
-        (r) =>
-          !r.isCrossRepository &&
-          r.state === 'merged' &&
-          r.sourceBranch === justMerged &&
-          r.targetBranch === effectiveBase &&
-          (!tip || commitsMatch(r.headSha, tip)),
-      );
       merged.add(justMerged);
-      mergedAtMs.set(justMerged, parseMs(match?.mergedAt));
       continue;
     }
     if (!unknownSet.has(entry.name)) continue;
     const tip = branches.get(entry.name)?.targetOid;
-    const { effectiveBase, mergedAncestors } = ancestorChain(entry.name);
+    const effectiveBase = effectiveBaseOf(entry.name);
+    // Only mark a branch landed when a merged PR for its current tip targeted
+    // its effective base directly. Provider listings cannot prove that a child
+    // merged into an intermediate branch survived into that parent's landed
+    // history (e.g., if the parent was force-pushed), so fail closed.
     const match = tip
-      ? landed.data?.find((r) => {
-          if (
-            r.isCrossRepository ||
-            r.state !== 'merged' ||
-            r.sourceBranch !== entry.name ||
-            !commitsMatch(r.headSha, tip)
-          ) {
-            return false;
-          }
-          if (r.targetBranch === effectiveBase) return true;
-          if (!mergedAncestors.has(r.targetBranch)) return false;
-          // Top-down merge into an ancestor that later landed: require the child
-          // to have merged strictly earlier than that ancestor (failing closed on
-          // same-second ties since providers like GitHub report second precision)
-          // so work merged into an already-landed stale branch is never dropped.
-          const childMs = parseMs(r.mergedAt);
-          const ancMs = mergedAtMs.get(r.targetBranch) ?? null;
-          return childMs !== null && ancMs !== null && childMs < ancMs;
-        })
+      ? landed.data?.find(
+          (r) =>
+            !r.isCrossRepository &&
+            r.state === 'merged' &&
+            r.sourceBranch === entry.name &&
+            r.targetBranch === effectiveBase &&
+            commitsMatch(r.headSha, tip),
+        )
       : undefined;
-    if (match) {
-      merged.add(entry.name);
-      mergedAtMs.set(entry.name, parseMs(match.mergedAt));
-    }
+    if (match) merged.add(entry.name);
   }
   if (justMerged) merged.add(justMerged);
   return { success: true, data: merged };

@@ -348,7 +348,9 @@ export function appendLanes(
   state.mainlineContinuation = continuation;
 
   // Re-reserve lanes of boundary lines that continue below the appended
-  // rows, so new branch lines don't get placed on top of them
+  // rows, so new branch lines don't get placed on top of them.
+  // Stack reservations take precedence over unrelated boundary commits that
+  // previously shared the lane, so a continuing stack never splits across lanes.
   for (const node of layout.nodes.values()) {
     const firstParent = node.commit.parentIds[0];
     if (
@@ -361,10 +363,13 @@ export function appendLanes(
       }
       const claim = state.stacks?.claims.get(node.oid);
       if (claim !== undefined) {
-        state.lanes[node.lane] ??= stackMarker(state.stacks!.lanes[claim].base);
+        state.lanes[node.lane] = stackMarker(state.stacks!.lanes[claim].base);
         continue;
       }
-      state.lanes[node.lane] = node.oid;
+      const existing = state.lanes[node.lane];
+      if (existing === null || !existing.startsWith('stack:')) {
+        state.lanes[node.lane] = node.oid;
+      }
     }
   }
 
