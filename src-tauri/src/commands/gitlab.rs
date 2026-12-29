@@ -447,19 +447,26 @@ pub async fn list_gitlab_merge_requests(
     per_page: Option<u32>,
     page: Option<u32>,
     token: Option<String>,
+    source_branch: Option<String>,
 ) -> Result<Vec<GitLabMergeRequest>> {
     let token = resolve_token(token)?;
 
     let encoded_path = url_encode(&project_path);
+    let source_branch_param = source_branch
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .map(|b| format!("&source_branch={}", url_encode(b)))
+        .unwrap_or_default();
     let url = format!(
-        "{}?{}{}{}",
+        "{}?{}{}{}{}",
         build_api_url(
             &instance_url,
             &format!("projects/{}/merge_requests", encoded_path)
         ),
         per_page_query_param(per_page, LIST_DEFAULT_PER_PAGE),
         state_query_param(state.as_deref()),
-        page_query_param(page)
+        page_query_param(page),
+        source_branch_param
     );
 
     let response = gitlab_get(&url, &token).await?;

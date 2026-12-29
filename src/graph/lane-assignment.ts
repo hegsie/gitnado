@@ -499,18 +499,29 @@ function layoutInto(
     let colorIndex: number | undefined;
     let slot: StackSlot | undefined;
 
+    // Any lane where a child of this commit sits above an intervening commit
+    // must not be allocated or inherited, or the vertical edge would draw
+    // straight through that intervening commit.
+    let blocked: Set<number> | undefined;
+    for (const childOid of children) {
+      const childNode = nodes.get(childOid);
+      if (childNode && state.lastRowInLane[childNode.lane] > childNode.row) {
+        (blocked ??= new Set()).add(childNode.lane);
+      }
+    }
+
     const claim = claims.get(commit.oid);
     if (claim !== undefined) {
       const { base } = stackLanes[claim];
       const marker = stackMarker(base);
       slot = state.stackSlots.get(base);
       if (!slot) {
-        slot = { lane: getFreeLane(), colorIndex: state.nextColorIndex++, lastRow: -1 };
+        slot = { lane: getFreeLane(blocked), colorIndex: state.nextColorIndex++, lastRow: -1 };
         state.stackSlots.set(base, slot);
       } else if (lanes[slot.lane] != null && lanes[slot.lane] !== marker) {
         // The stack looked finished and its lane was reused, then an older
         // page brought more of it
-        slot.lane = getFreeLane();
+        slot.lane = getFreeLane(blocked);
         slot.lastRow = -1;
       }
       lane = slot.lane;
@@ -538,17 +549,12 @@ function layoutInto(
           }
           // The branch COLOR always continues through this commit
           colorIndex = childNode.colorIndex;
-          // ...but the LANE only continues when no OTHER line claimed it.
-          // Two boundary commits can time-share a lane in an earlier page
-          // (each released it when its parent was beyond the window); when
-          // both parents arrive later, inheriting unconditionally would put
-          // both continuations in that lane and draw one branch's edge
-          // straight through the other's commits. The loser keeps its color
-          // and takes a free lane — its edge routes diagonally instead.
+          // ...but the LANE only continues when no OTHER line claimed it and
+          // no child of this commit sits above an intervening commit in it.
           const occupant = lanes[childNode.lane];
           if (
             (occupant == null || occupant === childOid) &&
-            state.lastRowInLane[childNode.lane] === childNode.row
+            !blocked?.has(childNode.lane)
           ) {
             lane = childNode.lane;
           }
@@ -557,17 +563,8 @@ function layoutInto(
       }
     }
 
-    // No lane inherited: this commit starts a new branch line. Avoid any lane
-    // where a child sits above an intervening commit, so the edge cannot draw
-    // straight through that commit.
+    // No lane inherited: this commit starts a new branch line.
     if (lane === undefined) {
-      let blocked: Set<number> | undefined;
-      for (const childOid of children) {
-        const childNode = nodes.get(childOid);
-        if (childNode && state.lastRowInLane[childNode.lane] > childNode.row) {
-          (blocked ??= new Set()).add(childNode.lane);
-        }
-      }
       lane = getFreeLane(blocked);
     }
     if (colorIndex === undefined) {
@@ -575,6 +572,7 @@ function layoutInto(
     }
 
     if (!slot) occupyLane(lane, commit.oid);
+    const prevLastRowInLane = state.lastRowInLane[lane] ?? -1;
     state.lastRowInLane[lane] = row;
 
     // Create layout node (children — in this batch or already laid out —
@@ -614,7 +612,7 @@ function layoutInto(
           // A first-parent edge continues the child's branch line; a merge
           // edge belongs to the merged (this commit's) branch line
           colorIndex: isMergeEdge ? colorIndex : childNode.colorIndex,
-          ...(slot && lane === childLane && slot.lastRow > childNode.row ? { bypass: true } : {}),
+          ...(lane === childLane && prevLastRowInLane > childNode.row ? { bypass: true } : {}),
         });
 
         // Release child's lane if we're not using it and all its parents are done

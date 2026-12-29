@@ -254,6 +254,24 @@ export function resolveStackLanes(
       return joinTrees(joinTrees(left, fresh), right)!;
     };
 
+    const hasStrictAncestorInTree = (
+      root: OwnerNode | null,
+      dTin: number,
+      dTout: number,
+    ): boolean => {
+      let cur = root;
+      let best: OwnerNode | null = null;
+      while (cur !== null) {
+        if (cur.tin <= dTin) {
+          best = cur;
+          cur = cur.right;
+        } else {
+          cur = cur.left;
+        }
+      }
+      return best !== null && dTout <= best.tout && (best.tin < dTin || best.tout > dTout);
+    };
+
     const unionOwnerTrees = (
       a: OwnerNode | null,
       b: OwnerNode | null,
@@ -274,7 +292,10 @@ export function resolveStackLanes(
         a = b;
         b = tmp;
       }
-      if (hasAncestorInTree(b, a.tin, a.tout)) {
+      // Only drop `a` when `b` holds a strict ancestor interval; for an
+      // identical interval, splitLt/splitLe discards `b`'s duplicate root
+      // while preserving shared left/right subtrees by reference (O(1) skip).
+      if (hasStrictAncestorInTree(b, a.tin, a.tout)) {
         return unionOwnerTrees(joinTrees(a.left, a.right), b);
       }
       const [bLeft, bRest] = splitLt(b, a.tin);

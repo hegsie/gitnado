@@ -107,67 +107,59 @@ async function findMergedBranches(
     return { success: true, data: merged };
   }
   const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
-  const matchLanded = (items: SidebarPullRequest[]): Set<string> => {
-    const found = new Set<string>();
-    const effectiveBaseOf = (name: string): string => {
-      let parent = parentOf.get(name) ?? stack.base;
-      const seen = new Set<string>([name]);
-      while (found.has(parent) && !seen.has(parent)) {
-        seen.add(parent);
-        parent = parentOf.get(parent) ?? stack.base;
-      }
-      return parent;
-    };
-    for (const entry of stack.branches) {
-      if (entry.name === justMerged) {
-        found.add(justMerged);
-        continue;
-      }
-      if (!unknownSet.has(entry.name)) continue;
-      const tip = branches.get(entry.name)?.targetOid;
-      const effectiveBase = effectiveBaseOf(entry.name);
-      // Only collapse a branch when its effective base is the stack's base and
-      // a merged PR for its current tip targeted that base directly. Failing
-      // closed on intermediate-branch merges keeps pre-merge previews and
-      // post-merge plans consistent and avoids dropping unverified work.
-      if (effectiveBase !== stack.base || !tip) continue;
-      const match = items.find(
-        (r) =>
-          !r.isCrossRepository &&
-          r.state === 'merged' &&
-          r.sourceBranch === entry.name &&
-          r.targetBranch === stack.base &&
-          commitsMatch(r.headSha, tip),
-      );
-      if (match) found.add(entry.name);
+  const resolved = new Set<string>();
+  if (justMerged) resolved.add(justMerged);
+
+  const effectiveBaseOf = (name: string): string => {
+    let parent = parentOf.get(name) ?? stack.base;
+    const seen = new Set<string>([name]);
+    while (resolved.has(parent) && !seen.has(parent)) {
+      seen.add(parent);
+      parent = parentOf.get(parent) ?? stack.base;
     }
-    if (justMerged) found.add(justMerged);
-    return found;
+    return parent;
   };
 
-  const landed = await listMergedPullRequestsWithCoverage(
-    target,
-    token,
-    MERGED_LOOKUP_SIZE,
-    true,
-    (items) => {
-      const found = matchLanded(items);
-      for (const name of unknownSet) {
-        if (!found.has(name)) return false;
-      }
-      return true;
-    },
-  );
-  if (!landed.success) return { success: false, error: landed.error };
-  const resolved = matchLanded(landed.data?.items ?? []);
-  if (landed.data?.truncated) {
-    for (const name of unknownSet) {
-      if (!resolved.has(name)) {
+  // Query each eligible branch individually using the provider's source-branch
+  // filter. Branches blocked by a non-merged ancestor (e.g. an open parent PR)
+  // cannot collapse to `stack.base` and are never queried, and new branches in
+  // large repos return an empty first page instead of scanning repo history.
+  const checked = new Set<string>();
+  let progressed = true;
+  while (progressed) {
+    progressed = false;
+    for (const entry of stack.branches) {
+      if (!unknownSet.has(entry.name) || checked.has(entry.name)) continue;
+      const tip = branches.get(entry.name)?.targetOid;
+      if (effectiveBaseOf(entry.name) !== stack.base || !tip) continue;
+      checked.add(entry.name);
+      const matchesTip = (items: SidebarPullRequest[]): boolean =>
+        items.some(
+          (r) =>
+            !r.isCrossRepository &&
+            r.state === 'merged' &&
+            r.sourceBranch === entry.name &&
+            r.targetBranch === stack.base &&
+            commitsMatch(r.headSha, tip),
+        );
+      const landed = await listMergedPullRequestsWithCoverage(
+        target,
+        token,
+        MERGED_LOOKUP_SIZE,
+        true,
+        matchesTip,
+        entry.name,
+      );
+      if (!landed.success) return { success: false, error: landed.error };
+      if (matchesTip(landed.data?.items ?? [])) {
+        resolved.add(entry.name);
+        progressed = true;
+      } else if (landed.data?.truncated) {
         return {
           success: false,
           error: {
             code: 'OPERATION_FAILED',
-            message: `Could not verify whether ${name} has merged because the provider returned more closed ${target.itemNounPlural} than the lookup limit.`,
+            message: `Could not verify whether ${entry.name} has merged because the provider returned more closed ${target.itemNounPlural} than the lookup limit.`,
           },
         };
       }

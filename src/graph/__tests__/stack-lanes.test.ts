@@ -478,6 +478,39 @@ describe('stack lanes', () => {
     expect(result.claims.has('m0')).to.equal(false);
   });
 
+  it('does not route a vertical edge through intervening commits on stack-slot allocation or multi-child inheritance', () => {
+    // Case 1: stack commit arrives on page 2 with a child in lane 1 above an intervening commit
+    const stackOnly: Stack = { base: 'main', branches: [entry('a', 'main')] };
+    const c1 = history(['loose', 'a'], ['other', 'main'], ['main', 'root'], ['a', 'root'], ['root']);
+    const refMap1 = refs({ main: 'main', a: 'a' }, 'main');
+    const stacks1 = resolveStackLanes([stackOnly], refMap1, byOid(c1), 'main');
+    const layout1 = assignLanes(c1.slice(0, 3), { headOid: 'main', stacks: stacks1 });
+    appendLanes(layout1, c1.slice(3), stacks1);
+    const loose1 = layout1.nodes.get('loose')!;
+    const other1 = layout1.nodes.get('other')!;
+    const a1 = layout1.nodes.get('a')!;
+    const edge1 = layout1.edges.find((e) => e.fromOid === 'a' && e.toOid === 'loose')!;
+    if (a1.lane === loose1.lane && other1.lane === loose1.lane) {
+      expect(edge1.bypass).to.equal(true);
+    } else {
+      expect(a1.lane).to.not.equal(loose1.lane);
+    }
+
+    // Case 2: multi-child inheritance where another child sits higher in the same lane
+    const c2 = history(['mergeChild', 'q', 'p'], ['lowerChild', 'p'], ['p', 'root'], ['q', 'root'], ['root']);
+    const layout2 = assignLanes(c2.slice(0, 2), { headOid: 'root' });
+    appendLanes(layout2, c2.slice(2));
+    const mergeChild = layout2.nodes.get('mergeChild')!;
+    const lowerChild = layout2.nodes.get('lowerChild')!;
+    const pNode = layout2.nodes.get('p')!;
+    const pToMerge = layout2.edges.find((e) => e.fromOid === 'p' && e.toOid === 'mergeChild')!;
+    if (pNode.lane === mergeChild.lane && lowerChild.lane === mergeChild.lane) {
+      expect(pToMerge.bypass).to.equal(true);
+    } else {
+      expect(pNode.lane).to.not.equal(mergeChild.lane);
+    }
+  });
+
   it('finds the stack branch of a commit, or of a tip that adds nothing', () => {
     const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
     const { stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [linear]);

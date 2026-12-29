@@ -680,6 +680,7 @@ pub async fn list_pull_requests(
     per_page: Option<u32>,
     page: Option<u32>,
     token: Option<String>,
+    source_branch: Option<String>,
 ) -> Result<Vec<PullRequestSummary>> {
     let token = resolve_github_token(token).await?;
 
@@ -687,13 +688,17 @@ pub async fn list_pull_requests(
     let per_page = per_page.unwrap_or(30);
 
     let client = api_client()?;
-    let response = client
+    let mut request = client
         .get(format!(
             "{}/repos/{}/{}/pulls",
             GITHUB_API_BASE, owner, repo
         ))
         .query(&[("state", state.as_str())])
-        .query(&pagination_query(per_page, page))
+        .query(&pagination_query(per_page, page));
+    if let Some(branch) = source_branch.as_deref().filter(|b| !b.is_empty()) {
+        request = request.query(&[("head", format!("{}:{}", owner, branch))]);
+    }
+    let response = request
         .header("Authorization", format!("Bearer {}", token))
         .header("User-Agent", "Gitnado-Git-Client")
         .header("Accept", "application/vnd.github+json")

@@ -555,6 +555,7 @@ fn parse_ado_url(url: &str) -> Option<(String, String, String)> {
 
 /// List pull requests for a repository
 #[command]
+#[allow(clippy::too_many_arguments)]
 pub async fn list_ado_pull_requests(
     organization: String,
     project: String,
@@ -563,6 +564,7 @@ pub async fn list_ado_pull_requests(
     top: Option<u32>,
     skip: Option<u32>,
     token: Option<String>,
+    source_branch: Option<String>,
 ) -> Result<Vec<AdoPullRequest>> {
     let token = resolve_ado_token(token)?;
 
@@ -576,8 +578,14 @@ pub async fn list_ado_pull_requests(
     );
 
     let client = api_client()?;
-    let response = client
-        .get(&url)
+    let mut request = client.get(&url);
+    if let Some(branch) = source_branch.as_deref().filter(|b| !b.is_empty()) {
+        request = request.query(&[(
+            "searchCriteria.sourceRefName",
+            format!("refs/heads/{}", branch),
+        )]);
+    }
+    let response = request
         .header("Authorization", get_auth_header(&token))
         .header("Content-Type", "application/json")
         .send()

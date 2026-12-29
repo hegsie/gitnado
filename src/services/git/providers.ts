@@ -254,6 +254,7 @@ export async function listPullRequests(
   perPage?: number,
   page?: number,
   token?: string | null,
+  sourceBranch?: string,
 ): Promise<CommandResult<PullRequestSummary[]>> {
   return invokeProviderCommand<PullRequestSummary[]>("list_pull_requests", {
     owner,
@@ -262,6 +263,7 @@ export async function listPullRequests(
     perPage,
     page,
     token,
+    ...(sourceBranch !== undefined ? { sourceBranch } : {}),
   });
 }
 
@@ -946,6 +948,7 @@ export async function listAdoPullRequests(
   top?: number,
   token?: string | null,
   skip?: number,
+  sourceBranch?: string,
 ): Promise<CommandResult<AdoPullRequest[]>> {
   return invokeProviderCommand<AdoPullRequest[]>("list_ado_pull_requests", {
     organization,
@@ -955,6 +958,7 @@ export async function listAdoPullRequests(
     top,
     ...(skip !== undefined ? { skip } : {}),
     token,
+    ...(sourceBranch !== undefined ? { sourceBranch } : {}),
   });
 }
 
@@ -1481,6 +1485,7 @@ export async function listGitLabMergeRequests(
   perPage?: number,
   token?: string | null,
   page?: number,
+  sourceBranch?: string,
 ): Promise<CommandResult<GitLabMergeRequest[]>> {
   return invokeProviderCommand<GitLabMergeRequest[]>("list_gitlab_merge_requests", {
     instanceUrl,
@@ -1489,6 +1494,7 @@ export async function listGitLabMergeRequests(
     perPage,
     ...(page !== undefined ? { page } : {}),
     token,
+    ...(sourceBranch !== undefined ? { sourceBranch } : {}),
   });
 }
 
@@ -1805,6 +1811,7 @@ export async function listBitbucketPullRequests(
   pagelen?: number,
   token?: string | null,
   page?: number,
+  sourceBranch?: string,
 ): Promise<CommandResult<BitbucketPullRequest[]>> {
   return invokeProviderCommand<BitbucketPullRequest[]>("list_bitbucket_pull_requests", {
     workspace,
@@ -1813,6 +1820,7 @@ export async function listBitbucketPullRequests(
     pagelen,
     ...(page !== undefined ? { page } : {}),
     token,
+    ...(sourceBranch !== undefined ? { sourceBranch } : {}),
   });
 }
 

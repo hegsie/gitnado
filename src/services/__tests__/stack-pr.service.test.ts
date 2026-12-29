@@ -727,6 +727,43 @@ describe('stack pull requests', () => {
       expect(truncated.error?.message).to.contain('feat-a');
     });
 
+    it('filters merged-PR lookups by sourceBranch and skips branches blocked by an open parent PR', async () => {
+      const closedQueries: Array<string | undefined> = [];
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command !== 'list_pull_requests') return null;
+        if (args.state === 'open') return [ghPr(11, 'feat-a', 'main')];
+        closedQueries.push(args.sourceBranch as string | undefined);
+        return [];
+      };
+      // feat-a is open, so feat-b and feat-c cannot collapse to main and must not be queried
+      const openParent = await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok');
+      expect(openParent.success).to.be.true;
+      expect(closedQueries).to.deep.equal([]);
+      expect(openParent.data!.map((s) => [s.branch, s.action])).to.deep.equal([
+        ['feat-a', 'refresh'],
+        ['feat-b', 'create'],
+        ['feat-c', 'create'],
+      ]);
+
+      // Brand-new bottom branch queries with sourceBranch='feat-a' and succeeds in 1 call
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command !== 'list_pull_requests') return null;
+        if (args.state === 'open') return [];
+        closedQueries.push(args.sourceBranch as string | undefined);
+        return [];
+      };
+      const freshStack = await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok');
+      expect(freshStack.success).to.be.true;
+      expect(closedQueries).to.deep.equal(['feat-a']);
+      expect(freshStack.data!.map((s) => [s.branch, s.action])).to.deep.equal([
+        ['feat-a', 'create'],
+        ['feat-b', 'create'],
+        ['feat-c', 'create'],
+      ]);
+    });
+
     it('stops rather than guess when the merged requests cannot be read', async () => {
       mockInvoke = async (_command, raw) => {
         if ((raw as { state?: string }).state === 'closed') throw 'rate limited';

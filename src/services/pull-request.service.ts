@@ -560,6 +560,7 @@ export async function listMergedPullRequestsWithCoverage(
   pageSize: number = 50,
   paginateAll: boolean = true,
   stopWhen?: (items: SidebarPullRequest[]) => boolean,
+  sourceBranch?: string,
 ): Promise<CommandResult<MergedPullRequestPageResult>> {
   switch (target.provider) {
     case 'github': {
@@ -575,6 +576,7 @@ export async function listMergedPullRequestsWithCoverage(
           pageSize,
           page,
           token,
+          sourceBranch,
         );
         if (!result.success) return { success: false, error: result.error };
         const raw = result.data ?? [];
@@ -622,6 +624,7 @@ export async function listMergedPullRequestsWithCoverage(
           pageSize,
           token,
           page === 1 ? undefined : (page - 1) * pageSize,
+          sourceBranch,
         );
         if (!result.success) return { success: false, error: result.error };
         const raw = result.data ?? [];
@@ -668,6 +671,7 @@ export async function listMergedPullRequestsWithCoverage(
           pageSize,
           token,
           page === 1 ? undefined : page,
+          sourceBranch,
         );
         if (!result.success) return { success: false, error: result.error };
         const raw = result.data ?? [];
@@ -715,6 +719,7 @@ export async function listMergedPullRequestsWithCoverage(
           effectivePageSize,
           token,
           page === 1 ? undefined : page,
+          sourceBranch,
         );
         if (!result.success) return { success: false, error: result.error };
         const raw = result.data ?? [];

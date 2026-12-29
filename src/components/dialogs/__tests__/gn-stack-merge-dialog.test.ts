@@ -357,4 +357,43 @@ describe('gn-stack-merge-dialog', () => {
     expect(siblingUpdate).to.be.undefined;
     expect((featBUpdate?.args.input as { base?: string })?.base).to.equal('main');
   });
+
+  it('projects post-merge collapsed dependents so Merge Bottom retargets cleanly instead of aborting', async () => {
+    const threeStack: Stack = {
+      base: 'main',
+      branches: [
+        entry('feat-a', 'main', 1),
+        entry('feat-b', 'feat-a', 2),
+        entry('feat-c', 'feat-b', 3),
+      ],
+    };
+    const threeBranches = new Map([
+      ...BRANCHES,
+      ['feat-c', { name: 'feat-c', shorthand: 'feat-c', targetOid: 'c-oid', upstream: 'origin/feat-c' } as unknown as Branch],
+    ]);
+    // feat-a -> main (open), feat-b has a previously merged PR to main at its tip, feat-c -> feat-b (open)
+    respond.list = (args) => {
+      if (args.state === 'closed') {
+        if (args.sourceBranch === 'feat-b') {
+          return [{ ...listed(12, 'feat-b', 'main'), headSha: 'feat-b-oid', state: 'closed', mergedAt: '2026-01-01T00:00:00Z' }];
+        }
+        return [];
+      }
+      return [listed(11, 'feat-a', 'main'), listed(13, 'feat-c', 'feat-b')];
+    };
+    const el = await fixture<GnStackMergeDialog>(html`<gn-stack-merge-dialog></gn-stack-merge-dialog>`);
+    await el.open({ repositoryPath: '/repo', stack: threeStack, branches: threeBranches, target: TARGETS.github });
+    await waitUntil(() => $(el, '.merge-btn'));
+    // Preview must already project feat-c -> main
+    expect(el.shadowRoot!.textContent).to.contain('main');
+
+    ($(el, '.merge-btn') as HTMLButtonElement).click();
+    await waitUntil(() => $(el, '.done-btn') !== null);
+
+    expect($(el, '.notice.error')).to.be.null;
+    const updates = calls.filter((c) => c.command === 'update_pull_request');
+    const featCUpdate = updates.find((c) => c.args.number === 13);
+    expect(featCUpdate).to.not.be.undefined;
+    expect((featCUpdate?.args.input as { base?: string })?.base).to.equal('main');
+  });
 });

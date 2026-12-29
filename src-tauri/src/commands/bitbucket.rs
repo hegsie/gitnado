@@ -447,6 +447,7 @@ pub async fn list_bitbucket_pull_requests(
     token: Option<String>,
     username: Option<String>,
     app_password: Option<String>,
+    source_branch: Option<String>,
 ) -> Result<Vec<BitbucketPullRequest>> {
     let auth_header = get_auth_header_with_token(
         token.as_deref(),
@@ -474,8 +475,12 @@ pub async fn list_bitbucket_pull_requests(
     );
 
     let client = api_client()?;
-    let response = client
-        .get(&url)
+    let mut request = client.get(&url);
+    if let Some(branch) = source_branch.as_deref().filter(|b| !b.is_empty()) {
+        let escaped = branch.replace('\\', "\\\\").replace('"', "\\\"");
+        request = request.query(&[("q", format!("source.branch.name=\"{}\"", escaped))]);
+    }
+    let response = request
         .header("Authorization", auth_header)
         .send()
         .await

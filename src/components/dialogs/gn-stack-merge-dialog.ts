@@ -146,6 +146,7 @@ export class GnStackMergeDialog extends LitElement {
   @state() private bottoms: StackPrStep[] = [];
   @state() private selected = '';
   @state() private steps: StackPrStep[] = [];
+  @state() private projectedSteps: StackPrStep[] = [];
   @state() private info: PullRequestMergeInfo | null = null;
   @state() private method = '';
   /** Why the last attempt did not merge, above the refreshed details. */
@@ -253,7 +254,16 @@ export class GnStackMergeDialog extends LitElement {
       }
       // On recovery keep the original dependency preview. A fresh plan may
       // already have removed the merged parent and promoted its children.
-      if (info.data.state !== 'merged' || !this.attempted) this.steps = plan.data;
+      if (info.data.state !== 'merged' || !this.attempted) {
+        const projected = await planStackPullRequests(stack, branches, target, token, step.branch);
+        if (gen !== this.generation) return false;
+        if (!projected.success || !projected.data) {
+          this.unavailable(`Could not project post-merge ${target.itemNounPlural} from ${target.providerName}: ${projected.error?.message ?? 'Unknown error'}`);
+          return true;
+        }
+        this.steps = plan.data;
+        this.projectedSteps = projected.data;
+      }
       if (info.data.state === 'merged' && (!commitsMatch(info.data.headSha, branches.get(step.branch)?.targetOid)
         || info.data.sourceBranch !== step.branch || info.data.targetBranch !== stack.base)) {
         this.unavailable('The merged request differs from the stack you confirmed. Review the stack before syncing.');
@@ -388,12 +398,14 @@ export class GnStackMergeDialog extends LitElement {
 
   /** The requests above the selected one, and where each will point. */
   private get dependents(): Array<{ step: StackPrStep; into: string }> {
+    const projectedByBranch = new Map(this.projectedSteps.map((s) => [s.branch, s]));
     const above = new Set([this.selected]);
     return this.steps.flatMap((step) => {
       if (step.branch === this.selected || !above.has(step.base)) return [];
       above.add(step.branch);
       if (!step.existing) return [];
-      const into = step.base === this.selected ? this.request!.stack.base : step.base;
+      const into = projectedByBranch.get(step.branch)?.base
+        ?? (step.base === this.selected ? this.request!.stack.base : step.base);
       return [{ step, into }];
     });
   }
