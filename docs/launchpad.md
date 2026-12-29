@@ -1,10 +1,10 @@
 # Launchpad
 
-**Launchpad** (command palette) collects two things from every connected GitHub,
-GitLab, Bitbucket and Azure DevOps account:
+**Launchpad** (toolbar or command palette) opens as a tab and collects two things
+from every connected GitHub, GitLab, Bitbucket and Azure DevOps account:
 
 - open pull or merge requests that are waiting for your review
-- your own open requests with a failing check
+- your own open requests, with any failing checks
 
 It works without a repository open. **Open review** and the check buttons lead
 to the provider's page. A request found through several accounts is listed once.
@@ -38,7 +38,8 @@ from every account.
   most recently updated repositories and matches your account against the
   reviewers of each open request. It says when there are more repositories. Setting a
   workspace on the account narrows the search.
-- **Azure DevOps** does not list requests addressed to a group you belong to. An
+- **Azure DevOps** leaves out requests addressed only to a team or group you
+  belong to, unless you turn off **Direct Review Requests Only** in Settings. An
   account without an organization covers every organization it can see. Its
   requests show when they were opened, as no update time is reported.
 - **GitHub** is read with a personal or OAuth token. A GitHub App has no reviews

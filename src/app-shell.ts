@@ -1876,7 +1876,11 @@ export class AppShell extends LitElement {
       const repoChanged = this.activeRepository?.repository.path !== newActiveRepo?.repository.path;
       const repoWasClosed = state.openRepositories.length < previous.openRepositories.length;
       this.activeRepository = newActiveRepo;
-      if (repoChanged && newActiveRepo && !repoWasClosed) this.activateRepositoryCenterPane();
+      // Restoring last session's tabs is not a choice to leave Launchpad
+      const restoringBehindLaunchpad = this.isRestoringRepositories && this.launchpadActive;
+      if (repoChanged && newActiveRepo && !repoWasClosed && !restoringBehindLaunchpad) {
+        this.activateRepositoryCenterPane();
+      }
       if (!newActiveRepo && dialogs.isOpen('settings')) this.openSettings();
 
       // The graph hasn't restored the incoming tab's view until it renders.

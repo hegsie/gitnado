@@ -1003,6 +1003,39 @@ describe('app-shell multi-repo behavior', () => {
       }
     });
 
+    it('keeps Launchpad in front when it opens on startup', async () => {
+      mockResponses['open_repository'] = (args) => mockRepo(args.path as string, 'restored');
+      settingsStore.setState({ openLaunchpadOnStartup: true });
+      repositoryStore.setState({
+        persistedOpenRepos: [
+          { path: '/repo/one', name: 'one' },
+          { path: '/repo/two', name: 'two' },
+        ],
+        persistedActivePath: '/repo/one',
+      });
+
+      const el = createAppShell();
+      document.body.appendChild(el);
+      const launchpadHidden = () =>
+        el.shadowRoot!.querySelector<HTMLElement>('.launchpad-pane')?.hidden;
+      try {
+        await waitUntil(
+          () => repositoryStore.getState().openRepositories.length === 2,
+          'expected both persisted repos to be restored'
+        );
+        await new Promise((r) => setTimeout(r, 50));
+        expect(launchpadHidden()).to.equal(false);
+
+        // Choosing a repository afterwards still leaves Launchpad
+        repositoryStore.getState().setActiveIndex(1);
+        await el.updateComplete;
+        expect(launchpadHidden()).to.equal(true);
+      } finally {
+        settingsStore.setState({ openLaunchpadOnStartup: false });
+        el.remove();
+      }
+    });
+
     it('reports and prunes repos that fail to restore', async () => {
       mockResponses['open_repository'] = (args) => {
         if (args.path === '/repo/gone') {
