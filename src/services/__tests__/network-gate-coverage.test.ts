@@ -172,6 +172,8 @@ const NETWORK_COMMANDS = new Set([
   'get_gitlab_merge_info', 'merge_gitlab_merge_request',
   'get_bitbucket_merge_info', 'merge_bitbucket_pull_request',
   'get_ado_merge_info', 'merge_ado_pull_request',
+  'get_github_launchpad', 'get_gitlab_launchpad',
+  'get_bitbucket_launchpad', 'get_ado_launchpad',
   'get_repo_labels', 'check_bitbucket_connection',
   'check_bitbucket_connection_with_token',
   'get_github_pr_comments', 'add_github_pr_comment',

@@ -49,6 +49,7 @@ describe('format', () => {
     it('should return years ago for old timestamps', () => {
       const now = Math.floor(Date.now() / 1000);
       expect(formatRelativeTime(now - 86400 * 400)).to.equal('1y ago');
+      expect(formatRelativeTime(now - 86400 * 362)).to.equal('1y ago');
     });
   });
 

@@ -48,6 +48,75 @@ pub fn bearer_auth_header(token: &str) -> String {
     format!("Bearer {}", token)
 }
 
+/// How a provider's JSON API is signed in to.
+pub enum Auth {
+    /// A complete `Authorization` header value.
+    Header(String),
+    /// GitHub's REST and GraphQL APIs, which also want a media type and version.
+    GitHub(String),
+    /// OAuth tokens go in `Authorization`, personal ones in `PRIVATE-TOKEN`;
+    /// they cannot be told apart, so the second is tried when the first is
+    /// refused, as everywhere else in `gitlab.rs`.
+    GitLab(String),
+}
+
+/// Send a request and return its status, headers and JSON body (`Null` when
+/// the body is not JSON). Offline mode and the host allowlist are enforced
+/// here, against `base`.
+pub async fn send_json(
+    label: &str,
+    base: &str,
+    auth: &Auth,
+    method: reqwest::Method,
+    url: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<(
+    reqwest::StatusCode,
+    reqwest::header::HeaderMap,
+    serde_json::Value,
+)> {
+    let client = build_guarded_provider_http_client(base)?;
+    let attempt = |header: &'static str, value: String| {
+        let mut request = client.request(method.clone(), url).header(header, value);
+        if matches!(auth, Auth::GitHub(_)) {
+            request = request
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28");
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        request.send()
+    };
+    let failed =
+        |e: reqwest::Error| GitnadoError::OperationFailed(format!("Could not reach {label}: {e}"));
+    let response = match auth {
+        Auth::Header(value) => attempt("Authorization", value.clone())
+            .await
+            .map_err(failed)?,
+        Auth::GitHub(token) => attempt("Authorization", bearer_auth_header(token))
+            .await
+            .map_err(failed)?,
+        Auth::GitLab(token) => {
+            let first = attempt("Authorization", bearer_auth_header(token))
+                .await
+                .map_err(failed)?;
+            if first.status() == reqwest::StatusCode::UNAUTHORIZED {
+                attempt("PRIVATE-TOKEN", token.clone())
+                    .await
+                    .map_err(failed)?
+            } else {
+                first
+            }
+        }
+    };
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.text().await.unwrap_or_default();
+    let body = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    Ok((status, headers, body))
+}
+
 /// Extract a human-readable rate-limit hint from standard provider response
 /// headers (`retry-after`, `x-ratelimit-remaining` / `x-ratelimit-reset`,
 /// `ratelimit-remaining` / `ratelimit-reset`) when the request was throttled.

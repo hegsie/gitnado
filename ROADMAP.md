@@ -239,7 +239,8 @@ Gitnado's advantage stays the same: everything above runs **locally, with no acc
 
 - ✅ **Local AI PR review:** run a full review of any PR/MR branch (yours or a teammate's) using a local or BYO model (`review_branch_diff`, `<gn-ai-review-panel>`). Show findings and optionally post them as review comments through the existing provider integrations.
 - ✅ **Review comment resolution:** turn a PR review comment into a suggested unified diff patch (`suggest_comment_resolution_patch`, `apply_comment_resolution_patch`) and apply the fix to the working tree.
-- **Unified Launchpad:** a single inbox of PRs to review, PRs with failing CI, assigned issues and mentions across GitHub, GitLab, Bitbucket, Azure DevOps and Jira, with snooze and pin. Fetched directly from providers, with no Gitnado cloud involved.
+- ✅ **Unified Launchpad (reviews and checks):** a single inbox of PRs to review and your own PRs with failing CI across every connected GitHub, GitLab, Bitbucket and Azure DevOps account. Fetched directly from providers, with no Gitnado cloud involved. _(Open **Launchpad** from the command palette, with or without a repository open.)_
+- **Unified Launchpad (issues and triage):** add assigned issues, Jira and mentions, with snooze and pin.
 - ✅ **CI awareness ("Explain this CI failure"):** summarize failing check and pipeline logs with AI and offer an actionable root cause + fix (`explain_ci_failure`, `<gn-ai-review-panel>`).
 - **Shareable patches without a cloud:** share a working-tree change as a signed patch file, bundle or provider gist/snippet, as an offline-friendly alternative to cloud patch services.
 

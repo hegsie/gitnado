@@ -875,6 +875,13 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       action: shell.requiresRepository(() => { shell.compareBranchesDialog?.open(); }),
     },
     {
+      id: 'launchpad',
+      label: 'Launchpad (reviews and failing checks)',
+      category: 'action',
+      icon: 'activity',
+      action: () => { dialogs.open('launchpad'); },
+    },
+    {
       id: 'workspaces',
       label: 'Manage workspaces',
       category: 'action',

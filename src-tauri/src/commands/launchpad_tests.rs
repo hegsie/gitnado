@@ -1,0 +1,522 @@
+use super::*;
+use crate::services::security::test_support::{self, no_policy};
+use crate::test_utils::MockHttp;
+
+fn api(label: &'static str, server: &MockHttp) -> Api {
+    Api {
+        label,
+        base: server.url.clone(),
+        auth: match label {
+            "GitHub" => Auth::GitHub("t".into()),
+            "GitLab" => Auth::GitLab("t".into()),
+            _ => Auth::Header("Bearer t".into()),
+        },
+    }
+}
+
+fn numbers(found: &Launchpad) -> Vec<u64> {
+    found.items.iter().map(|i| i.number).collect()
+}
+
+fn check(name: &str, url: &str) -> FailingCheck {
+    FailingCheck {
+        name: name.into(),
+        url: url.into(),
+    }
+}
+
+// --- GitHub -----------------------------------------------------------------
+
+fn github_pr(number: u64, rollup: Value) -> Value {
+    json!({
+        "number": number,
+        "title": format!("PR {number}"),
+        "url": format!("https://github.com/octo/app/pull/{number}"),
+        "isDraft": false,
+        "updatedAt": "2026-01-02T03:04:05Z",
+        "author": { "login": "ada" },
+        "repository": { "nameWithOwner": "octo/app" },
+        "commits": { "nodes": [{ "commit": { "statusCheckRollup": rollup } }] },
+    })
+}
+
+fn github_page(nodes: Value, next: Option<&str>) -> Value {
+    json!({ "data": { "search": {
+        "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+        "nodes": nodes,
+    } } })
+}
+
+#[tokio::test]
+async fn github_reviews_are_read_to_the_last_page() {
+    let _guard = no_policy();
+    let server = MockHttp::start(vec![(
+        "POST /graphql",
+        vec![
+            (
+                200,
+                github_page(json!([github_pr(1, Value::Null)]), Some("c1")),
+            ),
+            (200, github_page(json!([github_pr(2, Value::Null)]), None)),
+        ],
+    )]);
+    let found = api("GitHub", &server)
+        .github_search("q", true)
+        .await
+        .unwrap();
+    assert_eq!(numbers(&found), [1, 2]);
+    assert!(found.warnings.is_empty());
+    let item = &found.items[0];
+    assert!(item.review_requested && item.failing_checks.is_empty());
+    assert_eq!(item.repository, "octo/app");
+    assert_eq!(item.author, "ada");
+    let sent = server.requests("POST /graphql");
+    assert_eq!(sent[1].1["variables"]["after"], "c1");
+}
+
+#[tokio::test]
+async fn github_lists_own_requests_only_when_a_check_fails() {
+    let _guard = no_policy();
+    let rollup =
+        |state: &str, nodes: Value| json!({ "state": state, "contexts": { "nodes": nodes } });
+    let server = MockHttp::start(vec![(
+        "POST /graphql",
+        vec![(
+            200,
+            github_page(
+                json!([
+                    github_pr(
+                        1,
+                        rollup(
+                            "FAILURE",
+                            json!([
+                                { "name": "build", "conclusion": "SUCCESS", "permalink": "https://github.com/ok" },
+                                { "name": "test", "conclusion": "FAILURE", "permalink": "https://github.com/run/9" },
+                                { "context": "ci/x", "state": "ERROR", "targetUrl": "file:///etc/passwd" },
+                            ])
+                        )
+                    ),
+                    github_pr(2, rollup("SUCCESS", json!([]))),
+                    github_pr(3, Value::Null),
+                    github_pr(4, rollup("FAILURE", json!([]))),
+                ]),
+                None,
+            ),
+        )],
+    )]);
+    let found = api("GitHub", &server)
+        .github_search("q", false)
+        .await
+        .unwrap();
+    assert_eq!(numbers(&found), [1, 4]);
+    let checks = "https://github.com/octo/app/pull/1/checks";
+    assert_eq!(
+        found.items[0].failing_checks,
+        // Whoever posts a status picks its link: only web addresses pass
+        [
+            check("test", "https://github.com/run/9"),
+            check("ci/x", checks)
+        ]
+    );
+    assert_eq!(found.items[1].failing_checks.len(), 1);
+    assert!(!found.items[0].review_requested);
+}
+
+#[tokio::test]
+async fn github_errors_inside_a_success_are_not_an_empty_inbox() {
+    let _guard = no_policy();
+    let error = json!([{ "type": "RATE_LIMITED", "message": "API rate limit exceeded" }]);
+    let server = MockHttp::start(vec![(
+        "POST /graphql",
+        vec![(200, json!({ "data": null, "errors": error }))],
+    )]);
+    let err = api("GitHub", &server).github().await.unwrap_err();
+    assert!(err.to_string().contains("rate limit"), "{err}");
+
+    // One organization the token may not read leaves the rest standing
+    let mut partial = github_page(json!([null, github_pr(5, Value::Null)]), None);
+    partial["errors"] = json!([{ "message": "Resource protected by SAML" }]);
+    let server = MockHttp::start(vec![("POST /graphql", vec![(200, partial)])]);
+    let found = api("GitHub", &server)
+        .github_search("q", true)
+        .await
+        .unwrap();
+    assert_eq!(numbers(&found), [5]);
+    assert!(found.warnings[0].contains("SAML"));
+}
+
+#[tokio::test]
+async fn a_page_that_fails_keeps_the_ones_before_it() {
+    let _guard = no_policy();
+    let server = MockHttp::start(vec![(
+        "POST /graphql",
+        vec![
+            (
+                200,
+                github_page(json!([github_pr(1, Value::Null)]), Some("c1")),
+            ),
+            (502, Value::Null),
+        ],
+    )]);
+    let found = api("GitHub", &server)
+        .github_search("q", true)
+        .await
+        .unwrap();
+    assert_eq!(numbers(&found), [1]);
+    assert!(found.warnings[0].contains("Only part"));
+}
+
+// --- GitLab -----------------------------------------------------------------
+
+fn gitlab_mr(iid: u64) -> Value {
+    json!({
+        "iid": iid,
+        "project_id": 7,
+        "title": format!("MR {iid}"),
+        "web_url": format!("https://gitlab.com/g/app/-/merge_requests/{iid}"),
+        "references": { "full": format!("g/sub/app!{iid}") },
+        "author": { "name": "Ada" },
+        "updated_at": "2026-01-02T03:04:05Z",
+        "draft": true,
+    })
+}
+
+#[tokio::test]
+async fn gitlab_reviews_leave_out_the_ones_already_done() {
+    let _guard = no_policy();
+    let reviewer = |state: &str| {
+        vec![(
+            200,
+            json!([
+                { "user": { "id": 1 }, "state": "approved" },
+                { "user": { "id": 42 }, "state": state },
+            ]),
+        )]
+    };
+    let server = MockHttp::start(vec![
+        ("GET /api/v4/user", vec![(200, json!({ "id": 42 }))]),
+        (
+            "GET /api/v4/merge_requests",
+            vec![(200, json!([gitlab_mr(1), gitlab_mr(2), gitlab_mr(3)]))],
+        ),
+        (
+            "GET /api/v4/projects/7/merge_requests/1/reviewers",
+            reviewer("unreviewed"),
+        ),
+        (
+            "GET /api/v4/projects/7/merge_requests/2/reviewers",
+            reviewer("requested_changes"),
+        ),
+        // An older server without the endpoint
+        (
+            "GET /api/v4/projects/7/merge_requests/3/reviewers",
+            vec![(404, Value::Null)],
+        ),
+    ]);
+    let found = api("GitLab", &server).gitlab_reviews().await.unwrap();
+    assert_eq!(numbers(&found), [1, 3]);
+    assert_eq!(found.items[0].repository, "g/sub/app");
+    assert!(found.items[0].draft && found.items[0].review_requested);
+    let sent = server.requests("GET /api/v4/merge_requests");
+    assert!(sent[0].0.contains("reviewer_id=42") && sent[0].0.contains("scope=all"));
+}
+
+#[tokio::test]
+async fn gitlab_failing_pipelines_link_to_the_pipeline() {
+    let _guard = no_policy();
+    let detail = |iid: u64, status: &str| {
+        let mut mr = gitlab_mr(iid);
+        mr["head_pipeline"] =
+            json!({ "id": 90 + iid, "status": status, "web_url": "https://gitlab.com/p/91" });
+        vec![(200, mr)]
+    };
+    let server = MockHttp::start(vec![
+        (
+            "GET /api/v4/merge_requests",
+            vec![(200, json!([gitlab_mr(1), gitlab_mr(2), gitlab_mr(3)]))],
+        ),
+        (
+            "GET /api/v4/projects/7/merge_requests/1",
+            detail(1, "failed"),
+        ),
+        (
+            "GET /api/v4/projects/7/merge_requests/2",
+            detail(2, "success"),
+        ),
+        (
+            "GET /api/v4/projects/7/merge_requests/3",
+            vec![(500, json!({ "message": "boom" }))],
+        ),
+    ]);
+    let found = api("GitLab", &server).gitlab_failing().await.unwrap();
+    assert_eq!(numbers(&found), [1]);
+    assert_eq!(
+        found.items[0].failing_checks,
+        [check("Pipeline #91", "https://gitlab.com/p/91")]
+    );
+    assert!(found.warnings[0].contains("Pipelines not read (1)"));
+}
+
+// --- Bitbucket --------------------------------------------------------------
+
+fn bitbucket_pr(id: u64) -> Value {
+    json!({
+        "id": id,
+        "title": format!("PR {id}"),
+        "links": { "html": { "href": format!("https://bitbucket.org/ws/app/pull-requests/{id}") } },
+        "destination": { "repository": { "full_name": "ws/app" } },
+        "author": { "display_name": "Ada" },
+        "updated_on": "2026-01-02T03:04:05Z",
+    })
+}
+
+#[tokio::test]
+async fn bitbucket_searches_every_workspace_and_repository() {
+    let _guard = no_policy();
+    let mut approved = bitbucket_pr(2);
+    approved["participants"] = json!([{ "user": { "uuid": "{me}" }, "approved": true }]);
+    let mut waiting = bitbucket_pr(1);
+    waiting["participants"] =
+        json!([{ "user": { "uuid": "{me}" }, "approved": false, "state": null }]);
+    let server = MockHttp::start(vec![
+        ("GET /user", vec![(200, json!({ "uuid": "{me}" }))]),
+        (
+            "GET /user/workspaces",
+            vec![(
+                200,
+                json!({ "values": [
+                { "workspace": { "slug": "ws" } }, { "workspace": { "slug": "locked" } },
+            ] }),
+            )],
+        ),
+        (
+            "GET /repositories/ws?",
+            vec![(
+                200,
+                json!({ "values": [{ "full_name": "ws/app", "updated_on": "2026" }] }),
+            )],
+        ),
+        (
+            "GET /repositories/ws/app/pullrequests?q=",
+            vec![
+                (
+                    200,
+                    json!({ "values": [waiting], "next": "https://evil.test/steal" }),
+                ),
+                (200, json!({ "values": [approved] })),
+            ],
+        ),
+        (
+            "GET /workspaces/ws/pullrequests/%7Bme%7D",
+            vec![(200, json!({ "values": [bitbucket_pr(3), bitbucket_pr(4)] }))],
+        ),
+        (
+            "GET /repositories/ws/app/pullrequests/3/statuses",
+            vec![(
+                200,
+                json!({ "values": [
+                { "name": "Pipeline", "state": "FAILED", "url": "https://bitbucket.org/run/1" },
+                { "name": "Lint", "state": "SUCCESSFUL", "url": "https://bitbucket.org/run/2" },
+            ] }),
+            )],
+        ),
+        (
+            "GET /repositories/ws/app/pullrequests/4/statuses",
+            vec![(200, json!({ "values": [] }))],
+        ),
+    ]);
+    let found = api("Bitbucket", &server).bitbucket("").await.unwrap();
+    assert_eq!(numbers(&found), [1, 3]);
+    assert!(found.items[0].review_requested);
+    assert_eq!(
+        found.items[1].failing_checks,
+        [check("Pipeline", "https://bitbucket.org/run/1")]
+    );
+    // The workspace that could not be read is named as a gap, not hidden
+    assert!(found
+        .warnings
+        .iter()
+        .any(|w| w.contains("Workspaces not read (1)")));
+    let pages = server.requests("GET /repositories/ws/app/pullrequests?q=");
+    assert!(
+        pages[1].0.ends_with("page=2"),
+        "the next page is asked for here"
+    );
+
+    // A configured workspace narrows it down
+    let before = server.requests("GET /user/workspaces").len();
+    api("Bitbucket", &server).bitbucket("ws").await.unwrap();
+    assert_eq!(server.requests("GET /user/workspaces").len(), before);
+}
+
+#[tokio::test]
+async fn bitbucket_says_when_not_every_repository_was_checked() {
+    let _guard = no_policy();
+    let repositories: Vec<Value> = (0..60)
+        .map(|i| json!({ "full_name": format!("ws/r{i}"), "updated_on": format!("{i:02}") }))
+        .collect();
+    let server = MockHttp::start(vec![
+        (
+            "GET /repositories/ws?",
+            vec![(200, json!({ "values": repositories }))],
+        ),
+        (
+            "GET /repositories/ws/",
+            vec![(200, json!({ "values": [] }))],
+        ),
+    ]);
+    let found = api("Bitbucket", &server)
+        .bitbucket_reviews(&["ws".to_string()], "{me}")
+        .await
+        .unwrap();
+    assert!(found.warnings[0].contains("Only the 50 most recently"));
+    assert_eq!(server.requests("GET /repositories/ws/").len(), 50);
+    assert!(server.requests("GET /repositories/ws/r9/").is_empty());
+}
+
+// --- Azure DevOps -----------------------------------------------------------
+
+fn azure_pr(id: u64, vote: i64) -> Value {
+    json!({
+        "pullRequestId": id,
+        "title": format!("PR {id}"),
+        "createdBy": { "displayName": "Ada" },
+        "creationDate": "2026-01-02T03:04:05Z",
+        "repository": { "id": "r1", "name": "my app", "project": { "id": "p1", "name": "Team" } },
+        "reviewers": [{ "id": "ME-1", "vote": vote }],
+    })
+}
+
+#[tokio::test]
+async fn azure_looks_in_every_project() {
+    let _guard = no_policy();
+    let server = MockHttp::start(vec![
+        (
+            "GET /org/_apis/connectionData",
+            vec![(200, json!({ "authenticatedUser": { "id": "me-1" } }))],
+        ),
+        (
+            "GET /org/_apis/projects",
+            vec![(200, json!({ "value": [{ "id": "p1" }, { "id": "p2" }] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.reviewerId=me-1",
+            vec![(200, json!({ "value": [azure_pr(1, 0), azure_pr(2, -5)] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.creatorId=me-1",
+            vec![(200, json!({ "value": [azure_pr(3, 0), azure_pr(4, 0)] }))],
+        ),
+        ("GET /org/p2/_apis/git/pullrequests", vec![(403, Value::Null)]),
+        (
+            "GET /org/p1/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2Fp1%2F3",
+            vec![(200, json!({ "value": [
+                {
+                    "status": "rejected",
+                    "configuration": { "type": { "id": ADO_BUILD_POLICY }, "settings": { "displayName": "PR build" } },
+                    "context": { "buildId": 77 },
+                },
+                // A missing approval is not a failing check
+                { "status": "rejected", "configuration": { "type": { "id": "reviewers" } } },
+            ] }))],
+        ),
+        (
+            "GET /org/p1/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2Fp1%2F4",
+            vec![(200, json!({ "value": [] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/3/statuses",
+            vec![(200, json!({ "value": [] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/4/statuses",
+            vec![(200, json!({ "value": [
+                { "id": 1, "state": "failed", "context": { "genre": "ci", "name": "scan" } },
+                { "id": 2, "state": "succeeded", "context": { "genre": "ci", "name": "scan" } },
+            ] }))],
+        ),
+    ]);
+    let found = api("Azure DevOps", &server).azure("org").await.unwrap();
+    assert_eq!(
+        numbers(&found),
+        [1, 3],
+        "voted on and since fixed are left out"
+    );
+    assert_eq!(
+        found.items[0].url,
+        format!("{}/org/Team/_git/my%20app/pullrequest/1", server.url)
+    );
+    assert_eq!(
+        found.items[1].failing_checks,
+        [check(
+            "PR build",
+            &format!("{}/org/p1/_build/results?buildId=77", server.url)
+        )]
+    );
+    assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+    assert!(found.warnings[0].contains("Projects not read (1)"));
+}
+
+// --- Shared -----------------------------------------------------------------
+
+#[tokio::test]
+async fn one_half_failing_leaves_the_other() {
+    let review = LaunchpadItem {
+        url: "https://x.test/1".into(),
+        repository: "a/b".into(),
+        number: 1,
+        title: "t".into(),
+        author: "a".into(),
+        draft: false,
+        updated_at: String::new(),
+        review_requested: true,
+        failing_checks: Vec::new(),
+    };
+    let error = || Err(GitnadoError::OperationFailed("rate limit".into()));
+    let found = combine(
+        Ok(Launchpad {
+            items: vec![review],
+            warnings: vec![],
+        }),
+        error(),
+    )
+    .unwrap();
+    assert_eq!(found.items.len(), 1);
+    assert!(found.warnings[0].starts_with("Failing checks could not be read"));
+    assert!(combine(error(), error()).is_err());
+}
+
+#[tokio::test]
+async fn a_dead_token_is_told_apart() {
+    let _guard = no_policy();
+    for (status, label) in [(401, "Bitbucket"), (203, "Azure DevOps")] {
+        let server = MockHttp::start(vec![("GET /", vec![(status, Value::Null)])]);
+        let api = api(label, &server);
+        let err = if label == "Bitbucket" {
+            api.bitbucket("").await
+        } else {
+            api.azure("org").await
+        }
+        .unwrap_err();
+        assert!(matches!(err, GitnadoError::AuthenticationRequired), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn offline_mode_refuses_every_provider() {
+    let _guard = test_support::offline();
+    let t = || "t".to_string();
+    let errors = [
+        get_github_launchpad(t()).await.unwrap_err(),
+        get_gitlab_launchpad("https://gitlab.com".into(), t())
+            .await
+            .unwrap_err(),
+        get_bitbucket_launchpad(String::new(), t())
+            .await
+            .unwrap_err(),
+        get_ado_launchpad("org".into(), t()).await.unwrap_err(),
+    ];
+    for error in errors {
+        assert!(matches!(error, GitnadoError::NetworkBlocked(_)), "{error}");
+    }
+}

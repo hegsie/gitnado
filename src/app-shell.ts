@@ -128,6 +128,7 @@ import './components/dialogs/gn-azure-devops-dialog.ts';
 import './components/dialogs/gn-profile-manager-dialog.ts';
 import './components/dialogs/gn-migration-dialog.ts';
 import './components/dialogs/gn-workspace-manager-dialog.ts';
+import './components/dialogs/gn-launchpad-dialog.ts';
 import './components/dialogs/gn-scan-repositories-dialog.ts';
 import './components/dialogs/gn-init-dialog.ts';
 import './components/dialogs/gn-hooks-dialog.ts';
@@ -7383,6 +7384,12 @@ export class AppShell extends LitElement {
         @close=${() => { dialogs.close('migration'); }}
         @open-profile-manager=${() => { dialogs.open('profileManager'); }}
       ></gn-migration-dialog>
+
+      <gn-launchpad-dialog
+        ?open=${dialogs.isOpen('launchpad')}
+        @close=${() => { dialogs.close('launchpad'); }}
+        @open-profile-manager=${() => { dialogs.open('profileManager'); }}
+      ></gn-launchpad-dialog>
 
       <gn-workspace-manager-dialog
         ?open=${dialogs.isOpen('workspaceManager')}

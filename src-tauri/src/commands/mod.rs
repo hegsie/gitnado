@@ -43,6 +43,7 @@ pub mod guardrail;
 pub mod hooks;
 pub mod issue_templates;
 pub mod jira;
+pub mod launchpad;
 pub mod lfs;
 pub mod line_history;
 pub mod local_ai;

@@ -26,7 +26,7 @@ use tauri::command;
 
 use crate::commands::{azure_devops, bitbucket, github, gitlab};
 use crate::error::{GitnadoError, Result};
-use crate::services::provider_http;
+use crate::services::provider_http::{self, Auth};
 
 /// How often a provider still computing mergeability, or still finishing an
 /// accepted merge, is asked again.
@@ -131,14 +131,6 @@ enum Repo {
     },
 }
 
-enum Auth {
-    Header(String),
-    /// OAuth tokens go in `Authorization`, personal ones in `PRIVATE-TOKEN`;
-    /// they cannot be told apart, so the second is tried when the first is
-    /// refused, as everywhere else in `gitlab.rs`.
-    GitLab(String),
-}
-
 struct Host {
     repo: Repo,
     base: String,
@@ -156,7 +148,7 @@ enum Sent {
     Blocked(String),
 }
 
-fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
@@ -166,7 +158,7 @@ fn required(value: &Value, pointer: &str, label: &str) -> Result<String> {
     })
 }
 
-fn items(value: &Value, pointer: &str) -> Vec<Value> {
+pub(crate) fn items(value: &Value, pointer: &str) -> Vec<Value> {
     value
         .pointer(pointer)
         .and_then(Value::as_array)
@@ -182,7 +174,7 @@ fn method(id: &str, label: &str) -> MergeMethod {
 }
 
 /// The provider's own words from an error body, whichever field holds them.
-fn error_message(body: &Value) -> Option<String> {
+pub(crate) fn error_message(body: &Value) -> Option<String> {
     ["/message", "/error/message", "/error_description", "/error"]
         .iter()
         .find_map(|p| match body.pointer(p) {
@@ -255,42 +247,10 @@ impl Host {
         url: &str,
         body: Option<&Value>,
     ) -> Result<(StatusCode, Value)> {
-        let client = provider_http::build_guarded_provider_http_client(&self.base)?;
-        let attempt = |header: &'static str, value: String| {
-            let mut request = client.request(method.clone(), url).header(header, value);
-            if matches!(self.repo, Repo::GitHub { .. }) {
-                request = request
-                    .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28");
-            }
-            if let Some(body) = body {
-                request = request.json(body);
-            }
-            request.send()
-        };
-        let failed = |e: reqwest::Error| {
-            GitnadoError::OperationFailed(format!("Could not reach {}: {e}", self.label()))
-        };
-        let response = match &self.auth {
-            Auth::Header(value) => attempt("Authorization", value.clone())
-                .await
-                .map_err(failed)?,
-            Auth::GitLab(token) => {
-                let first = attempt("Authorization", format!("Bearer {token}"))
-                    .await
-                    .map_err(failed)?;
-                if first.status() == StatusCode::UNAUTHORIZED {
-                    attempt("PRIVATE-TOKEN", token.clone())
-                        .await
-                        .map_err(failed)?
-                } else {
-                    first
-                }
-            }
-        };
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        Ok((status, serde_json::from_str(&body).unwrap_or(Value::Null)))
+        let (status, _, body) =
+            provider_http::send_json(self.label(), &self.base, &self.auth, method, url, body)
+                .await?;
+        Ok((status, body))
     }
 
     async fn get(&self, url: &str) -> Result<Value> {
@@ -980,7 +940,7 @@ async fn github_host(owner: String, repo: String, token: Option<String>) -> Resu
     Ok(Host {
         repo: Repo::GitHub { owner, repo },
         base: "https://api.github.com".to_string(),
-        auth: Auth::Header(provider_http::bearer_auth_header(&token)),
+        auth: Auth::GitHub(token),
         poll_delay: POLL_DELAY,
     })
 }
