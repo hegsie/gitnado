@@ -254,33 +254,36 @@ impl RenameIndex {
         }
     }
 
-    /// Return the unique current branch that held `name` at `ts`, using
-    /// `checkout_old_oid` to break same-second reuse ties or recover from a
-    /// backward clock jump. Returns `None` if ownership remains ambiguous.
+    /// Return the unique current branch that held `name` at `ts`, prioritizing
+    /// intervals that match both `ts` and `checkout_old_oid`, then a unique OID
+    /// match across all intervals (clock skew, even if `ts` lands inside a prior
+    /// holder's interval), and finally a unique timestamp match. Returns `None`
+    /// whenever multiple distinct owners match at the winning tier.
     fn unique_owner_at(&self, name: &str, ts: i64, checkout_old_oid: Oid) -> Option<&str> {
         let intervals = self.by_name.get(name)?;
         let by_ts: Vec<&NameInterval> = intervals
             .iter()
             .filter(|iv| iv.start_ts <= ts && ts <= iv.end_ts)
             .collect();
-        if let Some(owner) = Self::single_owner(by_ts.iter().copied()) {
-            return Some(owner);
-        }
         if checkout_old_oid.is_zero() {
-            return None;
+            return Self::single_owner(by_ts.into_iter());
         }
-        if !by_ts.is_empty() {
-            return Self::single_owner(
-                by_ts
-                    .into_iter()
-                    .filter(|iv| iv.oids.contains(&checkout_old_oid)),
-            );
+        let by_ts_and_oid: Vec<&NameInterval> = by_ts
+            .iter()
+            .copied()
+            .filter(|iv| iv.oids.contains(&checkout_old_oid))
+            .collect();
+        if !by_ts_and_oid.is_empty() {
+            return Self::single_owner(by_ts_and_oid.into_iter());
         }
-        Self::single_owner(
-            intervals
-                .iter()
-                .filter(|iv| iv.oids.contains(&checkout_old_oid)),
-        )
+        let by_oid: Vec<&NameInterval> = intervals
+            .iter()
+            .filter(|iv| iv.oids.contains(&checkout_old_oid))
+            .collect();
+        if !by_oid.is_empty() {
+            return Self::single_owner(by_oid.into_iter());
+        }
+        Self::single_owner(by_ts.into_iter())
     }
 }
 

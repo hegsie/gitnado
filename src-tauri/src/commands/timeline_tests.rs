@@ -871,6 +871,84 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
         !reflog9.iter().any(|e| e.title.contains("skewed commit")),
         "backward clock jump on checkout should still deduplicate via OID fallback: {reflog9:?}"
     );
+
+    // Case 10: backward clock jump landing inside a prior name-holder's
+    // interval still resolves to the recreated branch via unique OID match.
+    let t10 = TestRepo::with_initial_commit();
+    let default10 = t10.repo().head().unwrap().shorthand().unwrap().to_string();
+    let base10 = t10.repo().head().unwrap().peel_to_commit().unwrap().id();
+    t10.create_branch("reuse10");
+    t10.checkout_branch("reuse10");
+    let old_tip10 = t10.create_commit("old holder commit", &[("a.txt", "1\n")]);
+    t10.checkout_branch(&default10);
+    {
+        let repo = t10.repo();
+        repo.find_branch("reuse10", git2::BranchType::Local)
+            .unwrap()
+            .rename("archive10", false)
+            .unwrap();
+    }
+    t10.create_branch("reuse10");
+    t10.checkout_branch("reuse10");
+    let new_tip10 = t10.create_commit("recreated commit", &[("b.txt", "2\n")]);
+    {
+        let repo = t10.repo();
+        let sig =
+            |s: i64| git2::Signature::new("T", "t@example.com", &git2::Time::new(s, 0)).unwrap();
+
+        // `archive10` held `reuse10` on [100, 102] with old_tip10.
+        let mut a_log = repo.reflog("refs/heads/archive10").unwrap();
+        while !a_log.is_empty() {
+            a_log.remove(0, false).unwrap();
+        }
+        a_log
+            .append(old_tip10, &sig(100), Some("commit: old holder commit"))
+            .unwrap();
+        a_log
+            .append(
+                old_tip10,
+                &sig(102),
+                Some("branch: renamed refs/heads/reuse10 to refs/heads/archive10"),
+            )
+            .unwrap();
+        a_log.write().unwrap();
+
+        // Recreated `reuse10` lives on [103, 104] with new_tip10.
+        let mut r_log = repo.reflog("refs/heads/reuse10").unwrap();
+        while !r_log.is_empty() {
+            r_log.remove(0, false).unwrap();
+        }
+        r_log
+            .append(base10, &sig(103), Some("branch: Created from HEAD"))
+            .unwrap();
+        r_log
+            .append(new_tip10, &sig(104), Some("commit: recreated commit"))
+            .unwrap();
+        r_log.write().unwrap();
+
+        // Checkout away from recreated `reuse10` recorded at t=101 (inside
+        // archive10's [100, 102] interval!) with old_oid = new_tip10.
+        let mut h_log = repo.reflog("HEAD").unwrap();
+        while !h_log.is_empty() {
+            h_log.remove(0, false).unwrap();
+        }
+        h_log
+            .append(base10, &sig(103), Some("checkout: moving to reuse10"))
+            .unwrap();
+        h_log
+            .append(new_tip10, &sig(104), Some("commit: recreated commit"))
+            .unwrap();
+        let msg = format!("checkout: moving from reuse10 to {default10}");
+        h_log.append(base10, &sig(101), Some(&msg)).unwrap();
+        h_log.write().unwrap();
+
+        repo.set_head(&format!("refs/heads/{default10}")).unwrap();
+    }
+    let reflog10 = all_of(t10.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        !reflog10.iter().any(|e| e.title.contains("recreated commit")),
+        "clock skew landing inside prior holder's interval should still resolve via unique OID: {reflog10:?}"
+    );
 }
 
 #[tokio::test]
