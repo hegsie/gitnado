@@ -94,33 +94,50 @@ async function findMergedBranches(
   const landed = await listRecentMergedPullRequests(target, token, MERGED_LOOKUP_SIZE);
   if (!landed.success) return { success: false, error: landed.error };
   const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
-  const allowedTargets = (name: string): Set<string> => {
-    const allowed = new Set<string>();
+  const mergedAtMs = new Map<string, number | null>();
+  if (justMerged) mergedAtMs.set(justMerged, Date.now());
+  const parseMs = (iso?: string): number | null => {
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    return Number.isNaN(ms) ? null : ms;
+  };
+  const ancestorChain = (name: string): { effectiveBase: string; mergedAncestors: Set<string> } => {
+    const mergedAncestors = new Set<string>();
     let parent = parentOf.get(name) ?? stack.base;
     const seen = new Set<string>([name]);
-    allowed.add(parent);
     while (merged.has(parent) && !seen.has(parent)) {
       seen.add(parent);
+      mergedAncestors.add(parent);
       parent = parentOf.get(parent) ?? stack.base;
-      allowed.add(parent);
     }
-    return allowed;
+    return { effectiveBase: parent, mergedAncestors };
   };
   for (const entry of unknown) {
     const tip = branches.get(entry.name)?.targetOid;
-    const targets = allowedTargets(entry.name);
-    if (
-      tip &&
-      landed.data?.some(
-        (r) =>
-          !r.isCrossRepository &&
-          r.state === 'merged' &&
-          r.sourceBranch === entry.name &&
-          targets.has(r.targetBranch) &&
-          commitsMatch(r.headSha, tip),
-      )
-    ) {
+    const { effectiveBase, mergedAncestors } = ancestorChain(entry.name);
+    const match = tip
+      ? landed.data?.find((r) => {
+          if (
+            r.isCrossRepository ||
+            r.state !== 'merged' ||
+            r.sourceBranch !== entry.name ||
+            !commitsMatch(r.headSha, tip)
+          ) {
+            return false;
+          }
+          if (r.targetBranch === effectiveBase) return true;
+          if (!mergedAncestors.has(r.targetBranch)) return false;
+          // Top-down merge into an ancestor that later landed: require the child
+          // to have merged no later than that ancestor so work merged into an
+          // already-landed stale branch is never falsely dropped from the stack.
+          const childMs = parseMs(r.mergedAt);
+          const ancMs = mergedAtMs.get(r.targetBranch) ?? null;
+          return childMs !== null && ancMs !== null && childMs <= ancMs;
+        })
+      : undefined;
+    if (match) {
       merged.add(entry.name);
+      mergedAtMs.set(entry.name, parseMs(match.mergedAt));
     }
   }
   return { success: true, data: merged };

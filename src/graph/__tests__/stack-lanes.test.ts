@@ -245,6 +245,28 @@ describe('stack lanes', () => {
     expect(validateLayout(layout, commits)).to.deep.equal([]);
   });
 
+  it('never claims base commits when a child is rebased onto a newer base or merged parent', () => {
+    // Scenario 1: b (declared parent a) rebased directly onto newer main m2 while a stays on m1
+    const commits1 = history(['b1', 'm2'], ['m2', 'm1'], ['a1', 'm1'], ['m1']);
+    const r1 = layOut(commits1, { main: 'm2', a: 'a1', b: 'b1' }, [linear], 'main');
+    expect(r1.stacks.lanes[0].segments.map((s) => [s.branch, s.oids])).to.deep.equal([
+      ['a', ['a1']],
+      ['b', ['b1']],
+    ]);
+    expect(r1.stacks.claims.has('m2')).to.equal(false);
+    expect(r1.stacks.mainlineOid).to.equal('m2');
+
+    // Scenario 2: a merged into main via merge commit mm, and b rebased onto mm
+    const commits2 = history(['b1', 'mm'], ['mm', 'm1', 'a1'], ['a1', 'm1'], ['m1']);
+    const r2 = layOut(commits2, { main: 'mm', a: 'a1', b: 'b1' }, [linear], 'main');
+    expect(r2.stacks.lanes[0].segments.map((s) => [s.branch, s.oids])).to.deep.equal([
+      ['a', []],
+      ['b', ['b1']],
+    ]);
+    expect(r2.stacks.claims.has('mm')).to.equal(false);
+    expect(r2.stacks.mainlineOid).to.equal('mm');
+  });
+
   it('finds the stack branch of a commit, or of a tip that adds nothing', () => {
     const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
     const { stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [linear]);

@@ -77,6 +77,8 @@ export interface SidebarPullRequest {
   isCrossRepository?: boolean;
   /** Optional normalized PR state ('open' | 'closed' | 'merged'). */
   state?: 'open' | 'closed' | 'merged';
+  /** ISO-8601 timestamp when a merged PR landed, when provided by the API. */
+  mergedAt?: string;
   /**
    * Short merge/review status, ONLY where the provider's existing list command
    * already returns one (GitHub's `mergeable`, GitLab's `mergeStatus`). Null
@@ -561,6 +563,7 @@ export async function listRecentMergedPullRequests(
           headSha: pr.headSha,
           isCrossRepository: pr.isCrossRepository ?? false,
           state: pr.mergedAt ? 'merged' : 'closed',
+          mergedAt: pr.mergedAt ?? undefined,
           status: null,
         })),
       };
@@ -590,6 +593,7 @@ export async function listRecentMergedPullRequests(
           headSha: pr.headSha ?? undefined,
           isCrossRepository: pr.isCrossRepository ?? false,
           state: 'merged',
+          mergedAt: pr.mergedAt ?? undefined,
           status: null,
         })),
       };
@@ -618,6 +622,7 @@ export async function listRecentMergedPullRequests(
           headSha: mr.headSha ?? undefined,
           isCrossRepository: mr.isCrossRepository ?? false,
           state: 'merged',
+          mergedAt: mr.mergedAt ?? undefined,
           status: null,
         })),
       };
@@ -646,6 +651,7 @@ export async function listRecentMergedPullRequests(
           headSha: pr.headSha ?? undefined,
           isCrossRepository: pr.isCrossRepository ?? false,
           state: 'merged',
+          mergedAt: pr.mergedAt ?? undefined,
           status: null,
         })),
       };

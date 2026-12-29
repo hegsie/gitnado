@@ -497,14 +497,42 @@ describe('stack pull requests', () => {
     });
 
     it('recognises a child PR merged into its declared parent before that parent landed on base', async () => {
-      const mergedB = { ...merged(12, 'feat-b', 'feat-b-oid'), baseRef: 'feat-a' };
-      const mergedA = { ...merged(11, 'feat-a', 'feat-a-oid'), baseRef: 'main' };
+      const mergedB = {
+        ...merged(12, 'feat-b', 'feat-b-oid'),
+        baseRef: 'feat-a',
+        mergedAt: '2026-01-01T10:00:00Z',
+      };
+      const mergedA = {
+        ...merged(11, 'feat-a', 'feat-a-oid'),
+        baseRef: 'main',
+        mergedAt: '2026-01-02T10:00:00Z',
+      };
       mockInvoke = listing([ghPr(13, 'feat-c', 'feat-b')], [mergedA, mergedB]);
       const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
       expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
         ['feat-a', 'skip', 'main'],
         ['feat-b', 'skip', 'feat-a'],
         ['feat-c', 'retarget', 'main'],
+      ]);
+    });
+
+    it('does not collapse a child PR merged into its parent after that parent already landed', async () => {
+      const mergedA = {
+        ...merged(11, 'feat-a', 'feat-a-oid'),
+        baseRef: 'main',
+        mergedAt: '2026-01-01T10:00:00Z',
+      };
+      const mergedB = {
+        ...merged(12, 'feat-b', 'feat-b-oid'),
+        baseRef: 'feat-a',
+        mergedAt: '2026-01-02T10:00:00Z',
+      };
+      mockInvoke = listing([ghPr(13, 'feat-c', 'feat-b')], [mergedA, mergedB]);
+      const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'skip', 'main'],
+        ['feat-b', 'create', 'main'],
+        ['feat-c', 'refresh', 'feat-b'],
       ]);
     });
 

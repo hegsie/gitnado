@@ -73,6 +73,8 @@ pub struct AdoPullRequest {
     pub head_sha: Option<String>,
     #[serde(default)]
     pub is_cross_repository: bool,
+    #[serde(default)]
+    pub merged_at: Option<String>,
 }
 
 /// Create pull request input
@@ -485,6 +487,7 @@ pub async fn get_ado_pull_request(
         repository_id: pr.repository.id,
         head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
         is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -611,6 +614,8 @@ pub async fn list_ado_pull_requests(
         last_merge_source_commit: Option<ApiCommitRef>,
         #[serde(rename = "forkSource", default)]
         fork_source: Option<serde_json::Value>,
+        #[serde(rename = "closedDate", default)]
+        closed_date: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -664,6 +669,7 @@ pub async fn list_ado_pull_requests(
             repository_id: pr.repository.id,
             head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
             is_cross_repository: pr.fork_source.is_some(),
+            merged_at: pr.closed_date,
         })
         .collect())
 }
@@ -789,6 +795,7 @@ pub async fn create_ado_pull_request(
         repository_id: pr.repository.id,
         head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
         is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -2619,6 +2626,7 @@ mod tests {
             repository_id: "repo-id".to_string(),
             head_sha: Some("deadbeef".to_string()),
             is_cross_repository: false,
+            merged_at: None,
         };
 
         let json = serde_json::to_string(&pr).unwrap();

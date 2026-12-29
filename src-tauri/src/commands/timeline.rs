@@ -140,7 +140,11 @@ fn log_entries(
 }
 
 fn undo_entries(repo: &Repository) -> Result<Listing> {
-    let entries = log_entries(repo, "HEAD", "HEAD", TimelineSource::Undo, "")?;
+    let mut entries = log_entries(repo, "HEAD", "HEAD", TimelineSource::Undo, "")?;
+    // Stable sort ensures newest-first order for source merging even if the
+    // system clock moved backward between reflog writes, preserving reflog
+    // order for ties.
+    entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
     Ok((entries, Vec::new()))
 }
 
@@ -317,6 +321,9 @@ fn stash_entries(repo: &Repository) -> Result<Listing> {
             entry.title = message.to_string();
         }
     }
+    // Stable sort after assigning stash@{n} labels so labels match Git's
+    // stash positions while pages remain strictly newest-first.
+    entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
     Ok((entries, Vec::new()))
 }
 

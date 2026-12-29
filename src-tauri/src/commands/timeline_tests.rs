@@ -345,6 +345,26 @@ async fn entries_in_the_same_second_keep_the_order_of_their_log() {
 }
 
 #[tokio::test]
+async fn undo_entries_sort_newest_first_even_when_clock_moves_backward() {
+    let t = TestRepo::with_initial_commit();
+    let repo = t.repo();
+    let head = repo.head().unwrap().target().unwrap();
+    let later = git2::Signature::new("T", "t@example.com", &git2::Time::new(2_000, 0)).unwrap();
+    let earlier = git2::Signature::new("T", "t@example.com", &git2::Time::new(1_500, 0)).unwrap();
+    let mut log = repo.reflog("HEAD").unwrap();
+    log.append(head, &later, Some("clock-ahead")).unwrap();
+    log.append(head, &earlier, Some("clock-behind")).unwrap();
+    log.write().unwrap();
+
+    let undo = all_of(t.path_str(), TimelineSource::Undo).await;
+    let timestamps: Vec<i64> = undo.iter().filter_map(|e| e.timestamp).collect();
+    assert!(
+        timestamps.windows(2).all(|w| w[0] >= w[1]),
+        "{timestamps:?}"
+    );
+}
+
+#[tokio::test]
 async fn work_in_another_worktree_is_named_after_it() {
     let t = TestRepo::with_initial_commit();
     let repo = t.repo();

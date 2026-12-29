@@ -64,12 +64,16 @@ export function resolveStackLanes(
     for (const ref of refs) if (ref.refType === 'localBranch') tips.set(ref.shorthand, oid);
   }
 
-  /** Add everything reachable from `oid` to `into`, skipping what is there. */
-  const addAncestry = (oid: string | undefined, into: Set<string>): void => {
+  /** Add everything reachable from `oid` to `into`, skipping what is there or in `stop`. */
+  const addAncestry = (
+    oid: string | undefined,
+    into: Set<string>,
+    stop?: ReadonlySet<string>,
+  ): void => {
     const pending = oid === undefined ? [] : [oid];
     while (pending.length > 0) {
       const next = pending.pop()!;
-      if (into.has(next)) continue;
+      if (into.has(next) || stop?.has(next)) continue;
       into.add(next);
       pending.push(...(commits.get(next)?.parentIds ?? []));
     }
@@ -77,17 +81,33 @@ export function resolveStackLanes(
 
   for (const stack of stacks) {
     const lane: StackLane = { base: stack.base, segments: [], open: false };
-    // Bound each segment by its own declared parent's ancestry (cached per parent)
-    // so an earlier sibling merging a later sibling never swallows the later sibling's commits
-    const ancestryCache = new Map<string, Set<string>>();
-    const ancestryOf = (branchName: string): Set<string> => {
-      let set = ancestryCache.get(branchName);
+    // Walk stack.base ancestry once per stack (O(N)), then cache only the small
+    // per-branch delta above baseAncestry so each segment is bounded by stack.base
+    // plus its declared ancestor chain without rescanning shared history or
+    // letting unrelated siblings swallow each other's commits.
+    const baseAncestry = new Set<string>();
+    addAncestry(tips.get(stack.base), baseAncestry);
+    const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
+    const extraCache = new Map<string, Set<string>>();
+    const extraOf = (branchName: string): Set<string> => {
+      let set = extraCache.get(branchName);
       if (!set) {
         set = new Set<string>();
-        addAncestry(tips.get(branchName), set);
-        ancestryCache.set(branchName, set);
+        addAncestry(tips.get(branchName), set, baseAncestry);
+        extraCache.set(branchName, set);
       }
       return set;
+    };
+    const inBound = (oid: string, parentName: string): boolean => {
+      if (baseAncestry.has(oid)) return true;
+      let cur: string | undefined = parentName;
+      const seen = new Set<string>();
+      while (cur !== undefined && cur !== stack.base && !seen.has(cur)) {
+        seen.add(cur);
+        if (extraOf(cur).has(oid)) return true;
+        cur = parentOf.get(cur);
+      }
+      return false;
     };
 
     for (const entry of stack.branches) {
@@ -108,10 +128,9 @@ export function resolveStackLanes(
         // commits the backend counted on top of it is the only bound there is
         const parentTip = tips.get(entry.parent);
         const parentLoaded = parentTip !== undefined && commits.has(parentTip);
-        const below = ancestryOf(entry.parent);
         let budget = parentLoaded ? Infinity : entry.ahead;
         let oid: string | undefined = tipOid;
-        while (oid !== undefined && !below.has(oid) && !claims.has(oid) && budget-- > 0) {
+        while (oid !== undefined && !inBound(oid, entry.parent) && !claims.has(oid) && budget-- > 0) {
           const commit = commits.get(oid);
           if (!commit) {
             lane.open = true;

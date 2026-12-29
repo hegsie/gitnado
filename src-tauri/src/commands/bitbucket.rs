@@ -104,6 +104,8 @@ pub struct BitbucketPullRequest {
     pub head_sha: Option<String>,
     #[serde(default)]
     pub is_cross_repository: bool,
+    #[serde(default)]
+    pub merged_at: Option<String>,
 }
 
 /// Create pull request input
@@ -496,6 +498,8 @@ pub async fn list_bitbucket_pull_requests(
         state: String,
         author: ApiUser,
         created_on: String,
+        #[serde(default)]
+        updated_on: Option<String>,
         source: ApiBranch,
         destination: ApiBranch,
         links: ApiPrLinks,
@@ -588,6 +592,7 @@ pub async fn list_bitbucket_pull_requests(
                 url: pr.links.html.href,
                 head_sha: pr.source.commit.and_then(|c| c.hash),
                 is_cross_repository,
+                merged_at: pr.updated_on,
             }
         })
         .collect())
@@ -699,6 +704,7 @@ pub async fn get_bitbucket_pull_request(
         url: pr.links.html.href,
         head_sha: pr.source.commit.and_then(|c| c.hash),
         is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -1076,6 +1082,7 @@ pub async fn create_bitbucket_pull_request(
         url: pr.links.html.href,
         head_sha: pr.source.commit.and_then(|c| c.hash),
         is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -2311,6 +2318,7 @@ mod tests {
             url: "https://bitbucket.org/workspace/repo/pull-requests/123".to_string(),
             head_sha: Some("a1b2c3d4e5f6".to_string()),
             is_cross_repository: false,
+            merged_at: None,
         };
 
         assert_eq!(pr.id, 123);
@@ -2338,6 +2346,7 @@ mod tests {
             url: "https://bitbucket.org/workspace/repo/pull-requests/456".to_string(),
             head_sha: None,
             is_cross_repository: false,
+            merged_at: None,
         };
 
         assert!(pr.description.is_none());

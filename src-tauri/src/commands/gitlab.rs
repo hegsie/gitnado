@@ -144,6 +144,8 @@ pub struct GitLabMergeRequest {
     pub head_sha: Option<String>,
     #[serde(default)]
     pub is_cross_repository: bool,
+    #[serde(default)]
+    pub merged_at: Option<String>,
 }
 
 /// Create merge request input
@@ -490,6 +492,8 @@ pub async fn list_gitlab_merge_requests(
         source_project_id: Option<u64>,
         #[serde(default)]
         target_project_id: Option<u64>,
+        #[serde(default)]
+        merged_at: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -533,6 +537,7 @@ pub async fn list_gitlab_merge_requests(
                 merge_status: mr.merge_status,
                 head_sha: mr.sha,
                 is_cross_repository,
+                merged_at: mr.merged_at,
             }
         })
         .collect())
@@ -615,6 +620,7 @@ pub async fn get_gitlab_merge_request(
         merge_status: mr.merge_status,
         head_sha: mr.sha,
         is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -716,6 +722,7 @@ pub async fn create_gitlab_merge_request(
         merge_status: mr.merge_status,
         head_sha: mr.sha,
         is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -1992,6 +1999,7 @@ mod tests {
             merge_status: "can_be_merged".to_string(),
             head_sha: Some("deadbeef".to_string()),
             is_cross_repository: false,
+            merged_at: None,
         };
 
         assert_eq!(mr.iid, 42);
