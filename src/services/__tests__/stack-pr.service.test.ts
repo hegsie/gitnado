@@ -496,6 +496,18 @@ describe('stack pull requests', () => {
       ]);
     });
 
+    it('recognises a child PR merged into its declared parent before that parent landed on base', async () => {
+      const mergedB = { ...merged(12, 'feat-b', 'feat-b-oid'), baseRef: 'feat-a' };
+      const mergedA = { ...merged(11, 'feat-a', 'feat-a-oid'), baseRef: 'main' };
+      mockInvoke = listing([ghPr(13, 'feat-c', 'feat-b')], [mergedA, mergedB]);
+      const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'skip', 'main'],
+        ['feat-b', 'skip', 'feat-a'],
+        ['feat-c', 'retarget', 'main'],
+      ]);
+    });
+
     it('stops rather than guess when the merged requests cannot be read', async () => {
       mockInvoke = async (_command, raw) => {
         if ((raw as { state?: string }).state === 'closed') throw 'rate limited';

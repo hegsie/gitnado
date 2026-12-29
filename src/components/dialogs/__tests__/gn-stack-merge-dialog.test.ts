@@ -217,6 +217,7 @@ describe('gn-stack-merge-dialog', () => {
     await waitUntil(() => $(el, '.done-btn') !== null);
     expect(sent('merge')).to.have.length(1);
     expect(sent('update')).to.have.length(1);
+    expect((sent('update')[0].args.input as { base?: string }).base).to.equal('main');
   });
 
   it('retries only the stack update after a partial failure', async () => {
@@ -312,11 +313,14 @@ describe('gn-stack-merge-dialog', () => {
       ...BRANCHES,
       ['sibling', { name: 'sibling', shorthand: 'sibling', targetOid: 'sib-oid', upstream: 'origin/sibling' } as unknown as Branch],
     ]);
-    respond.open = () => [
-      listed(11, 'feat-a', 'main'),
-      listed(12, 'feat-b', 'feat-a'),
-      listed(99, 'sibling', 'release'),
-    ];
+    respond.list = (args) =>
+      args.state === 'closed'
+        ? []
+        : [
+            listed(11, 'feat-a', 'main'),
+            listed(12, 'feat-b', 'feat-a'),
+            listed(99, 'sibling', 'release'),
+          ];
     const el = await fixture<GnStackMergeDialog>(html`<gn-stack-merge-dialog></gn-stack-merge-dialog>`);
     await el.open({ repositoryPath: '/repo', stack: forkedStack, branches: forkedBranches, target: TARGETS.github });
     await waitUntil(() => $(el, '.merge-btn'));
@@ -326,6 +330,8 @@ describe('gn-stack-merge-dialog', () => {
     const updates = calls.filter((c) => c.command === 'update_pull_request');
     const featBUpdate = updates.find((c) => c.args.number === 12);
     const siblingUpdate = updates.find((c) => c.args.number === 99);
+    expect(featBUpdate).to.not.be.undefined;
+    expect(siblingUpdate).to.not.be.undefined;
     expect((featBUpdate?.args.input as { base?: string })?.base).to.equal('main');
     expect((siblingUpdate?.args.input as { base?: string })?.base).to.be.undefined;
   });

@@ -77,9 +77,18 @@ export function resolveStackLanes(
 
   for (const stack of stacks) {
     const lane: StackLane = { base: stack.base, segments: [], open: false };
-    // Everything the next branch up is already standing on
-    const below = new Set<string>();
-    addAncestry(tips.get(stack.base), below);
+    // Bound each segment by its own declared parent's ancestry (cached per parent)
+    // so an earlier sibling merging a later sibling never swallows the later sibling's commits
+    const ancestryCache = new Map<string, Set<string>>();
+    const ancestryOf = (branchName: string): Set<string> => {
+      let set = ancestryCache.get(branchName);
+      if (!set) {
+        set = new Set<string>();
+        addAncestry(tips.get(branchName), set);
+        ancestryCache.set(branchName, set);
+      }
+      return set;
+    };
 
     for (const entry of stack.branches) {
       const tipOid = tips.get(entry.name);
@@ -99,6 +108,7 @@ export function resolveStackLanes(
         // commits the backend counted on top of it is the only bound there is
         const parentTip = tips.get(entry.parent);
         const parentLoaded = parentTip !== undefined && commits.has(parentTip);
+        const below = ancestryOf(entry.parent);
         let budget = parentLoaded ? Infinity : entry.ahead;
         let oid: string | undefined = tipOid;
         while (oid !== undefined && !below.has(oid) && !claims.has(oid) && budget-- > 0) {
@@ -112,7 +122,6 @@ export function resolveStackLanes(
           oid = commit.parentIds[0];
         }
       }
-      addAncestry(tipOid, below);
     }
     lanes.push(lane);
   }

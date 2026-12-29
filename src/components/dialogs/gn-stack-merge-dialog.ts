@@ -333,12 +333,16 @@ export class GnStackMergeDialog extends LitElement {
     this.phase = 'syncing';
     this.syncError = null;
     try {
-      const confirmedDependents = new Set(this.dependents.map((d) => d.step.branch));
+      const descendants = new Set<string>([this.selected]);
+      for (const entry of stack.branches) {
+        if (descendants.has(entry.parent)) descendants.add(entry.name);
+      }
+      descendants.delete(this.selected);
       const token = await getProviderToken(target);
       const plan = await planStackPullRequests(stack, branches, target, token, this.selected);
       if (plan.success && plan.data) {
         const steps = withoutCreating(plan.data, target.itemNoun).map((step) =>
-          step.action === 'retarget' && !confirmedDependents.has(step.branch)
+          step.action === 'retarget' && !descendants.has(step.branch)
             ? { ...step, action: 'refresh' as const }
             : step,
         );

@@ -230,6 +230,21 @@ describe('stack lanes', () => {
     expect(layout.nodes.get('l1')!.lane).to.equal(layout.nodes.get('a1')!.lane);
   });
 
+  it('keeps a later sibling in the stack lane even when an earlier sibling merged it', () => {
+    const siblings: Stack = {
+      base: 'main',
+      branches: [entry('a', 'main'), entry('b', 'main')],
+    };
+    const commits = history(['a2', 'a1', 'b1'], ['a1', 'm1'], ['b1', 'm1'], ['m1']);
+    const { layout, stacks } = layOut(commits, { main: 'm1', a: 'a2', b: 'b1' }, [siblings]);
+    expect(stacks.lanes[0].segments.map((s) => [s.branch, s.oids])).to.deep.equal([
+      ['a', ['a2', 'a1']],
+      ['b', ['b1']],
+    ]);
+    expect(new Set(lanesOf(layout, 'a2', 'a1', 'b1')).size).to.equal(1);
+    expect(validateLayout(layout, commits)).to.deep.equal([]);
+  });
+
   it('finds the stack branch of a commit, or of a tip that adds nothing', () => {
     const commits = history(['b1', 'a1'], ['a1', 'm1'], ['m1']);
     const { stacks } = layOut(commits, { main: 'm1', a: 'a1', b: 'b1' }, [linear]);

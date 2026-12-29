@@ -94,18 +94,21 @@ async function findMergedBranches(
   const landed = await listRecentMergedPullRequests(target, token, MERGED_LOOKUP_SIZE);
   if (!landed.success) return { success: false, error: landed.error };
   const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
-  const effectiveParent = (name: string): string => {
+  const allowedTargets = (name: string): Set<string> => {
+    const allowed = new Set<string>();
     let parent = parentOf.get(name) ?? stack.base;
     const seen = new Set<string>([name]);
+    allowed.add(parent);
     while (merged.has(parent) && !seen.has(parent)) {
       seen.add(parent);
       parent = parentOf.get(parent) ?? stack.base;
+      allowed.add(parent);
     }
-    return parent;
+    return allowed;
   };
   for (const entry of unknown) {
     const tip = branches.get(entry.name)?.targetOid;
-    const expectedTarget = effectiveParent(entry.name);
+    const targets = allowedTargets(entry.name);
     if (
       tip &&
       landed.data?.some(
@@ -113,7 +116,7 @@ async function findMergedBranches(
           !r.isCrossRepository &&
           r.state === 'merged' &&
           r.sourceBranch === entry.name &&
-          r.targetBranch === expectedTarget &&
+          targets.has(r.targetBranch) &&
           commitsMatch(r.headSha, tip),
       )
     ) {
