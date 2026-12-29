@@ -673,7 +673,7 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
     assert_eq!(res.status, MergeStatus::Stale);
     assert!(gl_server.requests(GL_MERGE).is_empty());
 
-    // Bitbucket (12-char abbreviated hashes)
+    // Bitbucket (12-char abbreviated hashes): PR payload stays unchanged while live target branch tip advances
     let bb_server = MockHttp::start(vec![
         (
             BB_PR,
@@ -687,12 +687,16 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
                             "merge_strategies": ["merge_commit", "squash"],
                             "default_merge_strategy": "squash",
                         },
-                        "commit": { "hash": bb_new_base },
+                        "commit": { "hash": bb_old_base },
                     },
                 })),
             )],
         ),
         (BB_STATUSES, vec![(200, json!({ "values": [] }))]),
+        (
+            "GET /repositories/ws/app/refs/branches/main",
+            vec![(200, json!({ "target": { "hash": bb_new_base } }))],
+        ),
     ]);
     let res = bitbucket(&bb_server)
         .merge(
@@ -710,7 +714,7 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
     assert_eq!(res.status, MergeStatus::Stale);
     assert!(bb_server.requests(BB_MERGE).is_empty());
 
-    // Azure DevOps
+    // Azure DevOps: PR lastMergeTargetCommit stays unchanged while live refs/heads/main advances
     let ado_server = MockHttp::start(vec![
         (
             ADO_PR,
@@ -718,11 +722,23 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
                 200,
                 azure_pr(json!({
                     "lastMergeSourceCommit": { "commitId": full_head },
-                    "lastMergeTargetCommit": { "commitId": new_base },
+                    "lastMergeTargetCommit": { "commitId": old_base },
                 })),
             )],
         ),
         (ADO_POLICY, vec![(200, json!({ "value": [] }))]),
+        (
+            "GET /org/proj/_apis/git/repositories/app/refs",
+            vec![(
+                200,
+                json!({
+                    "value": [
+                        { "name": "refs/heads/main-other", "objectId": old_base },
+                        { "name": "refs/heads/main", "objectId": new_base },
+                    ]
+                }),
+            )],
+        ),
     ]);
     let res = azure(&ado_server)
         .merge(

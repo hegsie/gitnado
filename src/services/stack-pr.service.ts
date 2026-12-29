@@ -36,6 +36,8 @@ export interface StackPrStep {
   reason?: string;
   /** Skipped because its request landed; the branches on it move down. */
   merged?: boolean;
+  /** Skipped because multiple open requests matched this branch. */
+  ambiguous?: boolean;
 }
 
 /** How many recently landed requests are searched for a branch without one. */
@@ -144,7 +146,14 @@ export async function planStackPullRequests(
     if (!branches.get(entry.name)?.upstream) return skip('it has not been pushed yet');
     const matches = requests.filter((r) => r.sourceBranch === entry.name);
     if (matches.length > 1) {
-      return skip(`multiple open ${target.itemNoun}s exist for ${entry.name}`);
+      skipped.add(entry.name);
+      return {
+        branch: entry.name,
+        base: entry.parent,
+        action: 'skip',
+        reason: `multiple open ${target.itemNoun}s exist for ${entry.name}`,
+        ambiguous: true,
+      };
     }
     const existing = matches[0];
     if (!existing) return { branch: entry.name, base: entry.parent, action: 'create' };
@@ -202,7 +211,7 @@ export async function syncStackPullRequests(
   // 1. Create the missing requests bottom-up, so each one's base exists.
   for (const s of steps) {
     if (s.action === 'skip') {
-      outcomes.set(s.branch, { branch: s.branch, action: 'skip', ok: true, error: s.reason });
+      outcomes.set(s.branch, { branch: s.branch, action: 'skip', ok: !s.ambiguous, error: s.reason });
       continue;
     }
     if (s.action !== 'create') continue;

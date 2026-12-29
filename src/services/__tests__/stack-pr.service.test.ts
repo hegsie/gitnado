@@ -594,5 +594,20 @@ describe('stack pull requests', () => {
       expect(adoPlan[0].action).to.equal('create');
       expect(adoPlan[0].existing).to.be.undefined;
     });
+
+    it('marks ambiguous multi-PR dependent branches as incomplete during sync', async () => {
+      const mergedA = { ...ghPr(1, 'feat-a', 'main'), state: 'closed', mergedAt: '2026-01-01', headSha: 'feat-a-oid' };
+      const dupB1 = ghPr(2, 'feat-b', 'feat-a');
+      const dupB2 = ghPr(3, 'feat-b', 'main');
+      mockInvoke = listing([dupB1, dupB2], [mergedA]);
+      const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      const stepB = plan.find((s) => s.branch === 'feat-b')!;
+      expect(stepB.action).to.equal('skip');
+      expect(stepB.ambiguous).to.equal(true);
+      const outcomes = await syncStackPullRequests('/repo', STACK, BRANCHES, withoutCreating(plan, 'pull request'), GITHUB, 'tok');
+      const outcomeB = outcomes.find((o) => o.branch === 'feat-b')!;
+      expect(outcomeB.ok).to.equal(false);
+      expect(outcomeB.error).to.contain('multiple open');
+    });
   });
 });

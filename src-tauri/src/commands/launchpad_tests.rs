@@ -707,6 +707,53 @@ async fn invalid_json_on_http_200_emits_warning_instead_of_silent_empty() {
 }
 
 #[tokio::test]
+async fn empty_http_200_is_not_treated_as_empty_inbox() {
+    use std::io::{BufRead, BufReader, Write};
+    let _guard = no_policy();
+    let listener =
+        std::net::TcpListener::bind(("127.0.0.1", crate::test_utils::reserve_test_port())).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let Ok(mut stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                    break;
+                }
+            }
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    let client = Api {
+        label: "GitHub",
+        base,
+        auth: provider_http::Auth::GitHub("tok".into()),
+    };
+    let err = client.github().await.unwrap_err();
+    assert!(
+        err.to_string().contains("empty response"),
+        "expected empty response error, got: {err}"
+    );
+}
+
+#[test]
+fn azure_superseded_iteration_failure_is_ignored_while_pr_wide_is_kept() {
+    let statuses = vec![
+        json!({ "id": 1, "iterationId": 1, "state": "failed", "context": { "name": "ci-old" } }),
+        json!({ "id": 2, "iterationId": 2, "state": "succeeded", "context": { "name": "ci-new" } }),
+        json!({ "id": 3, "state": "failed", "context": { "name": "pr-wide" } }),
+    ];
+    let failing = azure_failing_statuses(&statuses, Some(2), "https://dev.azure.com/fallback");
+    let names: Vec<_> = failing.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["pr-wide"]);
+}
+
+#[tokio::test]
 async fn offline_mode_refuses_every_provider() {
     let _guard = test_support::offline();
     // Built at run time: static analysis flags a literal token, tests included

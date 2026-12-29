@@ -169,6 +169,15 @@ impl Api {
             return Err((Some(status), GitnadoError::AuthenticationRequired));
         }
         if status.is_success() {
+            if body.is_null() {
+                return Err((
+                    Some(status),
+                    GitnadoError::OperationFailed(format!(
+                        "{} returned an empty response",
+                        self.label
+                    )),
+                ));
+            }
             return Ok(body);
         }
         if let Some(hint) = provider_http::extract_rate_limit_hint(status, &headers) {
@@ -217,7 +226,16 @@ impl Api {
                 }
                 Err(e) => return Err(e),
             };
-            let found = items(&body, pointer);
+            let found = body
+                .pointer(pointer)
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| {
+                    GitnadoError::OperationFailed(format!(
+                        "{} returned an unexpected response",
+                        self.label
+                    ))
+                })?;
             let count = found.len();
             all.extend(found);
             if count == 0 || !more(&body, count) {
@@ -742,10 +760,21 @@ impl Api {
 // ---------------------------------------------------------------------------
 
 /// The latest status per context: a check that was fixed posts a new one and
-/// leaves the old one in place.
-fn azure_failing_statuses(statuses: &[Value], fallback: &str) -> Vec<FailingCheck> {
+/// leaves the old one in place. Iteration-scoped statuses only apply to the
+/// current iteration; PR-wide statuses (no iterationId or 0) always apply.
+fn azure_failing_statuses(
+    statuses: &[Value],
+    current_iteration: Option<u64>,
+    fallback: &str,
+) -> Vec<FailingCheck> {
     let mut latest: Vec<(String, u64, &Value)> = Vec::new();
     for status in statuses {
+        let iter_id = status["iterationId"].as_u64().filter(|&id| id > 0);
+        if let (Some(iter), Some(current)) = (iter_id, current_iteration) {
+            if iter != current {
+                continue;
+            }
+        }
         let genre = string(status, "/context/genre");
         let name = string(status, "/context/name");
         let name = if genre.is_empty() {
@@ -921,11 +950,25 @@ impl Api {
             "{root}/{project}/_apis/policy/evaluations?artifactId={}&api-version=7.1-preview.1",
             urlencoding::encode(&artifact)
         );
+        let repo_id = string(request, "/repository/id");
         let statuses = format!(
-            "{root}/{project}/_apis/git/repositories/{}/pullRequests/{number}/statuses?api-version=7.1",
-            string(request, "/repository/id")
+            "{root}/{project}/_apis/git/repositories/{repo_id}/pullRequests/{number}/statuses?api-version=7.1"
         );
-        let (policies, statuses) = tokio::join!(self.get(&policies), self.get(&statuses));
+        let iterations = format!(
+            "{root}/{project}/_apis/git/repositories/{repo_id}/pullRequests/{number}/iterations?api-version=7.1"
+        );
+        let (policies, statuses, iterations) = tokio::join!(
+            self.get(&policies),
+            self.get(&statuses),
+            self.get(&iterations)
+        );
+        let current_iteration = iterations.ok().and_then(|body| {
+            items(&body, "/value")
+                .iter()
+                .filter_map(|i| i["id"].as_u64())
+                .filter(|&id| id > 0)
+                .max()
+        });
         let mut failing = Vec::new();
         let mut warnings = Vec::new();
         let mut policies_err = None;
@@ -955,7 +998,11 @@ impl Api {
         }
         match statuses {
             Ok(body) => {
-                failing.extend(azure_failing_statuses(&items(&body, "/value"), url));
+                failing.extend(azure_failing_statuses(
+                    &items(&body, "/value"),
+                    current_iteration,
+                    url,
+                ));
             }
             Err(e) => {
                 if let Some(pe) = policies_err {

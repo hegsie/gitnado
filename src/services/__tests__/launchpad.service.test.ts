@@ -68,6 +68,7 @@ describe('launchpad.service', () => {
   });
 
   it('covers every hosting account and no other kind', async () => {
+    handlers.get_keyring_token = () => null;
     unifiedProfileStore.setState({
       accounts: [
         account('gh', { type: 'github' }),
@@ -81,10 +82,50 @@ describe('launchpad.service', () => {
     expect(sources[2].label).to.include('git.corp.test');
   });
 
+  it('discovers and loads legacy credentials for GitLab, Bitbucket, and Azure DevOps', async () => {
+    handlers.get_unified_profiles_config = () => ({
+      version: 3, profiles: [], accounts: [], repositoryAssignments: {},
+    });
+    handlers.get_keyring_token = ({ key }) => {
+      switch (key) {
+        case 'gitlab_token':
+          return 'gl-legacy-tok';
+        case 'bitbucket_username':
+          return 'bbuser';
+        case 'bitbucket_password':
+          return 'bbpass';
+        case 'azure_devops_token':
+          return 'ado-legacy-tok';
+        default:
+          return null;
+      }
+    };
+    handlers.get_gitlab_launchpad = () => answer;
+    handlers.get_bitbucket_launchpad = () => answer;
+    handlers.list_ado_organizations = () => [{ name: 'myorg' }];
+    handlers.get_ado_launchpad = () => answer;
+
+    const sources = await listLaunchpadSources();
+    expect(sources.map((s) => s.id)).to.deep.equal([
+      'gitlab-legacy',
+      'bitbucket-legacy',
+      'azure-devops-legacy',
+    ]);
+    for (const s of sources) {
+      const outcome = await loadLaunchpadSource(s);
+      expect(outcome.status).to.equal('ready');
+    }
+    const bbCall = calls.find((c) => c.command === 'get_bitbucket_launchpad');
+    expect(bbCall?.args.token).to.equal('bbapp:bbuser:bbpass');
+    const adoCall = calls.find((c) => c.command === 'get_ado_launchpad');
+    expect(adoCall?.args.organization).to.equal('myorg');
+  });
+
   it('uses a GitHub token from before accounts existed', async () => {
     handlers.get_unified_profiles_config = () => ({
       version: 3, profiles: [], accounts: [], repositoryAssignments: {},
     });
+    handlers.get_keyring_token = ({ key }) => (key === 'github_token' ? 'gh-legacy' : null);
     expect((await listLaunchpadSources()).map((s) => s.id)).to.deep.equal(['github-legacy']);
     handlers.get_keyring_token = () => null;
     expect(await listLaunchpadSources()).to.deep.equal([]);

@@ -562,15 +562,30 @@ impl Host {
                 }
             }
         }
+        let target_branch = required(request, "/destination/branch/name", label)?;
+        let mut base_sha = text(request, "/destination/commit/hash").map(str::to_string);
+        if state == RequestState::Open {
+            let encoded_base = target_branch
+                .split('/')
+                .map(|seg| urlencoding::encode(seg).into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let branch_url = format!("{}/refs/branches/{encoded_base}", self.repo_url());
+            if let Ok(branch_body) = self.get(&branch_url).await {
+                if let Some(live_sha) = text(&branch_body, "/target/hash") {
+                    base_sha = Some(live_sha.to_string());
+                }
+            }
+        }
         Ok(PullRequestMergeInfo {
             number,
             title: required(request, "/title", label)?,
             url: required(request, "/links/html/href", label)?,
             state,
             source_branch: required(request, "/source/branch/name", label)?,
-            target_branch: required(request, "/destination/branch/name", label)?,
+            target_branch,
             head_sha: required(request, "/source/commit/hash", label)?,
-            base_sha: text(request, "/destination/commit/hash").map(str::to_string),
+            base_sha,
             methods,
             blockers,
             warnings,
@@ -595,6 +610,16 @@ impl Host {
         let mut blockers = Vec::new();
         let mut warnings = Vec::new();
         let mut methods = Vec::new();
+        let branch = |pointer: &str| -> Result<String> {
+            let name = required(request, pointer, label)?;
+            Ok(name
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&name)
+                .to_string())
+        };
+        let source_branch = branch("/sourceRefName")?;
+        let target_branch = branch("/targetRefName")?;
+        let mut base_sha = text(request, "/lastMergeTargetCommit/commitId").map(str::to_string);
         if state == RequestState::Open {
             if request["isDraft"] == Value::Bool(true) {
                 blockers.push("It is still a draft".to_string());
@@ -631,14 +656,22 @@ impl Host {
             blockers.extend(blocking);
             warnings.extend(optional);
             methods = azure_methods(&evaluations);
+            let refs_url = format!(
+                "{}/{organization}/{project}/_apis/git/repositories/{repository}/refs?filter=heads/{}&api-version=7.1",
+                self.base,
+                urlencoding::encode(&target_branch)
+            );
+            if let Ok(refs_body) = self.get(&refs_url).await {
+                let exact_ref = format!("refs/heads/{target_branch}");
+                if let Some(live_sha) = items(&refs_body, "/value")
+                    .iter()
+                    .find(|r| text(r, "/name") == Some(exact_ref.as_str()))
+                    .and_then(|r| text(r, "/objectId"))
+                {
+                    base_sha = Some(live_sha.to_string());
+                }
+            }
         }
-        let branch = |pointer: &str| -> Result<String> {
-            let name = required(request, pointer, label)?;
-            Ok(name
-                .strip_prefix("refs/heads/")
-                .unwrap_or(&name)
-                .to_string())
-        };
         Ok(PullRequestMergeInfo {
             number,
             title: required(request, "/title", label)?,
@@ -646,10 +679,10 @@ impl Host {
                 "https://dev.azure.com/{organization}/{project}/_git/{repository}/pullrequest/{number}"
             ),
             state,
-            source_branch: branch("/sourceRefName")?,
-            target_branch: branch("/targetRefName")?,
+            source_branch,
+            target_branch,
             head_sha: required(request, "/lastMergeSourceCommit/commitId", label)?,
-            base_sha: text(request, "/lastMergeTargetCommit/commitId").map(str::to_string),
+            base_sha,
             methods,
             blockers,
             warnings,
