@@ -473,11 +473,19 @@ async fn azure_looks_in_every_project() {
             vec![(200, json!({ "value": [] }))],
         ),
         (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/3/iterations",
+            vec![(200, json!({ "value": [{ "id": 1 }] }))],
+        ),
+        (
             "GET /org/p1/_apis/git/repositories/r1/pullRequests/4/statuses",
             vec![(200, json!({ "value": [
                 { "id": 1, "state": "failed", "context": { "genre": "ci", "name": "scan" } },
                 { "id": 2, "state": "succeeded", "context": { "genre": "ci", "name": "scan" } },
             ] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/4/iterations",
+            vec![(200, json!({ "value": [{ "id": 1 }] }))],
         ),
     ]);
     let found = api("Azure DevOps", &server).azure("org").await.unwrap();
@@ -580,6 +588,10 @@ async fn azure_partial_check_failure_preserves_failing_checks() {
                     { "id": 1, "state": "failed", "context": { "genre": "ci", "name": "tests" }, "targetUrl": "https://ci.test/5" }
                 ] }),
             )],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/5/iterations",
+            vec![(200, json!({ "value": [{ "id": 1 }] }))],
         ),
     ]);
     let found = api("Azure DevOps", &server).azure("org").await.unwrap();
@@ -751,6 +763,12 @@ fn azure_superseded_iteration_failure_is_ignored_while_pr_wide_is_kept() {
     let failing = azure_failing_statuses(&statuses, Some(2), "https://dev.azure.com/fallback");
     let names: Vec<_> = failing.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, vec!["pr-wide"]);
+
+    // When iterations could not be read (None), PR-wide statuses stay while
+    // unverified iteration-scoped failures are excluded instead of resurfacing stale ones.
+    let unknown_iter = azure_failing_statuses(&statuses, None, "https://dev.azure.com/fallback");
+    let unknown_names: Vec<_> = unknown_iter.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(unknown_names, vec!["pr-wide"]);
 }
 
 #[tokio::test]

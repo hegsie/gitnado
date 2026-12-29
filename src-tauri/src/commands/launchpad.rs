@@ -217,8 +217,21 @@ impl Api {
     ) -> Result<Vec<Value>> {
         let mut all = Vec::new();
         for page in 0..MAX_PAGES {
-            let body = match self.get(&url(page)).await {
-                Ok(body) => body,
+            let parsed = self.get(&url(page)).await.and_then(|body| {
+                let found = body
+                    .pointer(pointer)
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .ok_or_else(|| {
+                        GitnadoError::OperationFailed(format!(
+                            "{} returned an unexpected response",
+                            self.label
+                        ))
+                    })?;
+                Ok((body, found))
+            });
+            let (body, found) = match parsed {
+                Ok(pair) => pair,
                 // What the earlier pages held is still worth having
                 Err(e) if page > 0 => {
                     warnings.push(format!("Only part of a long list could be read: {e}"));
@@ -226,16 +239,6 @@ impl Api {
                 }
                 Err(e) => return Err(e),
             };
-            let found = body
-                .pointer(pointer)
-                .and_then(Value::as_array)
-                .cloned()
-                .ok_or_else(|| {
-                    GitnadoError::OperationFailed(format!(
-                        "{} returned an unexpected response",
-                        self.label
-                    ))
-                })?;
             let count = found.len();
             all.extend(found);
             if count == 0 || !more(&body, count) {
@@ -344,8 +347,20 @@ impl Api {
                     None => Ok(body),
                 }
             });
-            let answer = match answer {
-                Ok(answer) => answer,
+            let (answer, nodes) = match answer.and_then(|body| {
+                let nodes = body
+                    .pointer("/data/search/nodes")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .ok_or_else(|| {
+                        GitnadoError::OperationFailed(format!(
+                            "{} returned an unexpected response",
+                            self.label
+                        ))
+                    })?;
+                Ok((body, nodes))
+            }) {
+                Ok(pair) => pair,
                 Err(e) if page > 0 => {
                     found
                         .warnings
@@ -354,7 +369,7 @@ impl Api {
                 }
                 Err(e) => return Err(e),
             };
-            for request in items(&answer, "/data/search/nodes") {
+            for request in nodes {
                 let Some(url) = web_url(text(&request, "/url")) else {
                     continue;
                 };
@@ -567,15 +582,27 @@ impl Api {
         let mut next_url = format!("{}/{path}&pagelen={pagelen}", self.base);
         let mut all = Vec::new();
         for page in 0..MAX_PAGES {
-            let body = match self.get(&next_url).await {
-                Ok(body) => body,
+            let parsed = self.get(&next_url).await.and_then(|body| {
+                let found = body
+                    .pointer("/values")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .ok_or_else(|| {
+                        GitnadoError::OperationFailed(format!(
+                            "{} returned an unexpected response",
+                            self.label
+                        ))
+                    })?;
+                Ok((body, found))
+            });
+            let (body, found) = match parsed {
+                Ok(pair) => pair,
                 Err(e) if page > 0 => {
                     warnings.push(format!("Only part of a long list could be read: {e}"));
                     return Ok(all);
                 }
                 Err(e) => return Err(e),
             };
-            let found = items(&body, "/values");
             let count = found.len();
             all.extend(found);
             let Some(next) = text(&body, "/next").filter(|s| !s.is_empty()) else {
@@ -770,8 +797,8 @@ fn azure_failing_statuses(
     let mut latest: Vec<(String, u64, &Value)> = Vec::new();
     for status in statuses {
         let iter_id = status["iterationId"].as_u64().filter(|&id| id > 0);
-        if let (Some(iter), Some(current)) = (iter_id, current_iteration) {
-            if iter != current {
+        if let Some(iter) = iter_id {
+            if current_iteration != Some(iter) {
                 continue;
             }
         }
@@ -962,15 +989,19 @@ impl Api {
             self.get(&statuses),
             self.get(&iterations)
         );
-        let current_iteration = iterations.ok().and_then(|body| {
-            items(&body, "/value")
+        let mut failing = Vec::new();
+        let mut warnings = Vec::new();
+        let current_iteration = match iterations {
+            Ok(body) => items(&body, "/value")
                 .iter()
                 .filter_map(|i| i["id"].as_u64())
                 .filter(|&id| id > 0)
-                .max()
-        });
-        let mut failing = Vec::new();
-        let mut warnings = Vec::new();
+                .max(),
+            Err(e) => {
+                warnings.push(format!("PR iterations could not be read: {e}"));
+                None
+            }
+        };
         let mut policies_err = None;
         match policies {
             Ok(body) => {

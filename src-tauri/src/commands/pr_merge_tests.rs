@@ -463,6 +463,10 @@ async fn bitbucket_puts_its_default_first_and_waits_for_an_async_merge() {
             ],
         ),
         (BB_STATUSES, vec![(200, builds)]),
+        (
+            "GET /repositories/ws/app/refs/branches/main",
+            vec![(200, json!({ "target": { "hash": "base1" } }))],
+        ),
         (BB_MERGE, vec![(202, Value::Null)]),
     ]);
     let info = bitbucket(&server).info(7).await.unwrap();
@@ -484,6 +488,10 @@ async fn bitbucket_merge_checks_are_its_own_refusal() {
     let server = MockHttp::start(vec![
         (BB_PR, vec![(200, bitbucket_pr(json!({})))]),
         (BB_STATUSES, vec![(200, json!({ "values": [] }))]),
+        (
+            "GET /repositories/ws/app/refs/branches/main",
+            vec![(200, json!({ "target": { "hash": "base1" } }))],
+        ),
         (BB_MERGE, vec![(400, error)]),
     ]);
     let result = bitbucket(&server)
@@ -516,6 +524,13 @@ async fn azure_policies_block_advise_and_limit_the_methods() {
     let server = MockHttp::start(vec![
         (ADO_PR, vec![(200, azure_pr(json!({})))]),
         (ADO_POLICY, vec![(200, evaluations)]),
+        (
+            "GET /org/proj/_apis/git/repositories/app/refs",
+            vec![(
+                200,
+                json!({ "value": [{ "name": "refs/heads/main", "objectId": "base1" }] }),
+            )],
+        ),
     ]);
     let info = azure(&server).info(7).await.unwrap();
     assert_eq!(info.blockers, ["Build: not satisfied"]);
@@ -549,6 +564,13 @@ async fn azure_completion_is_followed_to_its_end() {
                 ],
             ),
             (ADO_POLICY, vec![(200, json!({ "value": [] }))]),
+            (
+                "GET /org/proj/_apis/git/repositories/app/refs",
+                vec![(
+                    200,
+                    json!({ "value": [{ "name": "refs/heads/main", "objectId": "base1" }] }),
+                )],
+            ),
             (ADO_MERGE, vec![(200, queued.clone())]),
         ]);
         let result = azure(&server)
@@ -758,11 +780,52 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
 }
 
 #[tokio::test]
+async fn failed_live_target_ref_lookup_fails_closed_for_bitbucket_and_azure() {
+    let _guard = no_policy();
+    // Bitbucket: /refs/branches/main returns 500 -> merge fails closed, never posts /merge
+    let bb_server = MockHttp::start(vec![
+        (BB_PR, vec![(200, bitbucket_pr(json!({})))]),
+        (BB_STATUSES, vec![(200, json!({ "values": [] }))]),
+        (
+            "GET /repositories/ws/app/refs/branches/main",
+            vec![(500, json!({ "error": { "message": "upstream error" } }))],
+        ),
+    ]);
+    assert!(bitbucket(&bb_server)
+        .merge(7, &expected(), "squash")
+        .await
+        .is_err());
+    assert!(bb_server.requests(BB_MERGE).is_empty());
+
+    // Azure DevOps: /refs returns 500 -> merge fails closed, never patches PR
+    let ado_server = MockHttp::start(vec![
+        (ADO_PR, vec![(200, azure_pr(json!({})))]),
+        (ADO_POLICY, vec![(200, json!({ "value": [] }))]),
+        (
+            "GET /org/proj/_apis/git/repositories/app/refs",
+            vec![(500, json!({ "message": "upstream error" }))],
+        ),
+    ]);
+    assert!(azure(&ado_server)
+        .merge(7, &expected(), "noFastForward")
+        .await
+        .is_err());
+    assert!(ado_server.requests(ADO_MERGE).is_empty());
+}
+
+#[tokio::test]
 async fn azure_203_signin_page_is_blocked_immediately_without_polling() {
     let _guard = no_policy();
     let server = MockHttp::start(vec![
         (ADO_PR, vec![(200, azure_pr(json!({})))]),
         (ADO_POLICY, vec![(200, json!({ "value": [] }))]),
+        (
+            "GET /org/proj/_apis/git/repositories/app/refs",
+            vec![(
+                200,
+                json!({ "value": [{ "name": "refs/heads/main", "objectId": "base1" }] }),
+            )],
+        ),
         (ADO_MERGE, vec![(203, Value::Null)]),
     ]);
     let result = azure(&server)

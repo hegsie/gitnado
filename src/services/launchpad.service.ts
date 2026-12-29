@@ -75,54 +75,21 @@ export async function listLaunchpadSources(): Promise<LaunchpadSource[]> {
     });
   }
   if (sources.length === 0 && error) throw new Error(error);
-  if (
-    !sources.some((s) => s.provider === 'github') &&
-    (await credentialService.GitHubCredentials.getToken())
-  ) {
-    sources.push({ id: 'github-legacy', provider: 'github', label: 'GitHub', account: null });
-  }
-  if (
-    !sources.some((s) => s.provider === 'gitlab') &&
-    (await credentialService.GitLabCredentials.getToken())
-  ) {
-    sources.push({ id: 'gitlab-legacy', provider: 'gitlab', label: 'GitLab', account: null });
-  }
-  if (
-    !sources.some((s) => s.provider === 'bitbucket') &&
-    (await credentialService.BitbucketCredentials.getCredentials())
-  ) {
-    sources.push({ id: 'bitbucket-legacy', provider: 'bitbucket', label: 'Bitbucket', account: null });
-  }
-  if (
-    !sources.some((s) => s.provider === 'azure-devops') &&
-    (await credentialService.AzureDevOpsCredentials.getToken())
-  ) {
-    sources.push({
-      id: 'azure-devops-legacy',
-      provider: 'azure-devops',
-      label: 'Azure DevOps',
-      account: null,
-    });
+  if (!sources.some((s) => s.provider === 'github')) {
+    try {
+      if (await credentialService.GitHubCredentials.getToken()) {
+        sources.push({ id: 'github-legacy', provider: 'github', label: 'GitHub', account: null });
+      }
+    } catch {
+      // Legacy keyring lookup failure must not prevent configured accounts from loading
+    }
   }
   return sources;
 }
 
 async function tokenOf(source: LaunchpadSource): Promise<string | null> {
   const { account } = source;
-  if (!account) {
-    switch (source.provider) {
-      case 'gitlab':
-        return credentialService.GitLabCredentials.getToken();
-      case 'azure-devops':
-        return credentialService.AzureDevOpsCredentials.getToken();
-      case 'bitbucket': {
-        const creds = await credentialService.BitbucketCredentials.getCredentials();
-        return creds ? `bbapp:${creds.username}:${creds.password}` : null;
-      }
-      default:
-        return credentialService.GitHubCredentials.getToken();
-    }
-  }
+  if (!account) return credentialService.GitHubCredentials.getToken();
   switch (account.config.type) {
     case 'gitlab':
       return credentialService.getFreshAccountToken(
@@ -166,19 +133,13 @@ function fetchItems(
   token: string,
 ): Promise<CommandResult<LaunchpadResult>> {
   const config = source.account?.config;
-  switch (source.provider) {
+  switch (config?.type) {
     case 'gitlab':
-      return getGitLabLaunchpad(
-        config?.type === 'gitlab' && config.instanceUrl ? config.instanceUrl : 'https://gitlab.com',
-        token,
-      );
+      return getGitLabLaunchpad(config.instanceUrl || 'https://gitlab.com', token);
     case 'bitbucket':
-      return getBitbucketLaunchpad(
-        config?.type === 'bitbucket' ? config.workspace ?? '' : '',
-        token,
-      );
+      return getBitbucketLaunchpad(config.workspace ?? '', token);
     case 'azure-devops':
-      return config?.type === 'azure-devops' && config.organization
+      return config.organization
         ? getAdoLaunchpad(config.organization, token)
         : fetchAllAdo(token);
     default:

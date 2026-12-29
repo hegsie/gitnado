@@ -571,11 +571,8 @@ impl Host {
                 .collect::<Vec<_>>()
                 .join("/");
             let branch_url = format!("{}/refs/branches/{encoded_base}", self.repo_url());
-            if let Ok(branch_body) = self.get(&branch_url).await {
-                if let Some(live_sha) = text(&branch_body, "/target/hash") {
-                    base_sha = Some(live_sha.to_string());
-                }
-            }
+            let branch_body = self.get(&branch_url).await?;
+            base_sha = Some(required(&branch_body, "/target/hash", label)?);
         }
         Ok(PullRequestMergeInfo {
             number,
@@ -661,16 +658,18 @@ impl Host {
                 self.base,
                 urlencoding::encode(&target_branch)
             );
-            if let Ok(refs_body) = self.get(&refs_url).await {
-                let exact_ref = format!("refs/heads/{target_branch}");
-                if let Some(live_sha) = items(&refs_body, "/value")
-                    .iter()
-                    .find(|r| text(r, "/name") == Some(exact_ref.as_str()))
-                    .and_then(|r| text(r, "/objectId"))
-                {
-                    base_sha = Some(live_sha.to_string());
-                }
-            }
+            let refs_body = self.get(&refs_url).await?;
+            let exact_ref = format!("refs/heads/{target_branch}");
+            let live_sha = items(&refs_body, "/value")
+                .iter()
+                .find(|r| text(r, "/name") == Some(exact_ref.as_str()))
+                .and_then(|r| text(r, "/objectId").map(str::to_string))
+                .ok_or_else(|| {
+                    GitnadoError::OperationFailed(format!(
+                        "{label} did not return the current commit for {target_branch}"
+                    ))
+                })?;
+            base_sha = Some(live_sha);
         }
         Ok(PullRequestMergeInfo {
             number,
