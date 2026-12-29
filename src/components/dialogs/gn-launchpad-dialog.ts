@@ -19,7 +19,6 @@ import {
 } from '../../services/launchpad.service.ts';
 import { openExternalUrl } from '../../utils/external-link.ts';
 import { formatRelativeTime } from '../../utils/format.ts';
-import './gn-modal.ts';
 
 type Filter = 'all' | 'reviews' | 'checks';
 
@@ -38,12 +37,68 @@ export class GnLaunchpadDialog extends LitElement {
     sharedStyles,
     buttonStyles,
     css`
+      :host {
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--color-bg-primary);
+      }
+      .launchpad-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--spacing-md);
+        padding: 16px 24px;
+        border-bottom: 1px solid var(--color-border);
+        flex-shrink: 0;
+      }
+      .launchpad-title-group {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+      .launchpad-header h1 {
+        margin: 0;
+        font-size: var(--font-size-lg);
+        font-weight: var(--font-weight-semibold);
+        color: var(--color-text-primary);
+      }
+      .launchpad-subtitle {
+        font-size: var(--font-size-xs);
+        color: var(--color-text-muted);
+      }
+      .close-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: none;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--color-text-secondary);
+        font-size: 18px;
+        line-height: 1;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .close-btn:hover {
+        background: var(--color-bg-hover);
+        color: var(--color-text-primary);
+      }
       .content {
+        flex: 1;
+        min-height: 0;
         display: flex;
         flex-direction: column;
         gap: var(--spacing-sm);
-        width: min(820px, 88vw);
-        height: min(620px, 64vh);
+        padding: 16px 24px;
+        overflow: hidden;
       }
       .toolbar {
         display: flex;
@@ -358,45 +413,56 @@ export class GnLaunchpadDialog extends LitElement {
     const shown = items.filter(FILTERS[this.filter].keep);
     const loading = this.sources.filter((s) => this.pending.has(s.id));
     return html`
-      <gn-modal .open=${this.open} modalTitle="Launchpad" @close=${() => this.close()}>
-        <div class="content">
-          <div class="toolbar" role="group" aria-label="Show">
-            ${(Object.keys(FILTERS) as Filter[]).map(
-              (id) => html`<button
-                class="filter"
-                data-filter=${id}
-                aria-pressed=${this.filter === id ? 'true' : 'false'}
-                @click=${() => { this.filter = id; }}
-              >${FILTERS[id].label} (${items.filter(FILTERS[id].keep).length})</button>`,
-            )}
-            <button
-              class="btn btn-secondary refresh-btn"
-              ?disabled=${this.listing || this.pending.size > 0}
-              @click=${() => void this.refresh()}
-            >Refresh</button>
-          </div>
-          ${loading.length > 0
-            ? html`<div class="loading" role="status">
-                Checking ${loading.map((s) => this.sourceName(s)).join(', ')}…
+      <div class="launchpad-header">
+        <div class="launchpad-title-group">
+          <h1>Launchpad</h1>
+          <span class="launchpad-subtitle">Reviews waiting for you and open requests with failing checks</span>
+        </div>
+        <button
+          class="close-btn"
+          type="button"
+          aria-label="Close Launchpad"
+          title="Close Launchpad (Esc)"
+          @click=${() => this.close()}
+        >×</button>
+      </div>
+      <div class="content">
+        <div class="toolbar" role="group" aria-label="Show">
+          ${(Object.keys(FILTERS) as Filter[]).map(
+            (id) => html`<button
+              class="filter"
+              data-filter=${id}
+              aria-pressed=${this.filter === id ? 'true' : 'false'}
+              @click=${() => { this.filter = id; }}
+            >${FILTERS[id].label} (${items.filter(FILTERS[id].keep).length})</button>`,
+          )}
+          <button
+            class="btn btn-secondary refresh-btn"
+            ?disabled=${this.listing || this.pending.size > 0}
+            @click=${() => void this.refresh()}
+          >Refresh</button>
+        </div>
+        ${loading.length > 0
+          ? html`<div class="loading" role="status">
+              Checking ${loading.map((s) => this.sourceName(s)).join(', ')}…
+            </div>`
+          : nothing}
+        ${this.refreshedAt && !this.pending.size ? html`<div data-refresh-time>
+          Last refresh ${this.refreshedAt.toLocaleString()}
+        </div>` : nothing}
+        <div class="notices">
+          ${this.listError && shown.length > 0
+            ? html`<div class="notice" role="alert">
+                <span>Your accounts could not be read. ${this.listError}. Showing results from the previous refresh.</span>
+                <button class="btn btn-secondary retry-btn" @click=${() => void this.refresh()}>Retry</button>
               </div>`
             : nothing}
-          ${this.refreshedAt && !this.pending.size ? html`<div data-refresh-time>
-            Last refresh ${this.refreshedAt.toLocaleString()}
-          </div>` : nothing}
-          <div class="notices">
-            ${this.listError && shown.length > 0
-              ? html`<div class="notice" role="alert">
-                  <span>Your accounts could not be read. ${this.listError}. Showing results from the previous refresh.</span>
-                  <button class="btn btn-secondary retry-btn" @click=${() => void this.refresh()}>Retry</button>
-                </div>`
-              : nothing}
-            ${this.sources.map((source) => this.renderNotice(source))}
-          </div>
-          ${shown.length > 0
-            ? html`<ul class="list">${shown.map((item) => this.renderItem(item))}</ul>`
-            : this.renderEmpty(shown, items.length)}
+          ${this.sources.map((source) => this.renderNotice(source))}
         </div>
-      </gn-modal>
+        ${shown.length > 0
+          ? html`<ul class="list">${shown.map((item) => this.renderItem(item))}</ul>`
+          : this.renderEmpty(shown, items.length)}
+      </div>
     `;
   }
 }

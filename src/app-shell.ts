@@ -401,11 +401,12 @@ export class AppShell extends LitElement {
         position: relative;
       }
 
-      .center-panel[hidden], .settings-pane[hidden] {
+      .center-panel[hidden], .settings-pane[hidden], .launchpad-pane[hidden] {
         display: none;
       }
 
-      .settings-pane {
+      .settings-pane,
+      .launchpad-pane {
         overflow: hidden;
         background: var(--color-bg-primary);
       }
@@ -1835,8 +1836,21 @@ export class AppShell extends LitElement {
     // rather than inherited from whatever the previous shell left open.
     dialogs.reset();
     this.unsubscribeDialogs = dialogStore.subscribe((state, previous) => {
-      if (state.openDialogs.settings && !previous.openDialogs.settings) this.settingsActive = true;
-      if (!state.openDialogs.settings) this.activateRepositoryCenterPane();
+      if (state.openDialogs.settings && !previous.openDialogs.settings) {
+        this.settingsActive = true;
+        if (state.openDialogs.launchpad) dialogs.close('launchpad');
+      }
+      if (state.openDialogs.launchpad && !previous.openDialogs.launchpad) {
+        if (this.settingsActive) {
+          this.settingsActive = false;
+          this.previousFocusBeforeSettings = null;
+        }
+        if (state.openDialogs.settings) dialogs.close('settings');
+      }
+      if (!state.openDialogs.settings && this.settingsActive) {
+        this.settingsActive = false;
+        this.previousFocusBeforeSettings = null;
+      }
       this.dialogVersion++;
     });
 
@@ -2303,17 +2317,18 @@ export class AppShell extends LitElement {
     });
 
     // Register keyboard shortcuts
+    const centerPaneActive = () => !this.settingsActive && !dialogs.isOpen('launchpad');
     registerDefaultShortcuts({
-      historyCommand: (command) => { if (!this.settingsActive) this.handleAppMenuAction(`history-${command}`); },
-      navigateUp: () => { if (!this.settingsActive) this.graphCanvas?.navigatePrevious?.(); },
-      navigateDown: () => { if (!this.settingsActive) this.graphCanvas?.navigateNext?.(); },
-      navigateFirst: () => { if (!this.settingsActive) this.graphCanvas?.navigateFirst?.(); },
-      navigateLast: () => { if (!this.settingsActive) this.graphCanvas?.navigateLast?.(); },
-      pageUp: () => { if (!this.settingsActive) this.graphCanvas?.navigatePageUp?.(); },
-      pageDown: () => { if (!this.settingsActive) this.graphCanvas?.navigatePageDown?.(); },
+      historyCommand: (command) => { if (centerPaneActive()) this.handleAppMenuAction(`history-${command}`); },
+      navigateUp: () => { if (centerPaneActive()) this.graphCanvas?.navigatePrevious?.(); },
+      navigateDown: () => { if (centerPaneActive()) this.graphCanvas?.navigateNext?.(); },
+      navigateFirst: () => { if (centerPaneActive()) this.graphCanvas?.navigateFirst?.(); },
+      navigateLast: () => { if (centerPaneActive()) this.graphCanvas?.navigateLast?.(); },
+      pageUp: () => { if (centerPaneActive()) this.graphCanvas?.navigatePageUp?.(); },
+      pageDown: () => { if (centerPaneActive()) this.graphCanvas?.navigatePageDown?.(); },
       selectCommit: () => {/* handled by graph canvas */},
-      stageAll: this.requiresRepository(() => { if (!this.settingsActive) this.handleStageAll(); }),
-      unstageAll: this.requiresRepository(() => { if (!this.settingsActive) this.handleUnstageAll(); }),
+      stageAll: this.requiresRepository(() => { if (centerPaneActive()) this.handleStageAll(); }),
+      unstageAll: this.requiresRepository(() => { if (centerPaneActive()) this.handleUnstageAll(); }),
       commit: () => {/* handled by commit panel */},
       refresh: () => this.handleRefresh(),
       search: () => this.handleToggleSearch(),
@@ -2627,6 +2642,9 @@ export class AppShell extends LitElement {
       this.settingsActive = false;
       this.previousFocusBeforeSettings = null;
     }
+    if (dialogs.isOpen('launchpad')) {
+      dialogs.close('launchpad');
+    }
   }
 
   /** Show or hide the output panel. Opening it switches off the Settings tab. */
@@ -2709,6 +2727,8 @@ export class AppShell extends LitElement {
       this.refContextMenu = { ...this.refContextMenu, visible: false };
     } else if (this.settingsActive) {
       this.handleCloseSettings();
+    } else if (dialogs.isOpen('launchpad')) {
+      dialogs.close('launchpad');
     } else if (dialogs.isOpen('diff')) {
       this.handleCloseDiff();
     } else if (dialogs.isOpen('blame')) {
@@ -5327,6 +5347,20 @@ export class AppShell extends LitElement {
     `;
   }
 
+  private renderLaunchpadPane() {
+    const active = dialogs.isOpen('launchpad');
+    return html`
+      <main id=${active ? 'main-content' : nothing}
+        class="center-panel launchpad-pane" ?hidden=${!active} tabindex="-1">
+        <gn-launchpad-dialog
+          ?open=${active}
+          @close=${() => { dialogs.close('launchpad'); }}
+          @open-profile-manager=${() => { dialogs.open('profileManager'); }}
+        ></gn-launchpad-dialog>
+      </main>
+    `;
+  }
+
   private handleBlameCommitClick(e: CustomEvent<{ oid: string }>): void {
     dialogs.close('blame');
     this.revealCommitInGraph(e.detail.oid);
@@ -6543,7 +6577,7 @@ export class AppShell extends LitElement {
                 @mousedown=${(e: MouseEvent) => this.handleResizeStart(e, 'left')}
               ></div>
 
-              <main id=${this.settingsActive ? nothing : 'main-content'} class="center-panel" ?hidden=${this.settingsActive} tabindex="-1">
+              <main id=${this.settingsActive || dialogs.isOpen('launchpad') ? nothing : 'main-content'} class="center-panel" ?hidden=${this.settingsActive || dialogs.isOpen('launchpad')} tabindex="-1">
                 ${this.activeRepository.repository.state !== 'clean' || this.hasConflictedFiles
                   ? html`
                       <div class="operation-banner ${this.activeRepository.repository.state}">
@@ -6722,6 +6756,7 @@ export class AppShell extends LitElement {
           : nothing}
 
         ${dialogs.isOpen('settings') ? this.renderSettingsPane() : nothing}
+        ${dialogs.isOpen('launchpad') ? this.renderLaunchpadPane() : nothing}
 
         ${this.activeRepository && this.rightPanelVisible ? html`
           <div
@@ -6753,7 +6788,7 @@ export class AppShell extends LitElement {
           </aside>
         ` : nothing}
 
-        ${!this.activeRepository && !(this.settingsActive && dialogs.isOpen('settings'))
+        ${!this.activeRepository && !(this.settingsActive && dialogs.isOpen('settings')) && !dialogs.isOpen('launchpad')
           ? html`<gn-welcome
             .dragActive=${this.fileDragActive}
             @open-workspace-manager=${() => { dialogs.open('workspaceManager'); }}
@@ -7387,12 +7422,6 @@ export class AppShell extends LitElement {
         @close=${() => { dialogs.close('migration'); }}
         @open-profile-manager=${() => { dialogs.open('profileManager'); }}
       ></gn-migration-dialog>
-
-      <gn-launchpad-dialog
-        ?open=${dialogs.isOpen('launchpad')}
-        @close=${() => { dialogs.close('launchpad'); }}
-        @open-profile-manager=${() => { dialogs.open('profileManager'); }}
-      ></gn-launchpad-dialog>
 
       <gn-workspace-manager-dialog
         ?open=${dialogs.isOpen('workspaceManager')}

@@ -172,4 +172,13 @@ describe('gn-launchpad-dialog', () => {
     expect(text(el, '[role="alert"]')).to.include('profile store unreadable').and.include('previous refresh');
     expect(text(el, '[data-refresh-time]')).to.include('Last refresh');
   });
+
+  it('renders inline as a center-pane view without a modal and closes from its header button', async () => {
+    const el = await open();
+    await waitUntil(() => titles(el).length === 2);
+    expect($(el, 'gn-modal')).to.equal(null);
+    setTimeout(() => $(el, '.close-btn')!.click());
+    await oneEvent(el, 'close');
+    expect(el.open).to.equal(false);
+  });
 });
