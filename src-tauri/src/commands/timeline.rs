@@ -174,6 +174,7 @@ struct NameInterval {
     owner: String,
     start_ts: i64,
     end_ts: i64,
+    oids: HashSet<Oid>,
 }
 
 /// Single-pass index mapping each historical local-branch name and timestamp
@@ -202,45 +203,84 @@ impl RenameIndex {
             let mut current = label.to_string();
             let mut end_ts = i64::MAX;
             let mut oldest_ts: Option<i64> = None;
+            let mut oids = HashSet::new();
             for entry in reflog.iter() {
                 let ts = entry.committer().when().seconds();
                 oldest_ts = Some(oldest_ts.map_or(ts, |o| o.min(ts)));
                 let message = entry.message().ok().flatten().unwrap_or("");
                 if let Some(prev) = renamed_from_branch(message, &current) {
+                    if !entry.id_new().is_zero() {
+                        oids.insert(entry.id_new());
+                    }
                     by_name.entry(current).or_default().push(NameInterval {
                         owner: label.to_string(),
                         start_ts: ts,
                         end_ts,
+                        oids: std::mem::take(&mut oids),
                     });
+                    if !entry.id_new().is_zero() {
+                        oids.insert(entry.id_new());
+                    }
+                    if !entry.id_old().is_zero() {
+                        oids.insert(entry.id_old());
+                    }
                     current = prev;
                     end_ts = ts;
+                } else {
+                    if !entry.id_new().is_zero() {
+                        oids.insert(entry.id_new());
+                    }
+                    if !entry.id_old().is_zero() {
+                        oids.insert(entry.id_old());
+                    }
                 }
             }
             by_name.entry(current).or_default().push(NameInterval {
                 owner: label.to_string(),
                 start_ts: oldest_ts.unwrap_or(i64::MIN).min(end_ts),
                 end_ts,
+                oids,
             });
         }
         Self { by_name }
     }
 
-    /// Return the unique current branch that held `name` at `ts`, or `None` if
-    /// no branch held it or if multiple distinct branches overlap at `ts`
-    /// (ambiguous same-second branch-name reuse).
-    fn unique_owner_at(&self, name: &str, ts: i64) -> Option<&str> {
-        let intervals = self.by_name.get(name)?;
-        let mut owner: Option<&str> = None;
-        for iv in intervals {
-            if iv.start_ts <= ts && ts <= iv.end_ts {
-                match owner {
-                    None => owner = Some(iv.owner.as_str()),
-                    Some(prev) if prev == iv.owner.as_str() => {}
-                    Some(_) => return None,
-                }
-            }
+    fn single_owner<'a>(mut iter: impl Iterator<Item = &'a NameInterval>) -> Option<&'a str> {
+        let first = iter.next()?.owner.as_str();
+        if iter.all(|iv| iv.owner.as_str() == first) {
+            Some(first)
+        } else {
+            None
         }
-        owner
+    }
+
+    /// Return the unique current branch that held `name` at `ts`, using
+    /// `checkout_old_oid` to break same-second reuse ties or recover from a
+    /// backward clock jump. Returns `None` if ownership remains ambiguous.
+    fn unique_owner_at(&self, name: &str, ts: i64, checkout_old_oid: Oid) -> Option<&str> {
+        let intervals = self.by_name.get(name)?;
+        let by_ts: Vec<&NameInterval> = intervals
+            .iter()
+            .filter(|iv| iv.start_ts <= ts && ts <= iv.end_ts)
+            .collect();
+        if let Some(owner) = Self::single_owner(by_ts.iter().copied()) {
+            return Some(owner);
+        }
+        if checkout_old_oid.is_zero() {
+            return None;
+        }
+        if !by_ts.is_empty() {
+            return Self::single_owner(
+                by_ts
+                    .into_iter()
+                    .filter(|iv| iv.oids.contains(&checkout_old_oid)),
+            );
+        }
+        Self::single_owner(
+            intervals
+                .iter()
+                .filter(|iv| iv.oids.contains(&checkout_old_oid)),
+        )
     }
 }
 
@@ -285,7 +325,9 @@ fn head_branch_movements(repo: &Repository, renames: &RenameIndex) -> HashSet<Br
                 active_owner = if looks_like_full_oid(from) {
                     None
                 } else {
-                    renames.unique_owner_at(from, entry_ts).map(str::to_string)
+                    renames
+                        .unique_owner_at(from, entry_ts, entry.id_old())
+                        .map(str::to_string)
                 };
             }
         }

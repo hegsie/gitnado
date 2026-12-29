@@ -799,6 +799,78 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
         !reflog7.iter().any(|e| e.title.contains("commit B7")),
         "post-rename commit before same-second reset to rename OID should be deduplicated: {reflog7:?}"
     );
+
+    // Case 8: same-second branch-name reuse where checkout old_oid uniquely
+    // identifies `archive` (not the newly recreated `feature` from default).
+    let t8 = TestRepo::with_initial_commit();
+    let default8 = t8.repo().head().unwrap().shorthand().unwrap().to_string();
+    t8.create_branch("feature8");
+    t8.checkout_branch("feature8");
+    t8.create_commit("archived feature commit", &[("f.txt", "f8\n")]);
+    t8.checkout_branch(&default8);
+    {
+        let repo = t8.repo();
+        repo.find_branch("feature8", git2::BranchType::Local)
+            .unwrap()
+            .rename("archive8", false)
+            .unwrap();
+    }
+    t8.create_branch("feature8");
+    let reflog8 = all_of(t8.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        !reflog8
+            .iter()
+            .any(|e| e.title.contains("archived feature commit")),
+        "same-second reuse with distinct tips should still deduplicate archive8's commit: {reflog8:?}"
+    );
+
+    // Case 9: backward clock jump (checkout timestamp earlier than branch's
+    // oldest reflog timestamp) still deduplicates via OID fallback.
+    let t9 = TestRepo::with_initial_commit();
+    let default9 = t9.repo().head().unwrap().shorthand().unwrap().to_string();
+    let base9 = t9.repo().head().unwrap().peel_to_commit().unwrap().id();
+    t9.create_branch("skew9");
+    t9.checkout_branch("skew9");
+    let c9 = t9.create_commit("skewed commit", &[("f.txt", "s9\n")]);
+    {
+        let repo = t9.repo();
+        let sig100 = git2::Signature::new("T", "t@example.com", &git2::Time::new(100, 0)).unwrap();
+        let sig101 = git2::Signature::new("T", "t@example.com", &git2::Time::new(101, 0)).unwrap();
+        let sig99 = git2::Signature::new("T", "t@example.com", &git2::Time::new(99, 0)).unwrap();
+
+        let mut b_log = repo.reflog("refs/heads/skew9").unwrap();
+        while !b_log.is_empty() {
+            b_log.remove(0, false).unwrap();
+        }
+        b_log
+            .append(base9, &sig100, Some("branch: Created from HEAD"))
+            .unwrap();
+        b_log
+            .append(c9, &sig101, Some("commit: skewed commit"))
+            .unwrap();
+        b_log.write().unwrap();
+
+        let mut h_log = repo.reflog("HEAD").unwrap();
+        while !h_log.is_empty() {
+            h_log.remove(0, false).unwrap();
+        }
+        h_log
+            .append(base9, &sig100, Some("checkout: moving to skew9"))
+            .unwrap();
+        h_log
+            .append(c9, &sig101, Some("commit: skewed commit"))
+            .unwrap();
+        let msg = format!("checkout: moving from skew9 to {default9}");
+        h_log.append(base9, &sig99, Some(&msg)).unwrap();
+        h_log.write().unwrap();
+
+        repo.set_head(&format!("refs/heads/{default9}")).unwrap();
+    }
+    let reflog9 = all_of(t9.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        !reflog9.iter().any(|e| e.title.contains("skewed commit")),
+        "backward clock jump on checkout should still deduplicate via OID fallback: {reflog9:?}"
+    );
 }
 
 #[tokio::test]
