@@ -5,7 +5,7 @@ use crate::test_utils::MockHttp;
 fn expected() -> ExpectedPullRequest {
     ExpectedPullRequest {
         head_sha: "head1".into(),
-        base_sha: None,
+        base_sha: Some("base1".into()),
         source_branch: "feat-a".into(),
         target_branch: "main".into(),
     }
@@ -872,4 +872,23 @@ async fn empty_live_target_sha_fails_closed_for_bitbucket_and_azure() {
         .await
         .is_err());
     assert!(ado_server.requests(ADO_MERGE).is_empty());
+}
+
+#[tokio::test]
+async fn another_head_landing_during_recovery_is_stale() {
+    let _guard = no_policy();
+    let mut merged = github_pr(json!({ "state": "closed", "merged": true }));
+    merged["head"]["sha"] = json!("pushed-later");
+    let server = MockHttp::start(vec![
+        (GH_PR, vec![(200, github_pr(json!({}))), (200, merged)]),
+        (GH_BASE_REF, vec![(200, json!({"object":{"sha":"base1"}}))]),
+        (GH_REPO, vec![(200, json!({}))]),
+        (GH_MERGE, vec![(502, Value::Null)]),
+    ]);
+    let result = github(&server)
+        .merge(7, &expected(), "merge")
+        .await
+        .unwrap();
+    assert_eq!(result.status, MergeStatus::Stale);
+    assert_eq!(server.requests(GH_MERGE).len(), 1);
 }

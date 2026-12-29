@@ -6,8 +6,10 @@
 //! here writes: in particular `Repository::reflog` creates an empty log file
 //! when there is none, so it is only called for refs that have one.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use git2::{Oid, Repository, Tree};
 use serde::{Deserialize, Serialize};
@@ -64,6 +66,8 @@ pub struct TimelineEntry {
 pub struct TimelinePage {
     pub entries: Vec<TimelineEntry>,
     pub has_more: bool,
+    /// Opaque single-use continuation for this repository and source.
+    pub next_cursor: Option<String>,
     /// Set when parts of this source could not be read
     pub warning: Option<String>,
 }
@@ -371,39 +375,77 @@ fn checkpoint_entries(repo: &Repository) -> Result<Listing> {
     Ok((entries, Vec::new()))
 }
 
-fn page_of(
-    repo: &Repository,
+/// A feed takes a snapshot on its first page. Consume and release entries
+/// as they are sent, without re-reading every reflog and sorting on each page.
+/// Bound abandoned readers (closed dialogs, repository changes) and never
+/// hold the lock during git operations.
+struct PendingPages {
+    path: String,
     source: TimelineSource,
-    after: Option<&str>,
+    cursor: String,
+    remaining: VecDeque<TimelineEntry>,
+    touched: Instant,
+}
+
+static PAGES: Mutex<VecDeque<PendingPages>> = Mutex::new(VecDeque::new());
+
+fn page_of(
+    path: String,
+    source: TimelineSource,
+    after: Option<String>,
     limit: usize,
 ) -> Result<TimelinePage> {
-    let (entries, failed) = match source {
-        TimelineSource::Undo => undo_entries(repo)?,
-        TimelineSource::Reflog => reflog_entries(repo)?,
-        TimelineSource::Stash => stash_entries(repo)?,
-        TimelineSource::Checkpoint => checkpoint_entries(repo)?,
-    };
-    let start = match after {
-        None => 0,
-        Some(id) => {
-            entries.iter().position(|e| e.id == id).ok_or_else(|| {
+    let mut warning = None;
+    let mut remaining = if let Some(cursor) = after {
+        let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+        let page = pages
+            .iter()
+            .position(|p| p.path == path && p.source == source && p.cursor == cursor)
+            .and_then(|index| pages.remove(index))
+            .ok_or_else(|| {
                 GitnadoError::OperationFailed(
-                    "This part of the history changed while it was open. Reload the timeline."
-                        .to_string(),
+                    "This page is no longer available. Reload the timeline.".to_string(),
                 )
-            })? + 1
-        }
+            })?;
+        page.remaining
+    } else {
+        let repo = open(&path)?;
+        let (entries, failed) = match source {
+            TimelineSource::Undo => undo_entries(&repo)?,
+            TimelineSource::Reflog => reflog_entries(&repo)?,
+            TimelineSource::Stash => stash_entries(&repo)?,
+            TimelineSource::Checkpoint => checkpoint_entries(&repo)?,
+        };
+        warning = (!failed.is_empty()).then(|| format!("Could not read {}", failed.join(", ")));
+        entries.into()
     };
-    let has_more = entries.len() > start + limit;
+    let entries = remaining.drain(..limit.min(remaining.len())).collect();
+    let next_cursor = (!remaining.is_empty()).then(|| {
+        let cursor = uuid::Uuid::new_v4().to_string();
+        let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+        pages.retain(|page| page.touched.elapsed() < Duration::from_secs(1800));
+        // Four sources per dialog, with room for concurrent windows.
+        while pages.len() >= 12 {
+            pages.pop_front();
+        }
+        pages.push_back(PendingPages {
+            path,
+            source,
+            cursor: cursor.clone(),
+            remaining,
+            touched: Instant::now(),
+        });
+        cursor
+    });
     Ok(TimelinePage {
-        entries: entries.into_iter().skip(start).take(limit).collect(),
-        has_more,
-        warning: (!failed.is_empty()).then(|| format!("Could not read {}", failed.join(", "))),
+        entries,
+        has_more: next_cursor.is_some(),
+        next_cursor,
+        warning,
     })
 }
 
-/// One page of one source, newest first. `after` is the id of the last entry
-/// already shown.
+/// The first page starts a fresh snapshot. Pass its nextCursor to continue.
 #[command]
 pub async fn get_timeline_page(
     path: String,
@@ -413,9 +455,16 @@ pub async fn get_timeline_page(
 ) -> Result<TimelinePage> {
     crate::utils::blocking_git(move || {
         let limit = limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
-        page_of(&open(&path)?, source, after.as_deref(), limit)
+        page_of(path, source, after, limit)
     })
     .await
+}
+
+/// Release unread entries when a dialog closes, reloads or changes repository.
+#[command]
+pub async fn release_timeline_pages(path: String, cursors: Vec<String>) {
+    let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    pages.retain(|page| page.path != path || !cursors.contains(&page.cursor));
 }
 
 /// The trees an entry compares: one pair, or two for a stash with untracked
@@ -515,16 +564,16 @@ pub async fn get_timeline_preview(
                 })
             }
         };
-        let mut files: Vec<CommitFileEntry> = Vec::new();
+        let mut files = Vec::new();
+        let mut paths = HashSet::new();
         for (before, after) in &pairs {
             for file in tree_files(&repo, before.as_ref(), after)? {
-                if !files.iter().any(|f| f.path == file.path) {
+                if paths.insert(file.path.clone()) && files.len() < MAX_FILES {
                     files.push(file);
                 }
             }
         }
-        let total_files = files.len();
-        files.truncate(MAX_FILES);
+        let total_files = paths.len();
         Ok(TimelinePreview {
             files,
             total_files,

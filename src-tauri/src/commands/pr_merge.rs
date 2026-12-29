@@ -716,6 +716,12 @@ impl Host {
                 ),
             ));
         }
+        if info.head_sha != expected.head_sha {
+            return Ok(PullRequestMergeResult::new(
+                MergeStatus::Stale,
+                format!("New commits were pushed to {}", info.source_branch),
+            ));
+        }
         match info.state {
             RequestState::Merged => {
                 return Ok(PullRequestMergeResult::new(
@@ -731,19 +737,19 @@ impl Host {
             }
             RequestState::Open => {}
         }
-        if info.head_sha != expected.head_sha {
+        if expected
+            .base_sha
+            .as_deref()
+            .is_none_or(|sha| sha.trim().is_empty())
+            || info.base_sha != expected.base_sha
+        {
             return Ok(PullRequestMergeResult::new(
                 MergeStatus::Stale,
-                format!("New commits were pushed to {}", info.source_branch),
+                format!(
+                    "New commits were pushed to {} or its original tip is unknown",
+                    info.target_branch
+                ),
             ));
-        }
-        if let Some(expected_base) = expected.base_sha.as_deref().filter(|s| !s.is_empty()) {
-            if info.base_sha.as_deref() != Some(expected_base) {
-                return Ok(PullRequestMergeResult::new(
-                    MergeStatus::Stale,
-                    format!("New commits were pushed to {}", info.target_branch),
-                ));
-            }
         }
         if !info.blockers.is_empty() {
             return Ok(PullRequestMergeResult {
@@ -773,7 +779,7 @@ impl Host {
             }),
             Sent::Stale(m) => Ok(PullRequestMergeResult::new(MergeStatus::Stale, m)),
             Sent::Blocked(m) => Ok(PullRequestMergeResult::new(MergeStatus::Blocked, m)),
-            Sent::Unknown => Ok(self.await_completion(number).await),
+            Sent::Unknown => Ok(self.await_completion(number, expected).await),
         }
     }
 
@@ -850,7 +856,11 @@ impl Host {
 
     /// Ask what became of a merge the provider accepted but has not finished,
     /// or whose answer never arrived.
-    async fn await_completion(&self, number: u64) -> PullRequestMergeResult {
+    async fn await_completion(
+        &self,
+        number: u64,
+        expected: &ExpectedPullRequest,
+    ) -> PullRequestMergeResult {
         let label = self.label();
         for attempt in 0..COMPLETION_ATTEMPTS {
             if attempt > 0 {
@@ -861,10 +871,44 @@ impl Host {
             };
             match self.state(&request) {
                 RequestState::Merged => {
+                    // An accepted or interrupted request can finish elsewhere.
+                    // Do not treat a different merge as permission to retarget.
+                    let (head, source, target) = match self.repo {
+                        Repo::GitHub { .. } => ("/head/sha", "/head/ref", "/base/ref"),
+                        Repo::GitLab { .. } => ("/sha", "/source_branch", "/target_branch"),
+                        Repo::Bitbucket { .. } => (
+                            "/source/commit/hash",
+                            "/source/branch/name",
+                            "/destination/branch/name",
+                        ),
+                        Repo::Azure { .. } => (
+                            "/lastMergeSourceCommit/commitId",
+                            "/sourceRefName",
+                            "/targetRefName",
+                        ),
+                    };
+                    let branch = |pointer| {
+                        text(&request, pointer).map(|name| {
+                            if matches!(self.repo, Repo::Azure { .. }) {
+                                name.strip_prefix("refs/heads/").unwrap_or(name)
+                            } else {
+                                name
+                            }
+                        })
+                    };
+                    if text(&request, head) != Some(expected.head_sha.as_str())
+                        || branch(source) != Some(expected.source_branch.as_str())
+                        || branch(target) != Some(expected.target_branch.as_str())
+                    {
+                        return PullRequestMergeResult::new(
+                            MergeStatus::Stale,
+                            "The merged request differs from the one you confirmed",
+                        );
+                    }
                     return PullRequestMergeResult {
                         status: MergeStatus::Merged,
                         messages: Vec::new(),
-                    }
+                    };
                 }
                 RequestState::Closed => {
                     return PullRequestMergeResult::new(

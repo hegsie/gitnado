@@ -61,7 +61,7 @@ const TARGETS: Record<string, PullRequestProviderTarget> = {
 
 const info = (change: Record<string, unknown> = {}) => ({
   number: 11, title: 'Add A', url: 'https://host/11', state: 'open',
-  sourceBranch: 'feat-a', targetBranch: 'main', headSha: 'feat-a-oid',
+  sourceBranch: 'feat-a', targetBranch: 'main', headSha: 'feat-a-oid', baseSha: 'main-oid',
   methods: [{ id: 'squash', label: 'Squash and merge' }, { id: 'merge', label: 'Merge commit' }],
   blockers: [], warnings: [], ...change,
 });
@@ -69,7 +69,7 @@ const info = (change: Record<string, unknown> = {}) => ({
 /** One request in whichever shape the provider's listing uses. */
 const listed = (number: number, head: string, base: string) => ({
   number, iid: number, id: number, pullRequestId: number, title: `PR ${number}`,
-  headRef: head, sourceBranch: head, sourceRefName: `refs/heads/${head}`,
+  headSha: `${head}-oid`, headRef: head, sourceBranch: head, sourceRefName: `refs/heads/${head}`,
   baseRef: base, targetBranch: base, destinationBranch: base, targetRefName: `refs/heads/${base}`,
   htmlUrl: `https://host/${number}`, webUrl: `https://host/${number}`, url: `https://host/${number}`,
   user: { login: 'me' }, author: { name: 'me' }, createdBy: { displayName: 'me' }, draft: false, isDraft: false,
@@ -158,7 +158,7 @@ describe('gn-stack-merge-dialog', () => {
       expect(sent('merge')[0].command).to.equal(command);
       expect(sent('merge')[0].args).to.deep.include({
         number: 11, method: 'merge',
-        expected: { headSha: 'feat-a-oid', sourceBranch: 'feat-a', targetBranch: 'main' },
+        expected: { headSha: 'feat-a-oid', baseSha: 'main-oid', sourceBranch: 'feat-a', targetBranch: 'main' },
       });
       expect(sent('update')).to.have.length(1);
       expect((sent('update')[0].args.input as Record<string, string>)[field]).to.equal('main');
@@ -186,9 +186,11 @@ describe('gn-stack-merge-dialog', () => {
     expect(text(el)).to.contain('It targets release, but this stack is based on main');
   });
 
-  it('warns when the local branch is not the commit being merged', async () => {
+  it('blocks when the local branch is not the commit being merged', async () => {
     respond.info = () => info({ headSha: 'pushed-by-someone-else' });
-    expect(text(await open())).to.contain('Your local feat-a is not the commit being merged');
+    const el = await open();
+    expect(($(el, '.merge-btn') as HTMLButtonElement).disabled).to.be.true;
+    expect(text(el)).to.contain('Your local feat-a is not the commit being merged');
   });
 
   it('asks again with fresh details when the request changed meanwhile', async () => {
@@ -234,6 +236,27 @@ describe('gn-stack-merge-dialog', () => {
     expect($(el, '.sync-summary')!.textContent).to.contain('retargeted 1 pull request');
   });
 
+  it('selects the upstream request even if an identical fork branch is listed first', async () => {
+    respond.list = (args) => args.state === 'open' ? [
+      { ...listed(55, 'feat-a', 'main'), isCrossRepository: true },
+      listed(11, 'feat-a', 'main'),
+    ] : [];
+    respond.info = (args) => info({ number: args.number });
+    const el = await open();
+    $(el, '.merge-btn')!.click();
+    await waitUntil(() => $(el, '.done-btn') !== null);
+    expect(sent('merge').map((c) => c.args.number)).to.deep.equal([11]);
+  });
+
+  it('requires a new plan when the dependent request was replaced', async () => {
+    const el = await open();
+    respond.list = (args) => args.state === 'open' ? [listed(77, 'feat-b', 'feat-a')] : [];
+    $(el, '.merge-btn')!.click();
+    await waitUntil(() => $(el, '.done-btn') !== null);
+    expect(text(el)).to.contain('changed since confirmation');
+    expect(sent('update')).to.have.length(0);
+  });
+
   it('cannot be dismissed while the merge is on its way', async () => {
     let finish: (v: unknown) => void = () => {};
     respond.merge = () => new Promise((r) => { finish = r; });
@@ -266,12 +289,12 @@ describe('gn-stack-merge-dialog', () => {
     await el.updateComplete;
     expect($(el, '.notice.warning')).to.be.null;
 
-    // Differing 12-char hash still warns
+    // Differing 12-char hash blocks the merge
     respond.info = () => info({ headSha: '999999999999' });
     const el2 = await fixture<GnStackMergeDialog>(html`<gn-stack-merge-dialog></gn-stack-merge-dialog>`);
     await el2.open({ repositoryPath: '/repo', stack: STACK, branches: matchingBranches, target: TARGETS.github });
     await el2.updateComplete;
-    expect($(el2, '.notice.warning')!.textContent).to.contain('not the commit being merged');
+    expect($(el2, '.notice.error')!.textContent).to.contain('not the commit being merged');
   });
 
   it('sends baseSha in expected state and does not bleed refusal after closing/reopening during reload', async () => {
@@ -331,8 +354,7 @@ describe('gn-stack-merge-dialog', () => {
     const featBUpdate = updates.find((c) => c.args.number === 12);
     const siblingUpdate = updates.find((c) => c.args.number === 99);
     expect(featBUpdate).to.not.be.undefined;
-    expect(siblingUpdate).to.not.be.undefined;
+    expect(siblingUpdate).to.be.undefined;
     expect((featBUpdate?.args.input as { base?: string })?.base).to.equal('main');
-    expect((siblingUpdate?.args.input as { base?: string })?.base).to.be.undefined;
   });
 });

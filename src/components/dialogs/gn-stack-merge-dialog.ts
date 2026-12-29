@@ -3,7 +3,7 @@
  *
  * Shows what will be merged and which requests move afterwards, merges that one
  * request, then runs the same sync as "Sync PRs" so the rest of the stack is
- * retargeted and every stack table is rewritten.
+ * updated only for the dependents in the confirmation screen.
  *
  * The merge and the sync fail separately. Once the merge has landed the dialog
  * only ever retries the sync, so no retry can merge anything twice, and the
@@ -238,7 +238,6 @@ export class GnStackMergeDialog extends LitElement {
         this.unavailable(`Could not read ${target.itemNounPlural} from ${target.providerName}: ${plan.error?.message ?? 'Unknown error'}`);
         return true;
       }
-      this.steps = plan.data;
       this.bottoms = bottomRequests(stack, plan.data);
       const step = this.attempted ?? this.bottoms.find((s) => s.branch === this.selected) ?? this.bottoms[0];
       if (!step?.existing) {
@@ -250,6 +249,14 @@ export class GnStackMergeDialog extends LitElement {
       if (gen !== this.generation) return false;
       if (!info.success || !info.data) {
         this.unavailable(`Could not read ${target.itemNoun} ${this.label(step.existing.number)}: ${info.error?.message ?? 'Unknown error'}`);
+        return true;
+      }
+      // On recovery keep the original dependency preview. A fresh plan may
+      // already have removed the merged parent and promoted its children.
+      if (info.data.state !== 'merged' || !this.attempted) this.steps = plan.data;
+      if (info.data.state === 'merged' && (!commitsMatch(info.data.headSha, branches.get(step.branch)?.targetOid)
+        || info.data.sourceBranch !== step.branch || info.data.targetBranch !== stack.base)) {
+        this.unavailable('The merged request differs from the stack you confirmed. Review the stack before syncing.');
         return true;
       }
       this.info = info.data;
@@ -269,6 +276,10 @@ export class GnStackMergeDialog extends LitElement {
     const { info, request } = this;
     if (!info || !request) return [];
     if (info.state === 'closed') return ['It was closed without being merged.'];
+    if (info.sourceBranch !== this.selected || !commitsMatch(request.branches.get(this.selected)?.targetOid, info.headSha)) {
+      return [`Your local ${this.selected} is not the commit being merged. Synchronize it and reopen the dialog.`];
+    }
+    if (!info.baseSha) return ['The target commit could not be verified.'];
     if (info.targetBranch !== request.stack.base) {
       return [
         `It targets ${info.targetBranch}, but this stack is based on ${request.stack.base}. Sync the stack first.`,
@@ -333,19 +344,26 @@ export class GnStackMergeDialog extends LitElement {
     this.phase = 'syncing';
     this.syncError = null;
     try {
-      const descendants = new Set<string>([this.selected]);
-      for (const entry of stack.branches) {
-        if (descendants.has(entry.parent)) descendants.add(entry.name);
-      }
-      descendants.delete(this.selected);
       const token = await getProviderToken(target);
       const plan = await planStackPullRequests(stack, branches, target, token, this.selected);
       if (plan.success && plan.data) {
-        const steps = withoutCreating(plan.data, target.itemNoun).map((step) =>
-          step.action === 'retarget' && !descendants.has(step.branch)
-            ? { ...step, action: 'refresh' as const }
-            : step,
-        );
+        const confirmed = this.dependents;
+        const allowed = new Set<string>();
+        for (const { step, into } of confirmed) {
+          const fresh = plan.data.find((candidate) => candidate.branch === step.branch);
+          const before = step.existing!;
+          const current = fresh?.existing;
+          // A retry may already have applied this exact base change.
+          if (!fresh || !current || current.number !== before.number || fresh.base !== into
+            || !commitsMatch(current.headSha, before.headSha)
+            || (current.targetBranch !== before.targetBranch && current.targetBranch !== into)) {
+            throw new Error(`${step.branch} changed since confirmation. Review the new plan in Sync PRs.`);
+          }
+          allowed.add(step.branch);
+        }
+        // Keep siblings available as links in the table without updating them.
+        const steps = withoutCreating(plan.data, target.itemNoun).map((step): StackPrStep =>
+          allowed.has(step.branch) ? step : { ...step, action: 'skip' });
         this.outcomes = await syncStackPullRequests(repositoryPath, stack, branches, steps, target, token);
       } else {
         this.syncError = plan.error?.message ?? 'Unknown error';
@@ -393,13 +411,9 @@ export class GnStackMergeDialog extends LitElement {
   private renderConfirm() {
     const { info, request } = this;
     if (!info || !request) return nothing;
-    const { target, branches } = request;
+    const { target } = request;
     const busy = this.phase === 'merging';
     const warnings = [...info.warnings];
-    const localTip = branches.get(info.sourceBranch)?.targetOid;
-    if (localTip && !commitsMatch(localTip, info.headSha)) {
-      warnings.push(`Your local ${info.sourceBranch} is not the commit being merged. Push or pull it first if it should be.`);
-    }
     const dependents = this.dependents;
     const isMerged = info.state === 'merged';
     return html`
@@ -425,7 +439,7 @@ export class GnStackMergeDialog extends LitElement {
         <dt>Merge</dt>
         <dd class="merge-refs">
           <span class="ref">${info.sourceBranch}</span> (<span class="ref">${info.headSha.slice(0, 7)}</span>)
-          into <span class="ref">${info.targetBranch}</span>
+          into <span class="ref">${info.targetBranch}</span> ${info.baseSha ? html`(<span class="ref">${info.baseSha.slice(0, 7)}</span>)` : nothing}
         </dd>
         ${isMerged || info.methods.length === 0
           ? nothing

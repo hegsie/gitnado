@@ -1031,6 +1031,7 @@ pub fn run() {
             commands::checkpoint::restore_checkpoint,
             commands::checkpoint::delete_checkpoint,
             commands::timeline::get_timeline_page,
+            commands::timeline::release_timeline_pages,
             commands::timeline::get_timeline_preview,
             commands::timeline::get_timeline_file_diff,
             commands::stack::set_branch_parent,

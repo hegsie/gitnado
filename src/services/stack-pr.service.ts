@@ -69,6 +69,15 @@ export interface StackPrOutcome {
   error?: string;
 }
 
+function remoteName(target: PullRequestProviderTarget): string | undefined {
+  return (target.github ?? target.gitlab ?? target.bitbucket ?? target.ado)?.remoteName;
+}
+
+function tracksTarget(branch: Branch | undefined, target: PullRequestProviderTarget): boolean {
+  const remote = remoteName(target);
+  return !!branch?.upstream && (!remote || branch.upstream === `${remote}/${branch.shorthand}`);
+}
+
 /**
  * Branches whose request already landed. A branch counts only when a merged
  * request's head is the very commit the branch points at: one that has moved on
@@ -87,7 +96,7 @@ async function findMergedBranches(
   const unknown = stack.branches.filter(
     (entry) =>
       !merged.has(entry.name) &&
-      branches.get(entry.name)?.upstream &&
+      tracksTarget(branches.get(entry.name), target) &&
       !requests.some((r) => r.sourceBranch === entry.name),
   );
   if (unknown.length === 0) return { success: true, data: merged };
@@ -181,6 +190,9 @@ export async function planStackPullRequests(
     if (entry.parentMissing) return skip(`its parent ${entry.parent} no longer exists`);
     if (skipped.has(entry.parent)) return skip(`${entry.parent} below it has no ${target.itemNoun}`);
     if (!branches.get(entry.name)?.upstream) return skip('it has not been pushed yet');
+    if (!tracksTarget(branches.get(entry.name), target)) {
+      return skip(`it does not track ${remoteName(target)}/${entry.name}`);
+    }
     const matches = requests.filter((r) => r.sourceBranch === entry.name);
     if (matches.length > 1) {
       skipped.add(entry.name);

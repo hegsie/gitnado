@@ -1219,11 +1219,6 @@ export class CanvasRenderer {
 
     for (const stack of data.stacks ?? []) {
       const drawn = stack.segments.filter((s) => s.rows.length > 0);
-      if (drawn.length === 0) continue;
-      const first = Math.min(...drawn.map((s) => s.tipRow));
-      const last = Math.max(...drawn.map((s) => s.rows[s.rows.length - 1]));
-      if (last < range.startRow || first > range.endRow) continue;
-
       const color = this.getBranchColor(stack.colorIndex);
       const laneBounds = new Map<number, { first: number; last: number }>();
       for (const segment of drawn) {
@@ -1242,6 +1237,7 @@ export class CanvasRenderer {
       ctx.globalAlpha = 0.16;
       ctx.fillStyle = color;
       for (const [lane, bounds] of laneBounds) {
+        if (bounds.last < range.startRow || bounds.first > range.endRow) continue;
         const x = this.laneX(column, maxLane, lane, scrollLeft);
         ctx.fillRect(
           x - half,
@@ -1252,12 +1248,25 @@ export class CanvasRenderer {
       }
       ctx.restore();
 
+      // A tip still has a boundary when it shares all its commits or lost its parent.
+      // A shared tip gets one stroke. A solid line behind a warning fills its gaps.
       ctx.lineWidth = 2;
-      for (const segment of drawn) {
-        const stale = segment.status === 'needs-restack';
-        ctx.strokeStyle = stale ? theme.stackColors.needsRestack : color;
-        ctx.setLineDash(stale ? [3, 2] : []);
+      const visible = new Map<number, (typeof stack.segments)[number]>();
+      for (const segment of stack.segments) {
+        if (segment.tipRow < range.startRow || segment.tipRow > range.endRow) continue;
+        const prior = visible.get(segment.tipRow);
+        if (!prior || prior.status === 'current' || segment.status === 'parent-missing') {
+          visible.set(segment.tipRow, segment);
+        }
+      }
+      for (const segment of visible.values()) {
         const x = this.laneX(column, maxLane, segment.lane, scrollLeft);
+        const stale = segment.status === 'needs-restack';
+        const orphan = segment.status === 'parent-missing';
+        ctx.strokeStyle = stale
+          ? theme.stackColors.needsRestack
+          : orphan ? theme.stackColors.parentMissing : color;
+        ctx.setLineDash(stale || orphan ? [3, 2] : []);
         const y = rowTop(segment.tipRow) + 1;
         ctx.beginPath();
         ctx.moveTo(x - half, y);

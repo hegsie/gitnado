@@ -262,6 +262,8 @@ async fn gitlab_failing_pipelines_link_to_the_pipeline() {
 fn bitbucket_pr(id: u64) -> Value {
     json!({
         "id": id,
+        "reviewers": [{ "uuid": "{me}" }],
+        "participants": [],
         "title": format!("PR {id}"),
         "links": { "html": { "href": format!("https://bitbucket.org/ws/app/pull-requests/{id}") } },
         "destination": { "repository": { "full_name": "ws/app" } },
@@ -273,6 +275,8 @@ fn bitbucket_pr(id: u64) -> Value {
 #[tokio::test]
 async fn bitbucket_searches_every_workspace_and_repository() {
     let _guard = no_policy();
+    let mut unrelated = bitbucket_pr(8);
+    unrelated["reviewers"] = json!([{ "uuid": "{other}" }]);
     let mut approved = bitbucket_pr(2);
     approved["participants"] = json!([{ "user": { "uuid": "{me}" }, "approved": true }]);
     let mut waiting = bitbucket_pr(1);
@@ -297,11 +301,11 @@ async fn bitbucket_searches_every_workspace_and_repository() {
             )],
         ),
         (
-            "GET /repositories/ws/app/pullrequests?q=",
+            "GET /repositories/ws/app/pullrequests?state=OPEN",
             vec![
                 (
                     200,
-                    json!({ "values": [waiting], "next": "https://evil.test/steal" }),
+                    json!({ "values": [waiting, unrelated], "next": "https://evil.test/steal" }),
                 ),
                 (200, json!({ "values": [approved] })),
             ],
@@ -342,7 +346,7 @@ async fn bitbucket_searches_every_workspace_and_repository() {
         .warnings
         .iter()
         .any(|w| w.contains("cross-origin next page URL")));
-    let pages = server.requests("GET /repositories/ws/app/pullrequests?q=");
+    let pages = server.requests("GET /repositories/ws/app/pullrequests?state=OPEN");
     assert_eq!(pages.len(), 1);
 
     // A configured workspace narrows it down
@@ -368,7 +372,7 @@ async fn bitbucket_follows_same_origin_opaque_next_cursor() {
                 vec![(200, json!({ "values": [bitbucket_pr(2)] }))],
             ),
             (
-                "GET /repositories/ws/app/pullrequests?q=",
+                "GET /repositories/ws/app/pullrequests?state=OPEN",
                 vec![(
                     200,
                     json!({

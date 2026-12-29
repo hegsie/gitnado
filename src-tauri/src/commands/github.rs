@@ -764,8 +764,8 @@ pub async fn list_pull_requests(
             let base_repo = pr.base.repo.as_ref().and_then(|r| r.full_name.as_deref());
             let is_cross_repository = match (head_repo, base_repo) {
                 (Some(h), Some(b)) => !h.eq_ignore_ascii_case(b),
-                (None, Some(_)) => true,
-                _ => false,
+                // Unverified repository identity cannot select a stack request.
+                _ => true,
             };
             PullRequestSummary {
                 number: pr.number,

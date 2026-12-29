@@ -94,7 +94,7 @@ export class GnLaunchpadDialog extends LitElement {
         overflow-y: auto;
         flex-shrink: 0;
       }
-      .loading {
+      .loading, [data-refresh-time] {
         font-size: var(--font-size-xs);
         color: var(--color-text-muted);
       }
@@ -172,6 +172,7 @@ export class GnLaunchpadDialog extends LitElement {
 
   @state() private sources: LaunchpadSource[] = [];
   @state() private listing = false;
+  @state() private refreshedAt: Date | null = null;
   @state() private listError: string | null = null;
   @state() private filter: Filter = 'all';
   /** The last answer of each account; kept on screen while it is asked again. */
@@ -190,6 +191,7 @@ export class GnLaunchpadDialog extends LitElement {
     this.pending = new Set();
     this.listError = null;
     this.listing = this.open;
+    this.refreshedAt = null;
     if (this.open) this.filter = 'all';
   }
 
@@ -231,6 +233,7 @@ export class GnLaunchpadDialog extends LitElement {
     if (run !== this.run) return;
     this.outcomes = new Map([...this.outcomes, [source.id, outcome]]);
     this.pending = new Set([...this.pending].filter((id) => id !== source.id));
+    if (this.pending.size === 0 && !this.listError) this.refreshedAt = new Date();
   }
 
   private connectAccounts(): void {
@@ -377,10 +380,13 @@ export class GnLaunchpadDialog extends LitElement {
                 Checking ${loading.map((s) => this.sourceName(s)).join(', ')}…
               </div>`
             : nothing}
+          ${this.refreshedAt && !this.pending.size ? html`<div data-refresh-time>
+            Last refresh ${this.refreshedAt.toLocaleString()}
+          </div>` : nothing}
           <div class="notices">
             ${this.listError && shown.length > 0
               ? html`<div class="notice" role="alert">
-                  <span>Your accounts could not be read: ${this.listError}</span>
+                  <span>Your accounts could not be read. ${this.listError}. Showing results from the previous refresh.</span>
                   <button class="btn btn-secondary retry-btn" @click=${() => void this.refresh()}>Retry</button>
                 </div>`
               : nothing}

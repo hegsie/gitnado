@@ -32,10 +32,11 @@ const entry = (source: TimelineSource, id: string, timestamp: number | null): Ti
 function serve(histories: Partial<Record<TimelineSource, TimelineEntry[]>>): void {
   handler = ({ source, after, limit }) => {
     const all = histories[source as TimelineSource] ?? [];
-    const start = after ? all.findIndex((e) => e.id === after) + 1 : 0;
+    const start = after ? Number(after) : 0;
     return {
       entries: all.slice(start, start + limit),
       hasMore: all.length > start + limit,
+      nextCursor: String(start + limit),
       warning: null,
     };
   };
@@ -70,7 +71,7 @@ describe('TimelineFeed', () => {
     expect(calls.map((c) => [c.after, c.limit])).to.deep.equal([[undefined, 10]]);
     expect(feed.hasMore).to.equal(true);
     await feed.next();
-    expect(calls[1].after).to.equal('u9');
+    expect(calls[1].after).to.equal('10');
   });
 
   it('breaks ties by source and keeps the order inside one', async () => {

@@ -13,7 +13,12 @@ nothing is sent anywhere.
 | Checkpoints | Working tree snapshots, with the agent session they were taken for |
 
 Git records a commit in both HEAD's reflog and the branch's. Such a step is
-listed once, under Undo history.
+listed once, under Undo history. Separate branches and worktrees keep their
+own entries even when two actions share the same second and commit.
+
+Loading older entries continues the snapshot taken when you opened the
+timeline. Select **Reload** to include newer operations. Closing the dialog,
+changing its filters or switching repositories releases the unread entries.
 
 Entries with the same time are listed in the order of the table, and entries of
 one log always keep that log's order.

@@ -704,11 +704,11 @@ impl Api {
             ));
         }
 
-        let filter = urlencoding::encode(&format!("state=\"OPEN\" AND reviewers.uuid=\"{user}\""))
-            .into_owned();
+        // Request the two otherwise omitted arrays explicitly. Match UUIDs
+        // locally so a host need not support filtering on reviewers.uuid.
         let requests = each(repositories.iter().map(|(_, repository)| {
             let path = format!(
-                "repositories/{repository}/pullrequests?q={filter}&fields=%2Bvalues.participants"
+                "repositories/{repository}/pullrequests?state=OPEN&fields=%2Bvalues.reviewers,%2Bvalues.participants"
             );
             async move {
                 let mut warnings = Vec::new();
@@ -721,6 +721,22 @@ impl Api {
         for (requests, warnings) in split(requests, "Repositories not read", &mut found.warnings) {
             found.warnings.extend(warnings);
             for request in requests {
+                let Some(reviewers) = request["reviewers"].as_array() else {
+                    found.warnings.push(format!(
+                        "Bitbucket omitted reviewers for PR #{}",
+                        request["id"]
+                    ));
+                    continue;
+                };
+                if !reviewers.iter().any(|r| text(r, "/uuid") == Some(user)) {
+                    continue;
+                }
+                if !request["participants"].is_array() {
+                    found.warnings.push(format!(
+                        "Bitbucket omitted review decisions for PR #{}",
+                        request["id"]
+                    ));
+                }
                 let done = items(&request, "/participants").iter().any(|p| {
                     text(p, "/user/uuid") == Some(user)
                         && (p["approved"] == Value::Bool(true) || p["state"].is_string())

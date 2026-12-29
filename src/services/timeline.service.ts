@@ -7,6 +7,7 @@
  */
 import {
   getTimelinePage,
+  releaseTimelinePages,
   type TimelineEntry,
   type TimelineSource,
 } from './git/timeline.ts';
@@ -31,11 +32,12 @@ export interface TimelineProblem {
 interface SourceState {
   source: TimelineSource;
   buffer: TimelineEntry[];
-  lastId?: string;
+  cursor?: string;
   done: boolean;
 }
 
 export class TimelineFeed {
+  private disposed = false;
   private readonly states: SourceState[];
   private readonly found = new Map<string, TimelineProblem>();
 
@@ -51,6 +53,12 @@ export class TimelineFeed {
     }));
   }
 
+  dispose(): void {
+    this.disposed = true;
+    const cursors = this.states.flatMap((s) => s.cursor ? [s.cursor] : []);
+    if (cursors.length) void releaseTimelinePages(this.path, cursors);
+  }
+
   get problems(): TimelineProblem[] {
     return [...this.found.values()];
   }
@@ -62,7 +70,7 @@ export class TimelineFeed {
   /** The next entries of the merged list, at most one page of them. */
   async next(): Promise<TimelineEntry[]> {
     const page: TimelineEntry[] = [];
-    while (page.length < this.pageSize) {
+    while (!this.disposed && page.length < this.pageSize) {
       await Promise.all(
         this.states.filter((s) => !s.done && s.buffer.length === 0).map((s) => this.fill(s)),
       );
@@ -81,7 +89,11 @@ export class TimelineFeed {
   }
 
   private async fill(state: SourceState): Promise<void> {
-    const result = await getTimelinePage(this.path, state.source, state.lastId, this.pageSize);
+    const result = await getTimelinePage(this.path, state.source, state.cursor, this.pageSize);
+    if (this.disposed) {
+      if (result.data?.nextCursor) void releaseTimelinePages(this.path, [result.data.nextCursor]);
+      return;
+    }
     if (!result.success || !result.data) {
       state.done = true;
       this.found.set(state.source, {
@@ -91,10 +103,10 @@ export class TimelineFeed {
       });
       return;
     }
-    const { entries, hasMore, warning } = result.data;
+    const { entries, hasMore, nextCursor, warning } = result.data;
     state.buffer = [...entries];
-    state.lastId = entries.at(-1)?.id ?? state.lastId;
-    state.done = !hasMore || entries.length === 0;
+    state.cursor = nextCursor ?? undefined;
+    state.done = !hasMore || !nextCursor || entries.length === 0;
     if (warning) {
       this.found.set(state.source, { source: state.source, message: warning, failed: false });
     }

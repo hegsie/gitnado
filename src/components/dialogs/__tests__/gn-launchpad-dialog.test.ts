@@ -169,6 +169,7 @@ describe('gn-launchpad-dialog', () => {
     };
     $(el, '.refresh-btn')!.click();
     await waitUntil(() => Boolean($(el, '[role="alert"]')));
-    expect(text(el, '[role="alert"]')).to.include('profile store unreadable');
+    expect(text(el, '[role="alert"]')).to.include('profile store unreadable').and.include('previous refresh');
+    expect(text(el, '[data-refresh-time]')).to.include('Last refresh');
   });
 });

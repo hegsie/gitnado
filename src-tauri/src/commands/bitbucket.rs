@@ -572,8 +572,8 @@ pub async fn list_bitbucket_pull_requests(
                 .and_then(|r| r.full_name.as_deref());
             let is_cross_repository = match (src_repo, dst_repo) {
                 (Some(s), Some(d)) => !s.eq_ignore_ascii_case(d),
-                (None, Some(_)) => true,
-                _ => false,
+                // Unverified repository identity cannot select a stack request.
+                _ => true,
             };
             BitbucketPullRequest {
                 id: pr.id,

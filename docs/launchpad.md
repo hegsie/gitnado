@@ -14,7 +14,14 @@ There is no Gitnado service in between. Offline mode and the remote allowlist
 apply: an account they do not permit is not contacted, and Launchpad says so.
 
 Accounts load independently. If one is signed out, rate limited or unreachable,
-a notice explains it and the others are still listed.
+a notice explains it and the others are still listed. When only some checks
+can be read, Launchpad keeps the failures it could verify. A GitLab review
+whose state could not be verified stays visible with a warning.
+
+**Last refresh** shows when the account checks finished. If the account list
+itself cannot be refreshed, Launchpad identifies the previous results and
+keeps their original refresh time. **All clear** requires a complete response
+from every account.
 
 ## What each provider reports
 
@@ -28,7 +35,8 @@ a notice explains it and the others are still listed.
 ## Limits
 
 - **Bitbucket** lists review requests per repository only. Launchpad checks the 50
-  most recently updated repositories and says when there are more. Setting a
+  most recently updated repositories and matches your account against the
+  reviewers of each open request. It says when there are more repositories. Setting a
   workspace on the account narrows the search.
 - **Azure DevOps** does not list requests addressed to a group you belong to. An
   account without an organization covers every organization it can see. Its

@@ -29,7 +29,7 @@ const pr = (number: number, headRef: string, baseRef: string) => ({
   number, title: `PR ${number}`, state: 'open',
   user: { login: 'octocat', id: 1, avatarUrl: '', name: 'Octo Cat', email: null },
   createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', mergedAt: null,
-  headRef, headSha: 'x', baseRef, draft: false, mergeable: true,
+  headRef, headSha: `${headRef}-oid`, baseRef, draft: false, mergeable: true,
   htmlUrl: `https://github.com/octo/gitnado/pull/${number}`, additions: 0, deletions: 0, changedFiles: 0,
 });
 
@@ -112,7 +112,7 @@ test.describe('Stacked pull requests', () => {
 test.describe('Merging the bottom of a stack', () => {
   const info = (change: Record<string, unknown> = {}) => ({
     number: 11, title: 'PR 11', url: 'https://github.com/octo/gitnado/pull/11', state: 'open',
-    sourceBranch: 'feat-a', targetBranch: 'main', headSha: 'feat-a-oid',
+    sourceBranch: 'feat-a', targetBranch: 'main', headSha: 'feat-a-oid', baseSha: 'main-oid',
     methods: [{ id: 'squash', label: 'Squash and merge' }], blockers: [], warnings: [], ...change,
   });
   const open = (page: Page, overrides: Record<string, unknown> = {}) => openStackOnGitHub(page, {
@@ -148,7 +148,7 @@ test.describe('Merging the bottom of a stack', () => {
     expect(merges).toHaveLength(1);
     expect(merges[0].args).toMatchObject({
       number: 11, method: 'squash',
-      expected: { headSha: 'feat-a-oid', sourceBranch: 'feat-a', targetBranch: 'main' },
+      expected: { headSha: 'feat-a-oid', baseSha: 'main-oid', sourceBranch: 'feat-a', targetBranch: 'main' },
     });
 
     await injectCommandMock(page, { update_pull_request: null });

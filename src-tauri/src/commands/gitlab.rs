@@ -514,8 +514,8 @@ pub async fn list_gitlab_merge_requests(
         .map(|mr| {
             let is_cross_repository = match (mr.source_project_id, mr.target_project_id) {
                 (Some(src), Some(dst)) => src != dst,
-                (None, Some(_)) => true,
-                _ => false,
+                // Unverified repository identity cannot select a stack request.
+                _ => true,
             };
             GitLabMergeRequest {
                 iid: mr.iid,

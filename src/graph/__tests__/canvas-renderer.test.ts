@@ -1018,8 +1018,14 @@ describe('CanvasRenderer stack bands', () => {
           segments: [
             { ...segment, branch: 'a', status: 'current', tipRow: 3, rows: [3, 4] },
             { ...segment, branch: 'b', status: 'needs-restack', tipRow: 1, rows: [1] },
-            { ...segment, branch: 'empty', status: 'current', tipRow: 1, rows: [] },
+            { ...segment, branch: 'shared', status: 'current', tipRow: 1, rows: [] },
+            { ...segment, branch: 'empty', status: 'current', tipRow: 6, rows: [] },
           ],
+        },
+        {
+          base: 'gone',
+          colorIndex: 3,
+          segments: [{ ...segment, branch: 'orphan', status: 'parent-missing', tipRow: 7, rows: [], lane: 0 }],
         },
         // Scrolled out of view
         {
@@ -1030,9 +1036,9 @@ describe('CanvasRenderer stack bands', () => {
       ],
     });
     expect(bands).to.deep.equal([4 * rowHeight]);
-    // Anything after the two boundaries is the column header rule
-    expect(boundaries.slice(0, 2)).to.deep.equal(['solid', 'dashed']);
-    expect(boundaries.filter((b) => b === 'dashed')).to.have.length(1);
+    // Anything after the four boundaries is the column header rule
+    expect(boundaries.slice(0, 4)).to.deep.equal(['solid', 'dashed', 'solid', 'dashed']);
+    expect(boundaries.filter((b) => b === 'dashed')).to.have.length(2);
     renderer.destroy();
   });
 

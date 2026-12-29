@@ -229,7 +229,7 @@ const LOCAL_COMMANDS = new Set([
   'create_checkpoint', 'list_checkpoints', 'get_checkpoint_files',
   'restore_checkpoint', 'delete_checkpoint',
   // Operation timeline: reads reflogs, stashes and checkpoints of the open repo.
-  'get_timeline_page', 'get_timeline_preview', 'get_timeline_file_diff',
+  'get_timeline_page', 'release_timeline_pages', 'get_timeline_preview', 'get_timeline_file_diff',
   // Agent hooks bridge: writes .claude/settings.local.json and a git-dir script.
   'get_agent_hooks_status', 'install_agent_hooks', 'uninstall_agent_hooks',
   'get_agent_attribution',

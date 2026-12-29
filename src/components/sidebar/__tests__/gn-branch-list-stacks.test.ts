@@ -18,7 +18,7 @@ const invokeCalls: Array<{ command: string; args?: unknown }> = [];
   transformCallback: () => cbId++,
 };
 
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { commitsStore } from '../../../stores/commits.store.ts';
 import { uiStore } from '../../../stores/ui.store.ts';
 import type { GnBranchList } from '../gn-branch-list.ts';
@@ -86,19 +86,17 @@ function openMenuFor(el: GnBranchList, name: string): void {
 async function answerPrompt(value: string | null): Promise<void> {
   type PromptEl = Element & { value: string; resolve?: unknown };
   const find = (): PromptEl | null => document.querySelector('gn-prompt-dialog') as unknown as PromptEl | null;
-  let dialog = find();
-  for (let i = 0; i < 50 && !dialog?.resolve; i++) {
-    await new Promise((r) => setTimeout(r, 10));
-    dialog = find();
-  }
-  expect(dialog, 'prompt dialog mounted').to.not.be.null;
+  // The prompt module loads lazily. Wait for the current prompt to open.
+  await waitUntil(() => Boolean(find()?.resolve), 'stack prompt ready', { timeout: 4000 });
+  const dialog = find()!;
+  await (dialog as unknown as { updateComplete: Promise<unknown> }).updateComplete;
   if (value === null) {
-    (dialog!.shadowRoot!.querySelector('.btn-secondary, .btn:not(.btn-primary)') as HTMLButtonElement).click();
+    (dialog.shadowRoot!.querySelector('.btn-secondary, .btn:not(.btn-primary)') as HTMLButtonElement).click();
     return;
   }
-  dialog!.value = value;
+  dialog.value = value;
   await (dialog as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-  (dialog!.shadowRoot!.querySelector('.btn-primary') as HTMLButtonElement).click();
+  (dialog.shadowRoot!.querySelector('.btn-primary') as HTMLButtonElement).click();
 }
 
 const toastMessages = () => uiStore.getState().toasts.map((t) => `${t.type}:${t.message}`);

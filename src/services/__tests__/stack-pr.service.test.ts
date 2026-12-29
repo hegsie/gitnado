@@ -54,6 +54,21 @@ const ghPr = (number: number, head: string, base: string) => ({
 describe('stack pull requests', () => {
   beforeEach(() => { calls.length = 0; });
 
+  it('skips ambiguous heads and branches tracking a different remote', async () => {
+    mockInvoke = async (command) => command === 'list_pull_requests'
+      ? [ghPr(11, 'feat-a', 'main'), ghPr(12, 'feat-a', 'release')]
+      : null;
+    const target = { ...GITHUB, github: { ...GITHUB.github!, remoteName: 'origin' } };
+    const plan = await planStackPullRequests(STACK, BRANCHES, target, 'tok');
+    expect(plan.data![0].reason).to.include('multiple open');
+    expect(bottomRequests(STACK, plan.data!)).to.be.empty;
+    const branches = new Map(BRANCHES);
+    branches.set('feat-a', branch('feat-a', 'fork/feat-a'));
+    const other = await planStackPullRequests(STACK, branches, target, 'tok');
+    expect(other.data![0].reason).to.include('does not track origin/feat-a');
+    expect(bottomRequests(STACK, other.data!)).to.be.empty;
+  });
+
   it('plans create / retarget / refresh per level and skips unpushed branches and what sits on them', async () => {
     mockInvoke = async (command) => command === 'list_pull_requests'
       ? [ghPr(11, 'feat-a', 'main'), ghPr(12, 'feat-b', 'main')]

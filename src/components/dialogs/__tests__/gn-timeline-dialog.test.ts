@@ -192,7 +192,7 @@ describe('gn-timeline-dialog', () => {
     handlers.get_timeline_page = ({ source, after }) => {
       if (source !== 'undo') return EMPTY;
       const start = after ? all.findIndex((e) => e.id === after) + 1 : 0;
-      return { entries: all.slice(start, start + 50), hasMore: start + 50 < 60, warning: null };
+      return { entries: all.slice(start, start + 50), hasMore: start + 50 < 60, nextCursor: all[start + 49]?.id, warning: null };
     };
     const el = await open();
     await waitUntil(() => titles(el).length === 50);

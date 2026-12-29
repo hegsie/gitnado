@@ -29,6 +29,7 @@ export interface TimelineEntry {
 export interface TimelinePage {
   entries: TimelineEntry[];
   hasMore: boolean;
+  nextCursor: string | null;
   /** Set when parts of the source could not be read. */
   warning: string | null;
 }
@@ -47,6 +48,10 @@ export async function getTimelinePage(
   limit?: number,
 ): Promise<CommandResult<TimelinePage>> {
   return invokeCommand<TimelinePage>('get_timeline_page', { path, source, after, limit });
+}
+
+export async function releaseTimelinePages(path: string, cursors: string[]): Promise<CommandResult<void>> {
+  return invokeCommand<void>('release_timeline_pages', { path, cursors });
 }
 
 export async function getTimelinePreview(

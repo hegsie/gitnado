@@ -191,16 +191,13 @@ async fn pages_join_up_even_when_history_grows_in_between() {
     assert!(first.has_more);
     t.create_commit("newer", &[("g.txt", "g\n")]);
 
+    let mut cursor = first.next_cursor;
     let mut ids: Vec<String> = first.entries.into_iter().map(|e| e.id).collect();
     loop {
-        let page = get_timeline_page(
-            t.path_str(),
-            TimelineSource::Undo,
-            ids.last().cloned(),
-            Some(3),
-        )
-        .await
-        .unwrap();
+        let page = get_timeline_page(t.path_str(), TimelineSource::Undo, cursor.take(), Some(3))
+            .await
+            .unwrap();
+        cursor = page.next_cursor;
         ids.extend(page.entries.into_iter().map(|e| e.id));
         if !page.has_more {
             break;
@@ -545,4 +542,37 @@ async fn distinct_branches_with_same_movement_are_both_kept() {
         resets.contains(&"branch-b"),
         "sibling branch-b must not be dropped when HEAD made the same move: {resets:?}"
     );
+}
+
+#[tokio::test]
+async fn a_cursor_is_single_use_and_bound_to_the_snapshot() {
+    let t = busy_repo();
+    let first = page_of(t.path_str(), TimelineSource::Undo, None, 1).unwrap();
+    let cursor = first.next_cursor.unwrap();
+    assert!(page_of(t.path_str(), TimelineSource::Stash, Some(cursor.clone()), 2).is_err());
+    assert!(page_of(
+        "other".into(),
+        TimelineSource::Undo,
+        Some(cursor.clone()),
+        2
+    )
+    .is_err());
+    // The next page still comes from the original snapshot after reflog expiry.
+    std::fs::remove_file(t.path.join(".git/logs/HEAD")).unwrap();
+    assert!(
+        !page_of(t.path_str(), TimelineSource::Undo, Some(cursor.clone()), 2)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    assert!(page_of(t.path_str(), TimelineSource::Undo, Some(cursor), 2).is_err());
+}
+
+#[tokio::test]
+async fn closed_readers_release_their_remaining_history() {
+    let t = busy_repo();
+    let first = page_of(t.path_str(), TimelineSource::Undo, None, 1).unwrap();
+    let cursor = first.next_cursor.unwrap();
+    release_timeline_pages(t.path_str(), vec![cursor.clone()]).await;
+    assert!(page_of(t.path_str(), TimelineSource::Undo, Some(cursor), 1).is_err());
 }

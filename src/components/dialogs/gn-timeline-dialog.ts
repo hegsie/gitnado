@@ -266,6 +266,7 @@ export class GnTimelineDialog extends GnRepoScopedDialogBase {
 
   private clear(): void {
     this.nextLoadGeneration();
+    this.feed?.dispose();
     this.feed = null;
     this.entries = [];
     this.problems = [];

@@ -92,8 +92,22 @@ The stack bar above every view lists one stack from bottom to top: the selected
 commit's, else the checked-out one, else the first. Pick a branch to select its
 tip; the branch list marks the same branch. **Down** and **Up** check out the
 neighbor, like the palette's stack commands. A branch whose declared parent is
-gone is labeled and drawn like any other branch. If the stacks can't be read,
+gone keeps its ordinary lane and gets a dashed tip marker. Branches without
+unique commits also retain their tip markers. If the stacks can't be read,
 the graph draws without them and the branch list reports the error.
+
+### Merging the bottom review
+
+**Merge Bottom** requires a unique review from the tracked branch in the
+same repository. If several reviews share the source branch, resolve the
+ambiguity on the provider first. Synchronize your local tip with the review
+before merging. Gitnado shows both commit IDs and checks them again before
+sending the merge. The provider still enforces branch protection.
+
+Only the dependent reviews in the preview can be updated. If a dependent
+changes or is replaced, review the new plan with **Sync PRs**. After a
+successful merge, **Retry Update** can retry failed updates without merging
+another review.
 
 ## Loaded history
 
