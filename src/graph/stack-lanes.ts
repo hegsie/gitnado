@@ -260,6 +260,15 @@ export function resolveStackLanes(
     ): OwnerNode | null => {
       if (a === null) return b;
       if (b === null || a === b) return a;
+      if (a.tin === b.tin) {
+        // The same branch heads both trees. Taking it out and joining the rest
+        // would copy the nodes around it and hide the subtrees they share
+        const left = unionOwnerTrees(a.left, b.left);
+        const right = unionOwnerTrees(a.right, b.right);
+        if (left === a.left && right === a.right) return a;
+        if (left === b.left && right === b.right) return b;
+        return makeOwnerNode(a.tin, a.tout, a.prio, left, right);
+      }
       if (a.prio < b.prio) {
         const tmp = a;
         a = b;
