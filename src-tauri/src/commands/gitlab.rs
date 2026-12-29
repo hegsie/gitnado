@@ -14,7 +14,7 @@ const GITLAB_API_VERSION: &str = "v4";
 
 /// Helper to resolve token from parameter
 /// Returns an error if no token is provided
-fn resolve_token(token: Option<String>) -> Result<String> {
+pub(crate) fn resolve_token(token: Option<String>) -> Result<String> {
     match token {
         Some(t) if !t.is_empty() => Ok(t),
         _ => Err(GitnadoError::OperationFailed(

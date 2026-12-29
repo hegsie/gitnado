@@ -56,6 +56,7 @@ pub mod notes;
 pub mod oauth;
 pub mod patch;
 pub mod path_utils;
+pub mod pr_merge;
 pub mod pr_templates;
 pub mod pty;
 pub mod range_diff;

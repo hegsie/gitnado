@@ -25,6 +25,8 @@ import { repositoryStore } from '../../stores/repository.store.ts';
 import { fuzzyScore } from '../../utils/fuzzy-search.ts';
 import '../dialogs/gn-branch-cleanup-dialog.ts';
 import type { GnBranchCleanupDialog } from '../dialogs/gn-branch-cleanup-dialog.ts';
+import '../dialogs/gn-stack-merge-dialog.ts';
+import type { GnStackMergeDialog } from '../dialogs/gn-stack-merge-dialog.ts';
 import type { Branch, Stack } from '../../types/git.types.ts';
 import type { Worktree } from '../../services/git.service.ts';
 import { samePath } from '../../utils/path-compare.ts';
@@ -812,6 +814,7 @@ export class GnBranchList extends LitElement {
   @state() private prProviderResolved = false;
 
   @query('gn-branch-cleanup-dialog') private branchCleanupDialog!: GnBranchCleanupDialog;
+  @query('gn-stack-merge-dialog') private stackMergeDialog!: GnStackMergeDialog;
 
   private static readonly HIDDEN_BRANCHES_STORAGE_PREFIX = 'gn-hidden-branches:';
 
@@ -862,6 +865,10 @@ export class GnBranchList extends LitElement {
           'gn-branch-cleanup-dialog': {
             dismissed: 'branch cleanup cancelled',
             running: 'branch cleanup',
+          },
+          'gn-stack-merge-dialog': {
+            dismissed: 'stack merge cancelled',
+            running: 'stack merge',
           },
         },
       });
@@ -2220,6 +2227,17 @@ export class GnBranchList extends LitElement {
     }
   }
 
+  /** "Merge bottom": confirm and merge the lowest request, then sync the rest. */
+  private handleMergeStackBottom(stack: Stack): void {
+    if (!this.prProvider) return;
+    void this.stackMergeDialog.open({
+      repositoryPath: this.repositoryPath,
+      stack,
+      branches: this.localBranchesByName,
+      target: this.prProvider,
+    });
+  }
+
   /** Context menu "Remove from stack": forget the branch's declared parent. */
   private async handleRemoveFromStack(): Promise<void> {
     const branch = this.contextMenu.branch;
@@ -3198,6 +3216,10 @@ export class GnBranchList extends LitElement {
         .repositoryPath=${this.repositoryPath}
         @cleanup-complete=${this.handleCleanupComplete}
       ></gn-branch-cleanup-dialog>
+      <gn-stack-merge-dialog
+        .repositoryPath=${this.repositoryPath}
+        @stack-merged=${(e: CustomEvent<{ repositoryPath: string }>) => this.dispatchBranchesChanged(e.detail.repositoryPath)}
+      ></gn-stack-merge-dialog>
     `;
 
     // ONE stable outer template: the dialogs sit at a FIXED position and the
@@ -3264,6 +3286,13 @@ export class GnBranchList extends LitElement {
                   title="Open or update one ${this.prProvider.itemNoun} per branch of this stack on ${this.prProvider.providerName}, each based on the branch below it"
                   @click=${() => this.handleSyncStackPrs(stack)}
                 >${this.prProvider.provider === 'gitlab' ? 'Sync MRs' : 'Sync PRs'}</button>
+                <button
+                  class="restack-btn merge-bottom-btn"
+                  data-base=${stack.base}
+                  ?disabled=${this.stackPrSyncing}
+                  title="Merge the ${this.prProvider.itemNoun} at the bottom of this stack on ${this.prProvider.providerName}, then retarget the ones above it"
+                  @click=${() => this.handleMergeStackBottom(stack)}
+                >Merge Bottom…</button>
               ` : nothing}
             </li>
             ${stack.branches.map((entry) => {

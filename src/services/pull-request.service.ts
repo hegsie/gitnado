@@ -21,7 +21,10 @@ import type {
   DetectedBitbucketRepo,
   DetectedGitHubRepo,
   DetectedGitLabRepo,
+  ExpectedPullRequest,
   ProviderUserStatus,
+  PullRequestMergeInfo,
+  PullRequestMergeResult,
 } from './git.service.ts';
 import type { CommandResult } from '../types/api.types.ts';
 import * as credentialService from './credential.service.ts';
@@ -781,5 +784,43 @@ export async function updatePullRequestFor(
       return gitService.updateBitbucketPullRequest(target.bitbucket!.workspace, target.bitbucket!.repoSlug, pr.number, { title: pr.title, description: change.body, destinationBranch: change.base }, token);
     case 'azure-devops':
       return gitService.updateAdoPullRequest(target.ado!.organization, target.ado!.project, target.ado!.repository, pr.number, { description: change.body, targetRefName: change.base }, token);
+  }
+}
+
+/** What merging a request would involve. Reads only. */
+export async function getMergeInfoFor(
+  target: PullRequestProviderTarget,
+  token: string | null,
+  number: number,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  switch (target.provider) {
+    case 'github':
+      return gitService.getGitHubMergeInfo(target.github!.owner, target.github!.repo, number, token);
+    case 'gitlab':
+      return gitService.getGitLabMergeInfo(target.gitlab!.instanceUrl, target.gitlab!.projectPath, number, token);
+    case 'bitbucket':
+      return gitService.getBitbucketMergeInfo(target.bitbucket!.workspace, target.bitbucket!.repoSlug, number, token);
+    case 'azure-devops':
+      return gitService.getAdoMergeInfo(target.ado!.organization, target.ado!.project, target.ado!.repository, number, token);
+  }
+}
+
+/** Merge a request, provided it is still what `expected` says was confirmed. */
+export async function mergePullRequestFor(
+  target: PullRequestProviderTarget,
+  token: string | null,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  switch (target.provider) {
+    case 'github':
+      return gitService.mergeGitHubPullRequest(target.github!.owner, target.github!.repo, number, expected, method, token);
+    case 'gitlab':
+      return gitService.mergeGitLabMergeRequest(target.gitlab!.instanceUrl, target.gitlab!.projectPath, number, expected, method, token);
+    case 'bitbucket':
+      return gitService.mergeBitbucketPullRequest(target.bitbucket!.workspace, target.bitbucket!.repoSlug, number, expected, method, token);
+    case 'azure-devops':
+      return gitService.mergeAdoPullRequest(target.ado!.organization, target.ado!.project, target.ado!.repository, number, expected, method, token);
   }
 }

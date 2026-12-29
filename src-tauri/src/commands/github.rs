@@ -236,7 +236,7 @@ pub struct DetectedGitHubRepo {
 /// Minted per call rather than stored at connect time — installation tokens
 /// expire after an hour, so a stored one would leave the integration dead again
 /// shortly after it started working.
-async fn resolve_github_token(token: Option<String>) -> Result<String> {
+pub(crate) async fn resolve_github_token(token: Option<String>) -> Result<String> {
     Ok(resolve_github_token_with_source(token).await?.0)
 }
 

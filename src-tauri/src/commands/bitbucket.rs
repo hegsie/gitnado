@@ -195,7 +195,7 @@ fn build_token_auth_header(token: &str) -> String {
 }
 
 /// Get auth header - prefer OAuth token if provided, otherwise use username/password
-fn get_auth_header_with_token(
+pub(crate) fn get_auth_header_with_token(
     token: Option<&str>,
     username: Option<&str>,
     app_password: Option<&str>,

@@ -14,7 +14,8 @@ const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
 import { expect } from '@open-wc/testing';
 import type { Branch, Stack } from '../../types/git.types.ts';
 import type { PullRequestProviderTarget } from '../pull-request.service.ts';
-import { planStackPullRequests, summarizeStackSync, syncStackPullRequests } from '../stack-pr.service.ts';
+import { bottomRequests, planStackPullRequests, summarizeStackSync, syncStackPullRequests, withoutCreating } from '../stack-pr.service.ts';
+import { withoutMergedBranches } from '../../utils/stack-navigation.ts';
 import { STACK_SECTION_START } from '../../utils/stack-pr-table.ts';
 
 const GITHUB: PullRequestProviderTarget = {
@@ -192,7 +193,7 @@ describe('stack pull requests', () => {
     const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
     expect(plan[0].existing?.number).to.equal(250);
     expect(plan[0].action).to.equal('refresh');
-    expect(calls.filter((c) => c.command === 'list_pull_requests').length).to.equal(2);
+    expect(calls.filter((c) => c.command === 'list_pull_requests' && c.args.state === 'open').length).to.equal(2);
   });
 
   it('paginates through multiple pages of open pull requests on GitLab, Bitbucket, and Azure DevOps', async () => {
@@ -435,5 +436,64 @@ describe('stack pull requests', () => {
     } finally {
       unifiedProfileStore.setState(prevState);
     }
+  });
+
+  describe('after the bottom of a stack merges', () => {
+    const merged = (number: number, head: string, sha: string) =>
+      ({ ...ghPr(number, head, 'main'), state: 'closed', mergedAt: '2026-01-01T00:00:00Z', headSha: sha });
+    const listing = (open: unknown[], closed: unknown[]) => async (command: string, raw?: unknown) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      if (command === 'list_pull_requests') return args.state === 'open' ? open : closed;
+      if (command === 'get_pull_request') return { body: '' };
+      return null;
+    };
+
+    it('collapses merged branches, however deep, and leaves the declared stack alone', () => {
+      const result = withoutMergedBranches(STACK, new Set(['feat-a', 'feat-b']));
+      expect(result.branches.map((b) => [b.name, b.parent, b.depth])).to.deep.equal([['feat-c', 'main', 1]]);
+      expect(STACK.branches).to.have.length(3);
+      expect(withoutMergedBranches(STACK, new Set())).to.equal(STACK);
+    });
+
+    it('retargets onto the base instead of opening the merged request again', async () => {
+      mockInvoke = listing([ghPr(12, 'feat-b', 'feat-a'), ghPr(13, 'feat-c', 'feat-b')], [merged(11, 'feat-a', 'feat-a-oid')]);
+      const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'skip', 'main'], ['feat-b', 'retarget', 'main'], ['feat-c', 'refresh', 'feat-b'],
+      ]);
+
+      calls.length = 0;
+      const outcomes = await syncStackPullRequests('/repo', STACK, BRANCHES, plan, GITHUB, 'tok');
+      expect(outcomes.every((o) => o.ok)).to.be.true;
+      expect(calls.some((c) => c.command === 'create_pull_request')).to.be.false;
+      const update = calls.find((c) => c.command === 'update_pull_request')!.args.input as { base: string; body: string };
+      expect(update.base).to.equal('main');
+      expect(update.body).to.contain('feat-c').and.not.contain('feat-a');
+    });
+
+    it('opens a new request for a branch that has moved on since its last one merged', async () => {
+      mockInvoke = listing([], [merged(11, 'feat-a', 'older-oid')]);
+      const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(plan[0].action).to.equal('create');
+    });
+
+    it('stops rather than guess when the merged requests cannot be read', async () => {
+      mockInvoke = async (_command, raw) => {
+        if ((raw as { state?: string }).state === 'closed') throw 'rate limited';
+        return [];
+      };
+      const plan = await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok');
+      expect(plan.success).to.be.false;
+    });
+
+    it('trusts the caller over a listing that has not caught up, and creates nothing', async () => {
+      mockInvoke = listing([ghPr(11, 'feat-a', 'main'), ghPr(12, 'feat-b', 'feat-a')], []);
+      const before = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(bottomRequests(STACK, before).map((s) => s.branch)).to.deep.equal(['feat-a']);
+
+      const after = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok', 'feat-a')).data!;
+      expect(after.map((s) => s.action)).to.deep.equal(['skip', 'retarget', 'create']);
+      expect(withoutCreating(after, 'pull request')[2]).to.include({ action: 'skip', reason: 'it has no pull request yet' });
+    });
   });
 });

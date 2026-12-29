@@ -1013,6 +1013,177 @@ export async function updateAdoPullRequest(
   });
 }
 
+// ============================================================================
+// Merging a pull / merge request (every provider)
+// ============================================================================
+
+/** One way of merging, by the id the provider's API uses. */
+export interface PullRequestMergeMethod {
+  id: string;
+  label: string;
+}
+
+/** What the user has to see before confirming a merge. */
+export interface PullRequestMergeInfo {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "merged" | "closed";
+  sourceBranch: string;
+  targetBranch: string;
+  headSha: string;
+  /** The methods this repository allows, the default first. */
+  methods: PullRequestMergeMethod[];
+  /** Why it cannot be merged now. */
+  blockers: string[];
+  /** Worth knowing, but the provider does not refuse a merge over it. */
+  warnings: string[];
+}
+
+/** What was confirmed; the backend refuses to merge anything else. */
+export interface ExpectedPullRequest {
+  headSha: string;
+  sourceBranch: string;
+  targetBranch: string;
+}
+
+export interface PullRequestMergeResult {
+  status: "merged" | "alreadyMerged" | "stale" | "blocked" | "unconfirmed";
+  messages: string[];
+}
+
+export async function getGitHubMergeInfo(
+  owner: string,
+  repo: string,
+  number: number,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  return invokeProviderCommand<PullRequestMergeInfo>("get_github_merge_info", {
+    owner,
+    repo,
+    number,
+    token,
+  });
+}
+
+export async function mergeGitHubPullRequest(
+  owner: string,
+  repo: string,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  return invokeProviderCommand<PullRequestMergeResult>("merge_github_pull_request", {
+    owner,
+    repo,
+    number,
+    expected,
+    method,
+    token,
+  });
+}
+
+export async function getGitLabMergeInfo(
+  instanceUrl: string,
+  projectPath: string,
+  number: number,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  return invokeProviderCommand<PullRequestMergeInfo>("get_gitlab_merge_info", {
+    instanceUrl,
+    projectPath,
+    number,
+    token,
+  });
+}
+
+export async function mergeGitLabMergeRequest(
+  instanceUrl: string,
+  projectPath: string,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  return invokeProviderCommand<PullRequestMergeResult>("merge_gitlab_merge_request", {
+    instanceUrl,
+    projectPath,
+    number,
+    expected,
+    method,
+    token,
+  });
+}
+
+export async function getBitbucketMergeInfo(
+  workspace: string,
+  repoSlug: string,
+  number: number,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  return invokeProviderCommand<PullRequestMergeInfo>("get_bitbucket_merge_info", {
+    workspace,
+    repoSlug,
+    number,
+    token,
+  });
+}
+
+export async function mergeBitbucketPullRequest(
+  workspace: string,
+  repoSlug: string,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  return invokeProviderCommand<PullRequestMergeResult>("merge_bitbucket_pull_request", {
+    workspace,
+    repoSlug,
+    number,
+    expected,
+    method,
+    token,
+  });
+}
+
+export async function getAdoMergeInfo(
+  organization: string,
+  project: string,
+  repository: string,
+  number: number,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  return invokeProviderCommand<PullRequestMergeInfo>("get_ado_merge_info", {
+    organization,
+    project,
+    repository,
+    number,
+    token,
+  });
+}
+
+export async function mergeAdoPullRequest(
+  organization: string,
+  project: string,
+  repository: string,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  return invokeProviderCommand<PullRequestMergeResult>("merge_ado_pull_request", {
+    organization,
+    project,
+    repository,
+    number,
+    expected,
+    method,
+    token,
+  });
+}
+
 export async function getAdoPrComments(
   organization: string,
   project: string,

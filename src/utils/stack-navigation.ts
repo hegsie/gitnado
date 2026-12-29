@@ -43,3 +43,35 @@ export function stackStep(stacks: Stack[], current: string | null, direction: St
     ? { target: first, note: `${current} has ${children.length} branches stacked on it; switched to ${first}` }
     : { target: first };
 }
+
+/**
+ * The stack without the branches in `merged`: whatever was stacked on one of
+ * them sits on its parent instead, as a restack would leave it. The declared
+ * parents are untouched. Restacking still needs them to know which commits
+ * already landed.
+ */
+export function withoutMergedBranches(stack: Stack, merged: ReadonlySet<string>): Stack {
+  if (merged.size === 0) return stack;
+  const byName = new Map(stack.branches.map((b) => [b.name, b]));
+  const landedOn = (branch: StackBranch): StackBranch => {
+    const seen = new Set<string>();
+    let current = branch;
+    while (merged.has(current.parent) && !seen.has(current.parent)) {
+      seen.add(current.parent);
+      const below = byName.get(current.parent);
+      if (!below) break;
+      current = below;
+    }
+    return current;
+  };
+  const depths = new Map<string, number>();
+  const branches: StackBranch[] = [];
+  for (const branch of stack.branches) {
+    if (merged.has(branch.name)) continue;
+    const below = landedOn(branch);
+    const depth = (depths.get(below.parent) ?? 0) + 1;
+    depths.set(branch.name, depth);
+    branches.push({ ...branch, parent: below.parent, parentMissing: below.parentMissing, depth });
+  }
+  return { ...stack, branches };
+}

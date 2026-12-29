@@ -13,11 +13,13 @@ import {
   createPullRequestFor,
   getPullRequestBody,
   listOpenPullRequests,
+  listRecentMergedPullRequests,
   updatePullRequestFor,
   type PullRequestProviderTarget,
   type SidebarPullRequest,
 } from './pull-request.service.ts';
 import { renderStackSection, spliceStackSection, type StackPrRef } from '../utils/stack-pr-table.ts';
+import { withoutMergedBranches } from '../utils/stack-navigation.ts';
 import type { Branch, Stack } from '../types/git.types.ts';
 import type { CommandResult } from '../types/api.types.ts';
 
@@ -32,7 +34,12 @@ export interface StackPrStep {
   existing?: SidebarPullRequest;
   /** Why a branch is skipped. */
   reason?: string;
+  /** Skipped because its request landed; the branches on it move down. */
+  merged?: boolean;
 }
+
+/** How many recently landed requests are searched for a branch without one. */
+const MERGED_LOOKUP_SIZE = 50;
 
 export interface StackPrOutcome {
   branch: string;
@@ -43,19 +50,63 @@ export interface StackPrOutcome {
   error?: string;
 }
 
-/** What syncing would do, without changing anything on the provider. */
+/**
+ * Branches whose request already landed. A branch counts only when a merged
+ * request's head is the very commit the branch points at: one that has moved on
+ * since holds new work and gets a request of its own.
+ */
+async function findMergedBranches(
+  stack: Stack,
+  branches: Map<string, Branch>,
+  requests: SidebarPullRequest[],
+  target: PullRequestProviderTarget,
+  token: string | null,
+): Promise<CommandResult<Set<string>>> {
+  const merged = new Set<string>();
+  const unknown = stack.branches.filter(
+    (entry) => branches.get(entry.name)?.upstream && !requests.some((r) => r.sourceBranch === entry.name),
+  );
+  if (unknown.length === 0) return { success: true, data: merged };
+  const landed = await listRecentMergedPullRequests(target, token, MERGED_LOOKUP_SIZE);
+  if (!landed.success) return { success: false, error: landed.error };
+  for (const entry of unknown) {
+    const tip = branches.get(entry.name)?.targetOid;
+    if (tip && landed.data?.some((r) => r.state === 'merged' && r.sourceBranch === entry.name && r.headSha === tip)) {
+      merged.add(entry.name);
+    }
+  }
+  return { success: true, data: merged };
+}
+
+/**
+ * What syncing would do, without changing anything on the provider.
+ *
+ * `justMerged` names a branch whose request the caller has just merged, so the
+ * plan does not depend on the provider's listings having caught up.
+ */
 export async function planStackPullRequests(
   stack: Stack,
   branches: Map<string, Branch>,
   target: PullRequestProviderTarget,
   token: string | null,
+  justMerged: string | null = null,
 ): Promise<CommandResult<StackPrStep[]>> {
   const open = await listOpenPullRequests(target, token, 100, true);
   if (!open.success) return { success: false, error: open.error };
-  const requests = open.data ?? [];
+  const requests = (open.data ?? []).filter((r) => r.sourceBranch !== justMerged);
+
+  const landed = await findMergedBranches(stack, branches, requests, target, token);
+  if (!landed.success) return { success: false, error: landed.error };
+  const merged = landed.data ?? new Set<string>();
+  if (justMerged) merged.add(justMerged);
+  const remaining = new Map(withoutMergedBranches(stack, merged).branches.map((b) => [b.name, b]));
 
   const skipped = new Set<string>();
-  const steps = stack.branches.map((entry): StackPrStep => {
+  const steps = stack.branches.map((declared): StackPrStep => {
+    const entry = remaining.get(declared.name);
+    if (!entry) {
+      return { branch: declared.name, base: declared.parent, action: 'skip', reason: 'it is already merged', merged: true };
+    }
     const skip = (reason: string): StackPrStep => {
       skipped.add(entry.name);
       return { branch: entry.name, base: entry.parent, action: 'skip', reason };
@@ -75,6 +126,21 @@ export async function planStackPullRequests(
   return { success: true, data: steps };
 }
 
+/** The open requests at the bottom of a stack: the only ones to merge next. */
+export function bottomRequests(stack: Stack, steps: StackPrStep[]): StackPrStep[] {
+  return steps.filter((s) => s.base === stack.base && s.existing);
+}
+
+/**
+ * The plan for after a merge: the same sync, minus opening requests. The user
+ * confirmed a merge and what it moves, not new requests for branches above it.
+ */
+export function withoutCreating(steps: StackPrStep[], noun: string): StackPrStep[] {
+  return steps.map((s) =>
+    s.action === 'create' ? { ...s, action: 'skip', reason: `it has no ${noun} yet` } : s,
+  );
+}
+
 async function titleFor(repoPath: string, branch: Branch | undefined, fallback: string): Promise<string> {
   if (!branch?.targetOid) return fallback;
   const commit = await gitService.getCommit(repoPath, branch.targetOid);
@@ -84,13 +150,17 @@ async function titleFor(repoPath: string, branch: Branch | undefined, fallback: 
 /** Carry out a plan: create, retarget and refresh the stack table everywhere. */
 export async function syncStackPullRequests(
   repoPath: string,
-  stack: Stack,
+  declaredStack: Stack,
   branches: Map<string, Branch>,
   steps: StackPrStep[],
   target: PullRequestProviderTarget,
   token: string | null,
 ): Promise<StackPrOutcome[]> {
   const refPrefix = target.provider === 'gitlab' ? '!' : '#';
+  const stack = withoutMergedBranches(
+    declaredStack,
+    new Set(steps.filter((s) => s.merged).map((s) => s.branch)),
+  );
   const known = new Map<string, StackPrRef & { title: string }>();
   for (const s of steps) {
     if (s.existing) known.set(s.branch, { number: s.existing.number, url: s.existing.url, title: s.existing.title });

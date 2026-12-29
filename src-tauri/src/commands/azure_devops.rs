@@ -13,7 +13,7 @@ const AZURE_DEVOPS_API_VERSION: &str = "7.1";
 
 /// Helper to resolve token from parameter
 /// Returns an error if no token is provided
-fn resolve_ado_token(token: Option<String>) -> Result<String> {
+pub(crate) fn resolve_ado_token(token: Option<String>) -> Result<String> {
     match token {
         Some(t) if !t.is_empty() => Ok(t),
         _ => Err(GitnadoError::OperationFailed(
@@ -150,7 +150,7 @@ pub struct AdoOrganization {
 // Helper Functions
 // ============================================================================
 
-fn get_auth_header(token: &str) -> String {
+pub(crate) fn get_auth_header(token: &str) -> String {
     // OAuth tokens (from Entra ID) use Bearer auth
     // PATs use Basic auth with empty username
     if token.starts_with("ey") {

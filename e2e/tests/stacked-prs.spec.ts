@@ -108,3 +108,68 @@ test.describe('Stacked pull requests', () => {
     expect(await findCommand(page, 'list_pull_requests')).toHaveLength(0);
   });
 });
+
+test.describe('Merging the bottom of a stack', () => {
+  const info = (change: Record<string, unknown> = {}) => ({
+    number: 11, title: 'PR 11', url: 'https://github.com/octo/gitnado/pull/11', state: 'open',
+    sourceBranch: 'feat-a', targetBranch: 'main', headSha: 'feat-a-oid',
+    methods: [{ id: 'squash', label: 'Squash and merge' }], blockers: [], warnings: [], ...change,
+  });
+  const open = (page: Page, overrides: Record<string, unknown> = {}) => openStackOnGitHub(page, {
+    list_pull_requests: [pr(11, 'feat-a', 'main'), pr(12, 'feat-b', 'feat-a')],
+    get_github_merge_info: info(),
+    merge_github_pull_request: { status: 'merged', messages: [] },
+    ...overrides,
+  });
+  const openDialog = (page: Page) => page.locator('gn-branch-list .merge-bottom-btn').click();
+  const dialog = (page: Page) => page.locator('gn-stack-merge-dialog');
+
+  test('shows what will happen, and cancelling sends nothing', async ({ page }) => {
+    await open(page);
+    await openDialog(page);
+    await expect(dialog(page).locator('.merge-refs')).toContainText('feat-a');
+    await expect(dialog(page).locator('.merge-refs')).toContainText('into main');
+    await expect(dialog(page).locator('.dependents')).toContainText('retarget from feat-a to main');
+    await dialog(page).locator('.cancel-btn').click();
+    await expect(dialog(page).locator('.merge-refs')).toBeHidden();
+    expect(await findCommand(page, 'merge_github_pull_request')).toHaveLength(0);
+    expect(await findCommand(page, 'update_pull_request')).toHaveLength(0);
+  });
+
+  test('merges the confirmed head, retargets the rest, and retries only a failed update', async ({ page }) => {
+    await open(page);
+    await injectCommandError(page, 'update_pull_request', 'Validation Failed');
+    await openDialog(page);
+    await dialog(page).locator('.merge-btn').click();
+
+    await expect(dialog(page)).toContainText('#11 is merged into main');
+    await expect(dialog(page)).toContainText('feat-b: Validation Failed');
+    const merges = await findCommand(page, 'merge_github_pull_request');
+    expect(merges).toHaveLength(1);
+    expect(merges[0].args).toMatchObject({
+      number: 11, method: 'squash',
+      expected: { headSha: 'feat-a-oid', sourceBranch: 'feat-a', targetBranch: 'main' },
+    });
+
+    await injectCommandMock(page, { update_pull_request: null });
+    await dialog(page).locator('.retry-sync-btn').click();
+    await expect(dialog(page).locator('.sync-summary')).toContainText('retargeted 1 pull request');
+    expect(await findCommand(page, 'merge_github_pull_request')).toHaveLength(1);
+    const updates = await findCommand(page, 'update_pull_request');
+    expect(updates[updates.length - 1].args).toMatchObject({ number: 12, input: { base: 'main' } });
+
+    await dialog(page).locator('.done-btn').click();
+    await expect(dialog(page).locator('.sync-summary')).toBeHidden();
+  });
+
+  test('stops on a changed request and asks again', async ({ page }) => {
+    await open(page, {
+      merge_github_pull_request: { status: 'stale', messages: ['New commits were pushed to feat-a'] },
+    });
+    await openDialog(page);
+    await dialog(page).locator('.merge-btn').click();
+    await expect(dialog(page).locator('.notice.error')).toContainText('New commits were pushed to feat-a');
+    await expect(dialog(page).locator('.merge-btn')).toBeEnabled();
+    expect(await findCommand(page, 'update_pull_request')).toHaveLength(0);
+  });
+});
