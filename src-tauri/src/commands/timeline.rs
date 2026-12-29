@@ -171,18 +171,17 @@ fn looks_like_full_oid(value: &str) -> bool {
 }
 
 struct NameInterval {
-    id: usize,
+    owner: String,
     start_ts: i64,
     end_ts: i64,
-    /// Present when this interval began via a silent libgit2 `branch: renamed`
-    /// (lowercase) record that `HEAD`'s reflog does not contain.
-    silent_rename: Option<(i64, Oid, String)>,
 }
 
-/// Single-pass index of local-branch rename intervals so `head_branch_movements`
-/// never re-parses branch reflogs per checkout, handles subsequent renames after
-/// `HEAD` switches away, preserves mixed libgit2 + CLI chains, and declines to
-/// apply silent rewinds when same-second branch-name reuse makes ownership ambiguous.
+/// Single-pass index mapping each historical local-branch name and timestamp
+/// range `[start_ts, end_ts]` to the branch's unique current name (`owner`).
+/// Because renaming a checked-out branch (via CLI or libgit2, once or across
+/// mixed chains, even within the same second as commits/resets) never changes
+/// which branch owns that checkout session, `head_branch_movements` only needs
+/// to resolve the branch owner once per `checkout: moving from <from> to <to>`.
 struct RenameIndex {
     by_name: HashMap<String, Vec<NameInterval>>,
 }
@@ -190,7 +189,6 @@ struct RenameIndex {
 impl RenameIndex {
     fn build(repo: &Repository, ref_names: &[String]) -> Self {
         let mut by_name: HashMap<String, Vec<NameInterval>> = HashMap::new();
-        let mut next_id = 0usize;
         for name in ref_names {
             let Some(label) = name.strip_prefix("refs/heads/") else {
                 continue;
@@ -203,62 +201,51 @@ impl RenameIndex {
             };
             let mut current = label.to_string();
             let mut end_ts = i64::MAX;
+            let mut oldest_ts: Option<i64> = None;
             for entry in reflog.iter() {
+                let ts = entry.committer().when().seconds();
+                oldest_ts = Some(oldest_ts.map_or(ts, |o| o.min(ts)));
                 let message = entry.message().ok().flatten().unwrap_or("");
                 if let Some(prev) = renamed_from_branch(message, &current) {
-                    let ts = entry.committer().when().seconds();
-                    let silent_rename = message
-                        .starts_with("branch: renamed refs/heads/")
-                        .then(|| (ts, entry.id_new(), prev.clone()));
                     by_name.entry(current).or_default().push(NameInterval {
-                        id: next_id,
+                        owner: label.to_string(),
                         start_ts: ts,
                         end_ts,
-                        silent_rename,
                     });
-                    next_id += 1;
                     current = prev;
                     end_ts = ts;
                 }
             }
             by_name.entry(current).or_default().push(NameInterval {
-                id: next_id,
-                start_ts: i64::MIN,
+                owner: label.to_string(),
+                start_ts: oldest_ts.unwrap_or(i64::MIN).min(end_ts),
                 end_ts,
-                silent_rename: None,
             });
-            next_id += 1;
         }
         Self { by_name }
     }
 
-    /// Return the unique silent libgit2 rename for `branch` at `session_end_ts`,
-    /// or `None` if no silent rename applies or if multiple branches held
-    /// `branch` at `session_end_ts` (ambiguous same-second name reuse).
-    fn silent_rename_for(
-        &self,
-        branch: &str,
-        session_end_ts: i64,
-    ) -> Option<(usize, i64, Oid, &str)> {
-        let intervals = self.by_name.get(branch)?;
-        let mut matched: Option<&NameInterval> = None;
+    /// Return the unique current branch that held `name` at `ts`, or `None` if
+    /// no branch held it or if multiple distinct branches overlap at `ts`
+    /// (ambiguous same-second branch-name reuse).
+    fn unique_owner_at(&self, name: &str, ts: i64) -> Option<&str> {
+        let intervals = self.by_name.get(name)?;
+        let mut owner: Option<&str> = None;
         for iv in intervals {
-            if iv.start_ts <= session_end_ts && session_end_ts <= iv.end_ts {
-                if matched.is_some() {
-                    return None;
+            if iv.start_ts <= ts && ts <= iv.end_ts {
+                match owner {
+                    None => owner = Some(iv.owner.as_str()),
+                    Some(prev) if prev == iv.owner.as_str() => {}
+                    Some(_) => return None,
                 }
-                matched = Some(iv);
             }
         }
-        let iv = matched?;
-        let (ts, oid, prev) = iv.silent_rename.as_ref()?;
-        Some((iv.id, *ts, *oid, prev.as_str()))
+        owner
     }
 }
 
-/// Walk a worktree's HEAD reflog from newest to oldest, tracking which local
-/// branch HEAD was attached to at each entry so branch reflog deduplication
-/// only suppresses the checked-out branch's mirror line.
+/// Walk a worktree's HEAD reflog from newest to oldest, attributing each entry
+/// to the unique current local branch (`owner`) that HEAD was attached to.
 fn head_branch_movements(repo: &Repository, renames: &RenameIndex) -> HashSet<BranchMovement> {
     let mut found = HashSet::new();
     let Ok(true) = repo.reference_has_log("HEAD") else {
@@ -267,36 +254,16 @@ fn head_branch_movements(repo: &Repository, renames: &RenameIndex) -> HashSet<Br
     let Ok(reflog) = repo.reflog("HEAD") else {
         return found;
     };
-    let mut active_branch = repo
+    let mut active_owner = repo
         .find_reference("HEAD")
         .ok()
         .and_then(|r| r.symbolic_target().ok().flatten().map(str::to_string))
         .and_then(|t| t.strip_prefix("refs/heads/").map(str::to_string));
-    let mut session_end_ts: i64 = i64::MAX;
 
     for entry in reflog.iter() {
         let message = entry.message().ok().flatten().unwrap_or("");
         let entry_ts = entry.committer().when().seconds();
-        let entry_new_oid = entry.id_new();
-        let mut used_intervals = Vec::new();
-        while let Some(branch) = active_branch.as_deref() {
-            let Some((iv_id, rename_ts, rename_oid, prev)) =
-                renames.silent_rename_for(branch, session_end_ts)
-            else {
-                break;
-            };
-            if used_intervals.contains(&iv_id) {
-                break;
-            }
-            if entry_ts < rename_ts || (entry_ts == rename_ts && entry_new_oid == rename_oid) {
-                used_intervals.push(iv_id);
-                active_branch = Some(prev.to_string());
-                session_end_ts = rename_ts;
-            } else {
-                break;
-            }
-        }
-        let new = entry_new_oid.to_string();
+        let new = entry.id_new().to_string();
         let title = if message.is_empty() {
             format!("Moved to {}", short(&new))
         } else {
@@ -310,22 +277,16 @@ fn head_branch_movements(repo: &Repository, renames: &RenameIndex) -> HashSet<Br
             Some(entry_ts),
             title,
         );
-        if let Some(branch) = &active_branch {
-            found.insert((branch.clone(), mv));
+        if let Some(owner) = &active_owner {
+            found.insert((owner.clone(), mv));
         }
         if let Some(rest) = message.strip_prefix("checkout: moving from ") {
             if let Some((from, _to)) = rest.split_once(" to ") {
-                active_branch = if looks_like_full_oid(from) {
+                active_owner = if looks_like_full_oid(from) {
                     None
                 } else {
-                    Some(from.to_string())
+                    renames.unique_owner_at(from, entry_ts).map(str::to_string)
                 };
-                session_end_ts = entry_ts;
-            }
-        } else if let Some(branch) = active_branch.as_deref() {
-            if let Some(prev) = renamed_from_branch(message, branch) {
-                active_branch = Some(prev);
-                session_end_ts = entry_ts;
             }
         }
     }
@@ -403,25 +364,11 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
         };
         match log_entries(repo, name, label, TimelineSource::Reflog, "") {
             Ok(found) => {
-                // Git moves a branch's reflog on rename without rewriting older
-                // HEAD checkout messages. Walk newest-to-oldest, rewinding
-                // `historical_name` across `Branch: renamed ...` / `branch: renamed ...`
-                // records so each entry is matched strictly under the name this
-                // branch held at that point in time.
-                let mut historical_name = label.to_string();
                 for entry in found {
-                    let old_name = if is_local_branch {
-                        renamed_from_branch(&entry.title, &historical_name)
-                    } else {
-                        None
-                    };
                     if !is_local_branch
-                        || !head_movements.contains(&(historical_name.clone(), movement(&entry)))
+                        || !head_movements.contains(&(label.to_string(), movement(&entry)))
                     {
                         entries.push(entry);
-                    }
-                    if let Some(prev) = old_name {
-                        historical_name = prev;
                     }
                 }
             }

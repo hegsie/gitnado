@@ -628,12 +628,13 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
     );
 
     // Case 4: in-place libgit2 rename while checked out, then switch away, then
-    // rename again (`old -> mid -> final`) still deduplicates pre-rename commit.
+    // rename again (`old -> mid -> final-name`), AND later recreate `mid`, still
+    // deduplicates the pre-rename commit without false ambiguity.
     let t4 = TestRepo::with_initial_commit();
     let default4 = t4.repo().head().unwrap().shorthand().unwrap().to_string();
     t4.create_branch("old");
     t4.checkout_branch("old");
-    t4.create_commit("double-renamed commit", &[("f.txt", "dbl\n")]);
+    let c4 = t4.create_commit("double-renamed commit", &[("f.txt", "dbl\n")]);
     {
         let repo = t4.repo();
         repo.find_branch("old", git2::BranchType::Local)
@@ -648,13 +649,29 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
             .unwrap()
             .rename("final-name", false)
             .unwrap();
+        // Recreate `mid` at a clearly later timestamp
+        let future_ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 3600;
+        let sig_future =
+            git2::Signature::new("T", "t@example.com", &git2::Time::new(future_ts, 0)).unwrap();
+        repo.reference("refs/heads/mid", c4, true, "recreate mid")
+            .unwrap();
+        let mut mid_log = repo.reflog("refs/heads/mid").unwrap();
+        mid_log.remove(0, false).ok();
+        mid_log
+            .append(c4, &sig_future, Some("branch: Created from HEAD"))
+            .unwrap();
+        mid_log.write().unwrap();
     }
     let reflog4 = all_of(t4.path_str(), TimelineSource::Reflog).await;
     assert!(
         !reflog4
             .iter()
             .any(|e| e.title.contains("double-renamed commit")),
-        "pre-rename commit after libgit2 in-place rename + second rename should be deduplicated: {reflog4:?}"
+        "pre-rename commit after libgit2 in-place rename + second rename + recreating mid should be deduplicated: {reflog4:?}"
     );
 
     // Case 5: mixed libgit2 `a -> b` followed by CLI `git branch -m b c` in the
@@ -756,6 +773,31 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
             .iter()
             .any(|e| e.ref_name.as_deref() == Some("new") && e.title.contains("moving to HEAD~1")),
         "same-second branch-name reuse must not hide independent move on `old`: {reflog6:?}"
+    );
+
+    // Case 7: same-second libgit2 rename + commit + reset back to rename OID
+    // deduplicates all three entries without rewinding too early.
+    let t7 = TestRepo::with_initial_commit();
+    t7.create_branch("old7");
+    t7.checkout_branch("old7");
+    let a7 = t7.create_commit("commit A7", &[("f.txt", "a\n")]);
+    {
+        let repo = t7.repo();
+        repo.find_branch("old7", git2::BranchType::Local)
+            .unwrap()
+            .rename("new7", false)
+            .unwrap();
+    }
+    t7.create_commit("commit B7", &[("f.txt", "b\n")]);
+    {
+        let repo = t7.repo();
+        let target = repo.find_object(a7, None).unwrap();
+        repo.reset(&target, git2::ResetType::Hard, None).unwrap();
+    }
+    let reflog7 = all_of(t7.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        !reflog7.iter().any(|e| e.title.contains("commit B7")),
+        "post-rename commit before same-second reset to rename OID should be deduplicated: {reflog7:?}"
     );
 }
 
