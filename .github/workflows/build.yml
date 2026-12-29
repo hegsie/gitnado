@@ -132,6 +132,13 @@ jobs:
         shell: bash
         run: echo "CMAKE_VERSION=$(cmake --version | head -n1)" >> "$GITHUB_ENV"
 
+      # aws-lc-sys records its source path in 8.3 short form, and Windows numbers
+      # those names in creation order (AWS-LC~1, AWS-LC~2). A restored cache could
+      # therefore point at the wrong crate, so cargo rebuilt AWS-LC on every run.
+      - name: Turn off short file names
+        if: matrix.platform == 'windows-latest'
+        run: 'fsutil 8dot3name set C: 1'
+
       # Keep native dependencies (including llama.cpp) in one target archive.
       # Per-object sccache uploads competed with these archives for cache space.
       # Releases share the archive with ordinary builds, so main keeps it warm for
