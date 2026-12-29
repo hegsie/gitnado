@@ -24,3 +24,4 @@ export * from "./git/security-credentials.ts";
 export * from "./git/providers.ts";
 export * from "./git/ai-workspace.ts";
 export * from "./git/checkpoints.ts";
+export * from "./git/timeline.ts";

@@ -85,6 +85,7 @@ pub mod subtree;
 pub mod tags;
 pub mod templates;
 pub mod terminal;
+pub mod timeline;
 pub mod tracked_flags;
 pub mod undo;
 pub mod unified_profiles;

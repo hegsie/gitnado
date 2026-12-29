@@ -19,6 +19,15 @@ impl From<String> for CommitComparison {
     }
 }
 
+/// Whether a commit really has no parents. libgit2 also reports none for the
+/// commits at the boundary of a shallow clone.
+pub(crate) fn is_root(commit: &git2::Commit<'_>) -> bool {
+    !commit
+        .raw_header_bytes()
+        .split(|&b| b == b'\n')
+        .any(|line| line.starts_with(b"parent "))
+}
+
 impl CommitComparison {
     pub(crate) fn resolve<'repo>(
         &self,
@@ -38,11 +47,7 @@ impl CommitComparison {
             // libgit2 may hide parents at a shallow boundary. Only a true
             // root can be compared to the empty tree.
             None if commit.parent_count() == 0 => {
-                if commit
-                    .raw_header_bytes()
-                    .split(|&b| b == b'\n')
-                    .any(|line| line.starts_with(b"parent "))
-                {
+                if !is_root(&commit) {
                     return Err(GitnadoError::OperationFailed(
                         "Parent unavailable at shallow history boundary".into(),
                     ));

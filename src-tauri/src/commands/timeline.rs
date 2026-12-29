@@ -1,0 +1,503 @@
+//! Operation timeline (roadmap 4.6): one read-only view over the places Git
+//! and Gitnado record what happened to a repository.
+//!
+//! Every source is read on its own and in pages, so a broken one cannot hide
+//! the others and a long history does not have to be loaded at once. Nothing
+//! here writes: in particular `Repository::reflog` creates an empty log file
+//! when there is none, so it is only called for refs that have one.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use git2::{Oid, Repository, Tree};
+use serde::{Deserialize, Serialize};
+use tauri::command;
+
+use super::checkpoint::{trailer, CHECKPOINT_REF_PREFIX};
+use super::diff::{tree_files, tree_patch, CommitFileEntry};
+use super::undo::parse_reflog_action;
+use crate::error::{GitnadoError, Result};
+use crate::models::DiffFile;
+
+const DEFAULT_PAGE: usize = 50;
+const MAX_PAGE: usize = 200;
+/// A checkout between distant branches can touch most of the repository
+const MAX_FILES: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimelineSource {
+    /// HEAD movements of this worktree: what Undo and Redo step through
+    Undo,
+    /// Movements of branches, and of HEAD in other worktrees, that are not
+    /// already part of [`TimelineSource::Undo`]
+    Reflog,
+    Stash,
+    Checkpoint,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEntry {
+    /// Stable while the timeline is open, also when new entries are recorded
+    pub id: String,
+    pub source: TimelineSource,
+    pub title: String,
+    /// Unix timestamp (seconds), or `None` when it could not be read
+    pub timestamp: Option<i64>,
+    pub author: Option<String>,
+    /// The ref the entry belongs to: `HEAD`, a branch, or `stash@{n}`
+    pub ref_name: Option<String>,
+    /// Name of the worktree the entry was recorded in, when it has one
+    pub worktree: Option<String>,
+    /// Agent session a checkpoint was taken for
+    pub session_id: Option<String>,
+    /// State after the entry
+    pub oid: String,
+    /// State before it. `None` when the entry created the ref, or when the
+    /// commit itself names what to compare with (stashes, checkpoints)
+    pub base_oid: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelinePage {
+    pub entries: Vec<TimelineEntry>,
+    pub has_more: bool,
+    /// Set when parts of this source could not be read
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelinePreview {
+    pub files: Vec<CommitFileEntry>,
+    pub total_files: usize,
+    /// Why there is nothing to compare. `None` means `files` is the answer,
+    /// even if it is empty
+    pub unavailable: Option<String>,
+}
+
+/// Entries of one source, newest first, with what could not be read.
+type Listing = (Vec<TimelineEntry>, Vec<String>);
+
+fn open(path: &str) -> Result<Repository> {
+    Ok(Repository::open(Path::new(path))?)
+}
+
+fn worktree_name(repo: &Repository) -> Option<String> {
+    let dir = repo.workdir()?;
+    Some(dir.file_name()?.to_string_lossy().into_owned())
+}
+
+fn short(oid: &str) -> &str {
+    oid.get(..7).unwrap_or(oid)
+}
+
+/// One ref's reflog as timeline entries, in log order.
+fn log_entries(
+    repo: &Repository,
+    ref_name: &str,
+    label: &str,
+    source: TimelineSource,
+    scope: &str,
+) -> Result<Vec<TimelineEntry>> {
+    if !repo.reference_has_log(ref_name)? {
+        return Ok(Vec::new());
+    }
+    let reflog = repo.reflog(ref_name)?;
+    let len = reflog.len();
+    let worktree = worktree_name(repo).filter(|_| ref_name == "HEAD");
+    Ok(reflog
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let message = entry.message().ok().flatten().unwrap_or("").to_string();
+            let new = entry.id_new().to_string();
+            let title = if message.is_empty() {
+                format!("Moved to {}", short(&new))
+            } else {
+                parse_reflog_action(&message).1
+            };
+            let committer = entry.committer();
+            TimelineEntry {
+                // Counted from the oldest entry: new ones are added at the top
+                id: format!("{scope}{ref_name}@{}", len - index),
+                source,
+                title,
+                timestamp: Some(committer.when().seconds()),
+                author: committer.name().ok().map(str::to_string),
+                ref_name: Some(label.to_string()),
+                worktree: worktree.clone(),
+                session_id: None,
+                oid: new,
+                base_oid: Some(entry.id_old())
+                    .filter(|oid| !oid.is_zero())
+                    .map(|oid| oid.to_string()),
+            }
+        })
+        .collect())
+}
+
+fn undo_entries(repo: &Repository) -> Result<Listing> {
+    let entries = log_entries(repo, "HEAD", "HEAD", TimelineSource::Undo, "")?;
+    Ok((entries, Vec::new()))
+}
+
+/// The same movement recorded in two logs: Git writes one line to HEAD's log
+/// and one to the branch's when it moves the branch that is checked out.
+type Movement = (String, Option<String>, Option<i64>, String);
+
+fn movement(entry: &TimelineEntry) -> Movement {
+    (
+        entry.oid.clone(),
+        entry.base_oid.clone(),
+        entry.timestamp,
+        entry.title.clone(),
+    )
+}
+
+/// Every other worktree of this repository, the main one included.
+fn other_worktrees(repo: &Repository, failed: &mut Vec<String>) -> Vec<Repository> {
+    let mut found = Vec::new();
+    if repo.is_worktree() {
+        match Repository::open(repo.commondir()) {
+            Ok(main) => found.push(main),
+            Err(e) => failed.push(format!("main worktree ({})", e.message())),
+        }
+    }
+    let names = match repo.worktrees() {
+        Ok(names) => names,
+        Err(e) => {
+            failed.push(format!("worktrees ({})", e.message()));
+            return found;
+        }
+    };
+    for name in names.iter().flatten().flatten() {
+        // Opened through its administrative directory, so that a worktree
+        // whose folder was deleted still shows its log
+        let Ok(other) = Repository::open(repo.commondir().join("worktrees").join(name)) else {
+            failed.push(format!("worktree {name}"));
+            continue;
+        };
+        if other.path() != repo.path() {
+            found.push(other);
+        }
+    }
+    found
+}
+
+fn reflog_entries(repo: &Repository) -> Result<Listing> {
+    let mut failed = Vec::new();
+    let mut entries = Vec::new();
+    let mut seen: HashSet<Movement> = undo_entries(repo)
+        .map(|(own, _)| own.iter().map(movement).collect())
+        .unwrap_or_default();
+
+    let mut add =
+        |found: Result<Vec<TimelineEntry>>, name: &str, failed: &mut Vec<String>| match found {
+            Ok(found) => {
+                for entry in found {
+                    if seen.insert(movement(&entry)) {
+                        entries.push(entry);
+                    }
+                }
+            }
+            Err(e) => failed.push(format!("{name} ({e})")),
+        };
+
+    for other in other_worktrees(repo, &mut failed) {
+        let name = worktree_name(&other).unwrap_or_else(|| "worktree".to_string());
+        // Folder names can repeat, administrative directories cannot
+        let scope = format!("{}:", other.path().display());
+        let found = log_entries(&other, "HEAD", "HEAD", TimelineSource::Reflog, &scope);
+        add(found, &name, &mut failed);
+    }
+
+    // By name rather than by reference: a branch pointing at a missing object
+    // still has a log worth showing
+    let mut names = Vec::new();
+    for reference in repo.references()?.flatten() {
+        if let Ok(name) = reference.name() {
+            names.push(name.to_string());
+        }
+    }
+    for name in &names {
+        let Some(label) = name
+            .strip_prefix("refs/heads/")
+            .or_else(|| name.strip_prefix("refs/remotes/"))
+        else {
+            continue;
+        };
+        let found = log_entries(repo, name, label, TimelineSource::Reflog, "");
+        add(found, label, &mut failed);
+    }
+
+    // Stable: entries of one log that share a second keep the log's order
+    entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
+    Ok((entries, failed))
+}
+
+fn stash_entries(repo: &Repository) -> Result<Listing> {
+    // The stash list is a reflog, which names the entries even when their
+    // commits are gone
+    let mut entries = log_entries(repo, "refs/stash", "", TimelineSource::Stash, "")?;
+    for (index, entry) in entries.iter_mut().enumerate() {
+        entry.ref_name = Some(format!("stash@{{{index}}}"));
+        entry.base_oid = None;
+        // Dropping a stash rewrites the log, so positions are not stable here
+        entry.id = format!("stash:{}:{}", entry.oid, entry.timestamp.unwrap_or(0));
+    }
+    let reflog = if entries.is_empty() {
+        None
+    } else {
+        Some(repo.reflog("refs/stash")?)
+    };
+    for (entry, line) in entries.iter_mut().zip(reflog.iter().flat_map(|r| r.iter())) {
+        if let Some(message) = line.message().ok().flatten().filter(|m| !m.is_empty()) {
+            entry.title = message.to_string();
+        }
+    }
+    Ok((entries, Vec::new()))
+}
+
+fn checkpoint_entries(repo: &Repository) -> Result<Listing> {
+    let mut entries = Vec::new();
+    for reference in repo
+        .references_glob(&format!("{CHECKPOINT_REF_PREFIX}*"))?
+        .flatten()
+    {
+        let (Ok(name), Some(oid)) = (reference.name(), reference.target()) else {
+            continue;
+        };
+        let id = name.trim_start_matches(CHECKPOINT_REF_PREFIX).to_string();
+        let commit = repo.find_commit(oid).ok();
+        let message = commit
+            .as_ref()
+            .and_then(|c| c.message().ok())
+            .unwrap_or("")
+            .to_string();
+        // The id starts with the time it was taken, in milliseconds
+        let from_id = id
+            .split('-')
+            .next()
+            .and_then(|ms| ms.parse::<i64>().ok())
+            .map(|ms| ms / 1000);
+        entries.push(TimelineEntry {
+            source: TimelineSource::Checkpoint,
+            title: message
+                .lines()
+                .next()
+                .filter(|l| !l.is_empty())
+                .unwrap_or("Checkpoint")
+                .to_string(),
+            timestamp: commit.as_ref().map(|c| c.time().seconds()).or(from_id),
+            author: None,
+            ref_name: trailer(&message, "Branch").map(str::to_string),
+            worktree: None,
+            session_id: trailer(&message, "Session").map(str::to_string),
+            oid: oid.to_string(),
+            base_oid: None,
+            id: format!("checkpoint:{id}"),
+        });
+    }
+    entries.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then(b.id.cmp(&a.id)));
+    Ok((entries, Vec::new()))
+}
+
+fn page_of(
+    repo: &Repository,
+    source: TimelineSource,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<TimelinePage> {
+    let (entries, failed) = match source {
+        TimelineSource::Undo => undo_entries(repo)?,
+        TimelineSource::Reflog => reflog_entries(repo)?,
+        TimelineSource::Stash => stash_entries(repo)?,
+        TimelineSource::Checkpoint => checkpoint_entries(repo)?,
+    };
+    let start = match after {
+        None => 0,
+        Some(id) => {
+            entries.iter().position(|e| e.id == id).ok_or_else(|| {
+                GitnadoError::OperationFailed(
+                    "This part of the history changed while it was open. Reload the timeline."
+                        .to_string(),
+                )
+            })? + 1
+        }
+    };
+    let has_more = entries.len() > start + limit;
+    Ok(TimelinePage {
+        entries: entries.into_iter().skip(start).take(limit).collect(),
+        has_more,
+        warning: (!failed.is_empty()).then(|| format!("Could not read {}", failed.join(", "))),
+    })
+}
+
+/// One page of one source, newest first. `after` is the id of the last entry
+/// already shown.
+#[command]
+pub async fn get_timeline_page(
+    path: String,
+    source: TimelineSource,
+    after: Option<String>,
+    limit: Option<usize>,
+) -> Result<TimelinePage> {
+    crate::utils::blocking_git(move || {
+        let limit = limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
+        page_of(&open(&path)?, source, after.as_deref(), limit)
+    })
+    .await
+}
+
+/// The trees an entry compares: one pair, or two for a stash with untracked
+/// files, which Git keeps in a commit of their own.
+type TreePairs<'r> = Vec<(Option<Tree<'r>>, Tree<'r>)>;
+
+/// Resolve the comparison of an entry, or say why there is none.
+fn trees_of<'r>(
+    repo: &'r Repository,
+    source: TimelineSource,
+    oid: &str,
+    base_oid: Option<&str>,
+) -> Result<std::result::Result<TreePairs<'r>, String>> {
+    let parse = |oid: &str| -> Result<Oid> { Ok(crate::utils::parse_oid(repo, oid)?) };
+    let gone = |oid: &str| {
+        format!(
+            "Commit {} is no longer in this repository. Git removes commits nothing refers to after a while.",
+            short(oid)
+        )
+    };
+    let tree_of = |oid: Oid| -> Option<Tree<'r>> { repo.find_commit(oid).ok()?.tree().ok() };
+
+    let Ok(commit) = repo.find_commit(parse(oid)?) else {
+        return Ok(Err(gone(oid)));
+    };
+    let Ok(tree) = commit.tree() else {
+        return Ok(Err(gone(oid)));
+    };
+
+    match source {
+        TimelineSource::Undo | TimelineSource::Reflog => match base_oid {
+            Some(base) if base == oid => {
+                Ok(Err("This entry did not move to another commit.".to_string()))
+            }
+            Some(base) => match tree_of(parse(base)?) {
+                Some(before) => Ok(Ok(vec![(Some(before), tree)])),
+                None => Ok(Err(gone(base))),
+            },
+            // The first commit of a repository is the one creation that does
+            // have an earlier state: nothing
+            None if super::diff::comparison::is_root(&commit) => Ok(Ok(vec![(None, tree)])),
+            None => Ok(Err(
+                "This is the first record of this ref, so there is no earlier state to compare with."
+                    .to_string(),
+            )),
+        },
+        TimelineSource::Stash => {
+            let base = commit.parent_id(0).ok();
+            let Some(before) = base.and_then(tree_of) else {
+                return Ok(Err(base.map_or_else(
+                    || "This stash does not say which commit it was made on.".to_string(),
+                    |oid| gone(&oid.to_string()),
+                )));
+            };
+            let mut pairs = vec![(Some(before), tree)];
+            if let Ok(untracked) = commit.parent_id(2) {
+                match tree_of(untracked) {
+                    Some(tree) => pairs.push((None, tree)),
+                    None => return Ok(Err(gone(&untracked.to_string()))),
+                }
+            }
+            Ok(Ok(pairs))
+        }
+        TimelineSource::Checkpoint => {
+            let message = commit.message().unwrap_or("").to_string();
+            match trailer(&message, "Head") {
+                None => Ok(Ok(vec![(None, tree)])),
+                Some(head) => match parse(head).ok().and_then(tree_of) {
+                    Some(before) => Ok(Ok(vec![(Some(before), tree)])),
+                    None => Ok(Err(gone(head))),
+                },
+            }
+        }
+    }
+}
+
+/// The files an entry changed, compared with the state before it.
+#[command]
+pub async fn get_timeline_preview(
+    path: String,
+    source: TimelineSource,
+    oid: String,
+    base_oid: Option<String>,
+) -> Result<TimelinePreview> {
+    crate::utils::blocking_git(move || {
+        let repo = open(&path)?;
+        let pairs = match trees_of(&repo, source, &oid, base_oid.as_deref())? {
+            Ok(pairs) => pairs,
+            Err(reason) => {
+                return Ok(TimelinePreview {
+                    files: Vec::new(),
+                    total_files: 0,
+                    unavailable: Some(reason),
+                })
+            }
+        };
+        let mut files: Vec<CommitFileEntry> = Vec::new();
+        for (before, after) in &pairs {
+            for file in tree_files(&repo, before.as_ref(), after)? {
+                if !files.iter().any(|f| f.path == file.path) {
+                    files.push(file);
+                }
+            }
+        }
+        let total_files = files.len();
+        files.truncate(MAX_FILES);
+        Ok(TimelinePreview {
+            files,
+            total_files,
+            unavailable: None,
+        })
+    })
+    .await
+}
+
+/// The patch of one file of an entry. `None` when the entry has no such file.
+#[command]
+pub async fn get_timeline_file_diff(
+    path: String,
+    source: TimelineSource,
+    oid: String,
+    base_oid: Option<String>,
+    file_path: String,
+    max_lines: Option<u32>,
+) -> Result<Option<DiffFile>> {
+    crate::utils::blocking_git(move || {
+        let repo = open(&path)?;
+        let pairs = trees_of(&repo, source, &oid, base_oid.as_deref())?
+            .map_err(GitnadoError::OperationFailed)?;
+        for (before, after) in &pairs {
+            let found = tree_patch(
+                &repo,
+                before.as_ref(),
+                after,
+                &file_path,
+                max_lines,
+                None,
+                None,
+            )?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    })
+    .await
+}
+
+#[cfg(test)]
+#[path = "timeline_tests.rs"]
+mod tests;

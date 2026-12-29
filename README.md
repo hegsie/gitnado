@@ -142,6 +142,7 @@ the selected commit or changing branches. Classic is the default.
 - Force push option
 
 ### Productivity Features
+- **Operation Timeline** - undo history, reflogs, stashes and checkpoints in one list, with [previews of what each step changed](docs/operation-timeline.md)
 - **Command Palette** (Cmd/Ctrl+P) - fuzzy finder for actions, branches, files, and commits
 - **File History** - view all commits that modified a file with rename following
 - **Commit Search** - search by message, author, SHA, file path, or date range

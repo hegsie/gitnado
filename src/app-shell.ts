@@ -100,6 +100,7 @@ import './components/dialogs/gn-start-agent-dialog.ts';
 import './components/dialogs/gn-change-feed-dialog.ts';
 import './components/dialogs/gn-agent-sessions-dialog.ts';
 import './components/dialogs/gn-checkpoints-dialog.ts';
+import './components/dialogs/gn-timeline-dialog.ts';
 import './components/dialogs/gn-commit-composer-dialog.ts';
 import './components/dialogs/gn-describe-dialog.ts';
 import './components/dialogs/gn-compare-branches-dialog.ts';
@@ -1971,6 +1972,12 @@ export class AppShell extends LitElement {
             dismissed: 'checkpoints closed',
             running: 'checkpoint restore',
             clearFlag: () => { dialogs.close('checkpoints'); },
+          },
+          // Read-only, like gn-describe-dialog: never anything in flight.
+          'gn-timeline-dialog': {
+            dismissed: 'operation timeline closed',
+            running: 'operation timeline',
+            clearFlag: () => { dialogs.close('timeline'); },
           },
           'gn-commit-composer-dialog': {
             dismissed: 'commit composer closed',
@@ -7121,6 +7128,12 @@ export class AppShell extends LitElement {
             }
           }}
         ></gn-checkpoints-dialog>
+
+        <gn-timeline-dialog
+          ?open=${dialogs.isOpen('timeline')}
+          .repositoryPath=${this.activeRepository.repository.path}
+          @close=${() => { dialogs.close('timeline'); }}
+        ></gn-timeline-dialog>
 
         <gn-commit-composer-dialog
           ?open=${dialogs.isOpen('commitComposer')}

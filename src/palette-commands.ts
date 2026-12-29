@@ -835,6 +835,13 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       action: shell.requiresRepository(() => { dialogs.open('checkpoints'); }),
     },
     {
+      id: 'timeline',
+      label: 'Operation Timeline (undo, reflog, stashes, checkpoints)',
+      category: 'action',
+      icon: 'refresh',
+      action: shell.requiresRepository(() => { dialogs.open('timeline'); }),
+    },
+    {
       id: 'create-checkpoint',
       label: 'Create checkpoint',
       category: 'action',

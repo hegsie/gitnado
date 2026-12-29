@@ -247,7 +247,8 @@ Gitnado's advantage stays the same: everything above runs **locally, with no acc
 
 - ✅ **Embedded PTY terminal:** a full in-app terminal panel (per repo and per worktree), required for agent sessions. Replaces "open external terminal" as the default.
 - **Parallel work without context switches:** a worktree-first UX (create, switch and clean up worktrees from the branch list) and, as an exploration, GitButler-style parallel branches applied to one working tree.
-- **Operation timeline:** unify undo/redo, reflog, agent checkpoints and stash into one browsable timeline with diff previews (in the spirit of jj's operation log).
+- ✅ **Operation timeline (browse and preview):** undo/redo history, the reflogs of branches and other worktrees, stashes and agent checkpoints in one newest-first list, with the files and diffs of every entry (in the spirit of jj's operation log). _(Open **Operation Timeline** from the command palette. It is read-only and works offline.)_
+- **Operation timeline (restore):** recover a state from the timeline, with explicit confirmation and stale-state checks.
 - **SSH commit signing and signature verification badges** across the graph, alongside the existing GPG support.
 - **Repository insights (local-only):** commit and PR cycle-time, churn hotspots, ownership and bus-factor maps computed from local history. No telemetry.
 - **Dedicated CUDA/Vulkan release builds** in the CI matrix.

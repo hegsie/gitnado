@@ -91,7 +91,7 @@ fn signature(repo: &Repository) -> Result<Signature<'static>> {
         .to_owned())
 }
 
-fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
     message.lines().skip(1).find_map(|line| {
         line.strip_prefix(key)
             .and_then(|rest| rest.strip_prefix(": "))
