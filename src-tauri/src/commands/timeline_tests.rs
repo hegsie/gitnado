@@ -561,7 +561,7 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
     t2.create_branch("old-cli");
     t2.checkout_branch("old-cli");
     t2.create_commit("pre-rename cli", &[("file.txt", "before cli rename\n")]);
-    let status = std::process::Command::new("git")
+    let status = crate::utils::create_command("git")
         .args(["branch", "-m", "old-cli", "new-cli"])
         .current_dir(&t2.path)
         .status()
