@@ -548,4 +548,30 @@ describe('stack lanes', () => {
     expect(result.lanes[0].segments.map((s) => s.oids)).to.deep.equal([['s0_a'], ['s0_b']]);
     expect(result.claims.has(`m${baseDepth}`)).to.equal(false);
   });
+
+  it('does not re-walk shared second-parent merge ancestry for leaf stack branches', () => {
+    const sideDepth = 10000;
+    const stackCount = 50;
+    const specs: Array<[string, ...string[]]> = [];
+    const branchTips: Record<string, string> = { main: 'm0' };
+    const stacks: Stack[] = [];
+    for (let s = 0; s < stackCount; s++) {
+      specs.push([`leaf_${s}`, 'm0', `side_${sideDepth}`]);
+      branchTips[`leaf_${s}`] = `leaf_${s}`;
+      stacks.push({ base: 'main', branches: [entry(`leaf_${s}`, 'main')] });
+    }
+    for (let i = sideDepth; i >= 1; i--) {
+      specs.push([`side_${i}`, i === 1 ? 'side_0' : `side_${i - 1}`]);
+    }
+    specs.push(['side_0']);
+    specs.push(['m0']);
+    const commits = history(...specs);
+    const start = performance.now();
+    const result = resolveStackLanes(stacks, refs(branchTips, 'main'), byOid(commits), 'm0');
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).to.be.lessThan(300);
+    expect(result.lanes).to.have.lengthOf(stackCount);
+    expect(result.lanes[0].segments[0].oids).to.deep.equal(['leaf_0']);
+    expect(result.claims.has(`side_${sideDepth}`)).to.equal(false);
+  });
 });

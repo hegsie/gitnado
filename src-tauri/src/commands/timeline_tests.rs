@@ -532,10 +532,14 @@ async fn branch_created_at_root_commit_has_no_diff() {
 
 #[tokio::test]
 async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
+    // Case 1: commit on old-name, switch away to main, then rename via libgit2
+    // (which writes lowercase `branch: renamed ...` to the branch reflog).
     let t = TestRepo::with_initial_commit();
+    let default_branch = t.repo().head().unwrap().shorthand().unwrap().to_string();
     t.create_branch("old-name");
     t.checkout_branch("old-name");
-    t.create_commit("pre-rename commit", &[("file.txt", "before rename\n")]);
+    t.create_commit("pre-rename switched", &[("file.txt", "before rename\n")]);
+    t.checkout_branch(&default_branch);
     {
         let repo = t.repo();
         let mut branch = repo
@@ -545,8 +549,28 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
     }
     let reflog = all_of(t.path_str(), TimelineSource::Reflog).await;
     assert!(
-        !reflog.iter().any(|e| e.title.contains("pre-rename commit")),
-        "pre-rename commit should be deduplicated against HEAD: {reflog:?}"
+        !reflog
+            .iter()
+            .any(|e| e.title.contains("pre-rename switched")),
+        "pre-rename commit after switching away should be deduplicated against HEAD: {reflog:?}"
+    );
+
+    // Case 2: commit on old-cli, then rename in-place with Git CLI (`Branch: renamed ...`
+    // in both HEAD and branch reflogs).
+    let t2 = TestRepo::with_initial_commit();
+    t2.create_branch("old-cli");
+    t2.checkout_branch("old-cli");
+    t2.create_commit("pre-rename cli", &[("file.txt", "before cli rename\n")]);
+    let status = std::process::Command::new("git")
+        .args(["branch", "-m", "old-cli", "new-cli"])
+        .current_dir(&t2.path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git branch -m failed");
+    let reflog2 = all_of(t2.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        !reflog2.iter().any(|e| e.title.contains("pre-rename cli")),
+        "pre-rename commit after in-place git branch -m should be deduplicated against HEAD: {reflog2:?}"
     );
 }
 

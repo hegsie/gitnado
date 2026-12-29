@@ -97,12 +97,14 @@ export function resolveStackLanes(
   const rankOf = (oid: string): number => topoRank.get(oid) ?? 0;
 
   const commitsAboveBase = (
-    tipOids: string[],
+    firstParentTips: string[],
+    fullAncestryTips: string[],
     baseTip: string | undefined,
   ): Set<string> => {
     const above = new Set<string>();
-    const INTERESTING = 1;
-    const UNINTERESTING = 2;
+    const INTERESTING_FIRST = 1;
+    const INTERESTING_FULL = 2;
+    const UNINTERESTING = 3;
     const state = new Map<string, number>();
     const heap: string[] = [];
     const pushHeap = (oid: string): void => {
@@ -150,9 +152,18 @@ export function resolveStackLanes(
       state.set(baseTip, UNINTERESTING);
       pushHeap(baseTip);
     }
-    for (const tip of tipOids) {
+    for (const tip of fullAncestryTips) {
+      const existing = state.get(tip);
+      if (existing === UNINTERESTING || existing === INTERESTING_FULL) continue;
+      state.set(tip, INTERESTING_FULL);
+      if (existing === undefined) {
+        interestingCount += 1;
+        pushHeap(tip);
+      }
+    }
+    for (const tip of firstParentTips) {
       if (state.has(tip)) continue;
-      state.set(tip, INTERESTING);
+      state.set(tip, INTERESTING_FIRST);
       interestingCount += 1;
       pushHeap(tip);
     }
@@ -165,7 +176,7 @@ export function resolveStackLanes(
         if (!parents) continue;
         for (const p of parents) {
           const ps = state.get(p);
-          if (ps === INTERESTING) {
+          if (ps === INTERESTING_FIRST || ps === INTERESTING_FULL) {
             interestingCount -= 1;
             state.set(p, UNINTERESTING);
           } else if (ps === undefined) {
@@ -173,16 +184,28 @@ export function resolveStackLanes(
             pushHeap(p);
           }
         }
-      } else if (s === INTERESTING) {
+      } else if (s === INTERESTING_FULL) {
         interestingCount -= 1;
         above.add(u);
         if (!parents) continue;
         for (const p of parents) {
-          if (!state.has(p)) {
-            state.set(p, INTERESTING);
+          const ps = state.get(p);
+          if (ps === INTERESTING_FIRST) {
+            state.set(p, INTERESTING_FULL);
+          } else if (ps === undefined) {
+            state.set(p, INTERESTING_FULL);
             interestingCount += 1;
             pushHeap(p);
           }
+        }
+      } else if (s === INTERESTING_FIRST) {
+        interestingCount -= 1;
+        above.add(u);
+        const fp = parents?.[0];
+        if (fp !== undefined && !state.has(fp)) {
+          state.set(fp, INTERESTING_FIRST);
+          interestingCount += 1;
+          pushHeap(fp);
         }
       }
     }
@@ -191,12 +214,6 @@ export function resolveStackLanes(
 
   for (const stack of stacks) {
     const lane: StackLane = { base: stack.base, segments: [], open: false };
-    const stackTips: string[] = [];
-    for (const b of stack.branches) {
-      const t = tips.get(b.name);
-      if (t !== undefined) stackTips.push(t);
-    }
-    const aboveBase = commitsAboveBase(stackTips, tips.get(stack.base));
 
     const childrenOf = new Map<string, string[]>();
     const branchSet = new Set(stack.branches.map((b) => b.name));
@@ -251,6 +268,20 @@ export function resolveStackLanes(
         cur = parentOf.get(cur);
       }
     }
+
+    const firstParentTips: string[] = [];
+    const fullAncestryTips: string[] = [];
+    for (const b of stack.branches) {
+      const t = tips.get(b.name);
+      if (t === undefined) continue;
+      firstParentTips.push(t);
+      if (neededParents.has(b.name)) fullAncestryTips.push(t);
+    }
+    const aboveBase = commitsAboveBase(
+      firstParentTips,
+      fullAncestryTips,
+      tips.get(stack.base),
+    );
 
     // Persistent treap of minimal, pairwise-disjoint Euler-tour [tin, tout]
     // intervals. Reference-preserving splits and sharing-aware treap union skip

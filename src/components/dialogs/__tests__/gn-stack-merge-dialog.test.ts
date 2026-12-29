@@ -248,6 +248,14 @@ describe('gn-stack-merge-dialog', () => {
     expect(sent('merge').map((c) => c.args.number)).to.deep.equal([11]);
   });
 
+  it('shows dependent-review preview when the bottom PR is already merged', async () => {
+    respond.info = () => info({ state: 'merged' });
+    const el = await open();
+    expect(text(el)).to.contain('already merged');
+    expect(text(el)).to.contain('Updating the stack will:');
+    expect(text(el)).to.contain('#12 feat-b: retarget from feat-a to main');
+  });
+
   it('requires a new plan when the dependent request was replaced', async () => {
     const el = await open();
     respond.list = (args) => args.state === 'open' ? [listed(77, 'feat-b', 'feat-a')] : [];

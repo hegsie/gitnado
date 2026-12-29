@@ -474,10 +474,10 @@ export class GnStackMergeDialog extends LitElement {
             ${this.renderNotice('error', `${target.providerName} will not merge this yet`, this.blockers)}
             ${this.renderNotice('warning', 'Before you merge', warnings)}
           `}
-      ${isMerged ? nothing : dependents.length > 0
+      ${dependents.length > 0
         ? html`
             <div class="dependents">
-              <p>Then, without merging them:</p>
+              <p>${isMerged ? 'Updating the stack will:' : 'Then, without merging them:'}</p>
               <ul>
                 ${dependents.map(({ step, into }) => html`
                   <li>

@@ -214,6 +214,10 @@ fn head_branch_movements(repo: &Repository) -> HashSet<BranchMovement> {
                     Some(from.to_string())
                 };
             }
+        } else if let Some(branch) = active_branch.as_deref() {
+            if let Some(prev) = renamed_from_branch(message, branch) {
+                active_branch = Some(prev);
+            }
         }
     }
     found
@@ -289,22 +293,30 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
         match log_entries(repo, name, label, TimelineSource::Reflog, "") {
             Ok(found) => {
                 // Git moves a branch's reflog on rename without rewriting older
-                // HEAD checkout messages. Walk newest-to-oldest and rewind the
-                // branch's historical name across `Branch: renamed ...` records
-                // so pre-rename movements still deduplicate against HEAD.
+                // HEAD checkout messages, and libgit2 updates HEAD silently on
+                // in-place branch rename. Walk newest-to-oldest, rewinding across
+                // `Branch: renamed ...` / `branch: renamed ...` records and
+                // matching against any name in this branch's rename chain.
                 let mut historical_name = label.to_string();
+                let mut known_names = vec![label.to_string()];
                 for entry in found {
                     let old_name = if is_local_branch {
                         renamed_from_branch(&entry.title, &historical_name)
                     } else {
                         None
                     };
-                    if !is_local_branch
-                        || !head_movements.contains(&(historical_name.clone(), movement(&entry)))
-                    {
+                    let mv = movement(&entry);
+                    let seen_on_head = is_local_branch
+                        && known_names
+                            .iter()
+                            .any(|n| head_movements.contains(&(n.clone(), mv.clone())));
+                    if !seen_on_head {
                         entries.push(entry);
                     }
                     if let Some(prev) = old_name {
+                        if !known_names.contains(&prev) {
+                            known_names.push(prev.clone());
+                        }
                         historical_name = prev;
                     }
                 }
@@ -319,7 +331,9 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
 }
 
 fn renamed_from_branch(title: &str, current_name: &str) -> Option<String> {
-    let rest = title.strip_prefix("Branch: renamed refs/heads/")?;
+    let rest = title
+        .strip_prefix("Branch: renamed refs/heads/")
+        .or_else(|| title.strip_prefix("branch: renamed refs/heads/"))?;
     let suffix = format!(" to refs/heads/{current_name}");
     rest.strip_suffix(&suffix).map(str::to_string)
 }
