@@ -198,8 +198,8 @@ describe('stack pull requests', () => {
       if (command !== 'list_pull_requests') return null;
       if (args.state === 'open') return [ghPr(3, 'feat-c', 'feat-b')];
       return [
-        closed(1, 'feat-a', 'main', 'sha-a', '2026-01-01T10:00:00Z'),
-        closed(2, 'feat-b', 'feat-a', 'sha-b', '2026-01-01T11:00:00Z'),
+        closed(1, 'feat-a', 'main', 'feat-a-oid', '2026-01-01T10:00:00Z'),
+        closed(2, 'feat-b', 'feat-a', 'feat-b-oid', '2026-01-01T11:00:00Z'),
       ];
     };
     const planWithTs = (
@@ -217,7 +217,7 @@ describe('stack pull requests', () => {
       const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
       if (command !== 'list_pull_requests') return null;
       if (args.state === 'open') return [ghPr(3, 'feat-c', 'feat-b')];
-      return [closed(2, 'feat-b', 'feat-a', 'sha-b', '2026-01-01T09:00:00Z')];
+      return [closed(2, 'feat-b', 'feat-a', 'feat-b-oid', '2026-01-01T09:00:00Z')];
     };
     const planWithoutTs = (
       await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok', 'feat-a')
@@ -226,6 +226,49 @@ describe('stack pull requests', () => {
       ['feat-a', 'skip', 'main'],
       ['feat-b', 'create', 'main'],
       ['feat-c', 'refresh', 'feat-b'],
+    ]);
+  });
+
+  it('resolves justMerged timestamp against effectiveBase when an earlier ancestor already landed', async () => {
+    const stack4: Stack = {
+      base: 'main',
+      branches: [
+        entry('feat-a', 'main', 1),
+        entry('feat-b', 'feat-a', 2),
+        entry('feat-c', 'feat-b', 3),
+        entry('feat-d', 'feat-c', 4),
+      ],
+    };
+    const branches4 = new Map<string, Branch>([
+      ...BRANCHES,
+      ['feat-d', branch('feat-d')],
+    ]);
+    const closed = (
+      number: number,
+      headRef: string,
+      baseRef: string,
+      headSha: string,
+      mergedAt: string,
+    ) => ({ ...ghPr(number, headRef, baseRef), state: 'closed', headSha, mergedAt });
+
+    mockInvoke = async (command, raw) => {
+      const args = (raw ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+      if (command !== 'list_pull_requests') return null;
+      if (args.state === 'open') return [ghPr(4, 'feat-d', 'feat-c')];
+      return [
+        closed(1, 'feat-a', 'main', 'feat-a-oid', '2026-01-01T09:00:00Z'),
+        closed(2, 'feat-b', 'main', 'feat-b-oid', '2026-01-01T10:00:00Z'),
+        closed(3, 'feat-c', 'feat-b', 'feat-c-oid', '2026-01-01T09:30:00Z'),
+      ];
+    };
+    const plan = (
+      await planStackPullRequests(stack4, branches4, GITHUB, 'tok', 'feat-b')
+    ).data!;
+    expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+      ['feat-a', 'skip', 'main'],
+      ['feat-b', 'skip', 'feat-a'],
+      ['feat-c', 'skip', 'feat-b'],
+      ['feat-d', 'retarget', 'main'],
     ]);
   });
 

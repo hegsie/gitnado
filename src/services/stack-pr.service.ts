@@ -92,14 +92,20 @@ async function findMergedBranches(
   justMerged: string | null = null,
 ): Promise<CommandResult<Set<string>>> {
   const merged = new Set<string>();
-  if (justMerged) merged.add(justMerged);
-  const unknown = stack.branches.filter(
-    (entry) =>
-      !merged.has(entry.name) &&
-      tracksTarget(branches.get(entry.name), target) &&
-      !requests.some((r) => r.sourceBranch === entry.name),
+  const unknownSet = new Set(
+    stack.branches
+      .filter(
+        (entry) =>
+          entry.name !== justMerged &&
+          tracksTarget(branches.get(entry.name), target) &&
+          !requests.some((r) => r.sourceBranch === entry.name),
+      )
+      .map((entry) => entry.name),
   );
-  if (unknown.length === 0) return { success: true, data: merged };
+  if (unknownSet.size === 0) {
+    if (justMerged) merged.add(justMerged);
+    return { success: true, data: merged };
+  }
   const landed = await listRecentMergedPullRequests(target, token, MERGED_LOOKUP_SIZE);
   if (!landed.success) return { success: false, error: landed.error };
   const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
@@ -109,19 +115,6 @@ async function findMergedBranches(
     const ms = Date.parse(iso);
     return Number.isNaN(ms) ? null : ms;
   };
-  if (justMerged) {
-    const justMergedTip = branches.get(justMerged)?.targetOid;
-    const justMergedParent = parentOf.get(justMerged) ?? stack.base;
-    const justMergedMatch = landed.data?.find(
-      (r) =>
-        !r.isCrossRepository &&
-        r.state === 'merged' &&
-        r.sourceBranch === justMerged &&
-        r.targetBranch === justMergedParent &&
-        (!justMergedTip || commitsMatch(r.headSha, justMergedTip)),
-    );
-    mergedAtMs.set(justMerged, parseMs(justMergedMatch?.mergedAt));
-  }
   const ancestorChain = (name: string): { effectiveBase: string; mergedAncestors: Set<string> } => {
     const mergedAncestors = new Set<string>();
     let parent = parentOf.get(name) ?? stack.base;
@@ -133,7 +126,23 @@ async function findMergedBranches(
     }
     return { effectiveBase: parent, mergedAncestors };
   };
-  for (const entry of unknown) {
+  for (const entry of stack.branches) {
+    if (entry.name === justMerged) {
+      const tip = branches.get(justMerged)?.targetOid;
+      const { effectiveBase } = ancestorChain(justMerged);
+      const match = landed.data?.find(
+        (r) =>
+          !r.isCrossRepository &&
+          r.state === 'merged' &&
+          r.sourceBranch === justMerged &&
+          r.targetBranch === effectiveBase &&
+          (!tip || commitsMatch(r.headSha, tip)),
+      );
+      merged.add(justMerged);
+      mergedAtMs.set(justMerged, parseMs(match?.mergedAt));
+      continue;
+    }
+    if (!unknownSet.has(entry.name)) continue;
     const tip = branches.get(entry.name)?.targetOid;
     const { effectiveBase, mergedAncestors } = ancestorChain(entry.name);
     const match = tip
@@ -161,6 +170,7 @@ async function findMergedBranches(
       mergedAtMs.set(entry.name, parseMs(match.mergedAt));
     }
   }
+  if (justMerged) merged.add(justMerged);
   return { success: true, data: merged };
 }
 

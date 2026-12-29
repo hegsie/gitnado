@@ -143,8 +143,22 @@ export function resolveStackLanes(
       );
     };
 
-    // Map each commit above baseAncestry to the minimal set of branches that
-    // reach it without already having a declared ancestor in that set.
+    // Only branches that act as a declared parent (or ancestor of one) can ever
+    // bound a segment walk. Skipping leaf branches avoids walking shared history
+    // across wide sibling fans (e.g. many siblings stacked directly on base).
+    const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
+    const neededParents = new Set<string>();
+    for (const b of stack.branches) {
+      if (b.parentMissing || !tips.has(b.name)) continue;
+      let cur: string | undefined = b.parent;
+      while (cur !== undefined && cur !== stack.base && !neededParents.has(cur)) {
+        neededParents.add(cur);
+        cur = parentOf.get(cur);
+      }
+    }
+
+    // Map each commit above baseAncestry to the minimal set of needed parent
+    // branches that reach it without already having a declared ancestor in that set.
     const ownersOf = new Map<string, string[]>();
     const hasAncestorOwner = (oid: string, branch: string): boolean => {
       const owners = ownersOf.get(oid);
@@ -155,6 +169,7 @@ export function resolveStackLanes(
       return false;
     };
     for (const branchName of preorder) {
+      if (!neededParents.has(branchName)) continue;
       const tip = tips.get(branchName);
       if (tip === undefined) continue;
       const pending = [tip];

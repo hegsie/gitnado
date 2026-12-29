@@ -307,12 +307,39 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
 
 fn stash_entries(repo: &Repository) -> Result<Listing> {
     // The stash list is a reflog, which names the entries even when their
-    // commits are gone
-    let mut entries = log_entries(repo, "refs/stash", "", TimelineSource::Stash, "")?;
-    for (index, entry) in entries.iter_mut().enumerate() {
-        entry.ref_name = Some(format!("stash@{{{index}}}"));
-        entry.base_oid = None;
+    // commits are gone. Read it once so OIDs, positions, and titles stay paired
+    // even if a stash is pushed or dropped concurrently.
+    if !repo.reference_has_log("refs/stash")? {
+        return Ok((Vec::new(), Vec::new()));
     }
+    let reflog = repo.reflog("refs/stash")?;
+    let mut entries: Vec<TimelineEntry> = reflog
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let new = line.id_new().to_string();
+            let title = line
+                .message()
+                .ok()
+                .flatten()
+                .filter(|m| !m.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Moved to {}", short(&new)));
+            let committer = line.committer();
+            TimelineEntry {
+                id: String::new(),
+                source: TimelineSource::Stash,
+                title,
+                timestamp: Some(committer.when().seconds()),
+                author: committer.name().ok().map(str::to_string),
+                ref_name: Some(format!("stash@{{{index}}}")),
+                worktree: None,
+                session_id: None,
+                oid: new,
+                base_oid: None,
+            }
+        })
+        .collect();
     // Count duplicate (oid, timestamp) occurrences from oldest to newest so
     // every entry has a unique cursor ID that stays stable as new stashes are
     // pushed onto the top of the reflog.
@@ -323,16 +350,6 @@ fn stash_entries(repo: &Repository) -> Result<Listing> {
         let occ = seen.entry((entry.oid.clone(), ts)).or_insert(0);
         entry.id = format!("stash:{}:{ts}:{occ}", entry.oid);
         *occ += 1;
-    }
-    let reflog = if entries.is_empty() {
-        None
-    } else {
-        Some(repo.reflog("refs/stash")?)
-    };
-    for (entry, line) in entries.iter_mut().zip(reflog.iter().flat_map(|r| r.iter())) {
-        if let Some(message) = line.message().ok().flatten().filter(|m| !m.is_empty()) {
-            entry.title = message.to_string();
-        }
     }
     // Stable sort after assigning stash@{n} labels so labels match Git's
     // stash positions while pages remain strictly newest-first.
