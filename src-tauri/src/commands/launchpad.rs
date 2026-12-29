@@ -531,7 +531,7 @@ impl Api {
                 .filter_map(|w| text(w, "/workspace/slug").map(str::to_string))
                 .collect()
         } else {
-            vec![workspace.to_string()]
+            vec![urlencoding::encode(workspace).into_owned()]
         };
         let (reviews, mine) = tokio::join!(
             self.bitbucket_reviews(&workspaces, &user),
