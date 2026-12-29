@@ -626,6 +626,137 @@ async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
             .any(|e| e.ref_name.as_deref() == Some("new") && e.title.contains("moving to HEAD~1")),
         "independent move on renamed `old` must not be hidden by prior `new` branch HEAD entry: {reflog3:?}"
     );
+
+    // Case 4: in-place libgit2 rename while checked out, then switch away, then
+    // rename again (`old -> mid -> final`) still deduplicates pre-rename commit.
+    let t4 = TestRepo::with_initial_commit();
+    let default4 = t4.repo().head().unwrap().shorthand().unwrap().to_string();
+    t4.create_branch("old");
+    t4.checkout_branch("old");
+    t4.create_commit("double-renamed commit", &[("f.txt", "dbl\n")]);
+    {
+        let repo = t4.repo();
+        repo.find_branch("old", git2::BranchType::Local)
+            .unwrap()
+            .rename("mid", false)
+            .unwrap();
+    }
+    t4.checkout_branch(&default4);
+    {
+        let repo = t4.repo();
+        repo.find_branch("mid", git2::BranchType::Local)
+            .unwrap()
+            .rename("final-name", false)
+            .unwrap();
+    }
+    let reflog4 = all_of(t4.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        !reflog4
+            .iter()
+            .any(|e| e.title.contains("double-renamed commit")),
+        "pre-rename commit after libgit2 in-place rename + second rename should be deduplicated: {reflog4:?}"
+    );
+
+    // Case 5: mixed libgit2 `a -> b` followed by CLI `git branch -m b c` in the
+    // same checkout session preserves the earlier libgit2 rename.
+    let t5 = TestRepo::with_initial_commit();
+    t5.create_branch("a");
+    t5.checkout_branch("a");
+    t5.create_commit("mixed-chain commit", &[("f.txt", "mix\n")]);
+    {
+        let repo = t5.repo();
+        repo.find_branch("a", git2::BranchType::Local)
+            .unwrap()
+            .rename("b", false)
+            .unwrap();
+    }
+    let status5 = crate::utils::create_command("git")
+        .args(["branch", "-m", "b", "c"])
+        .current_dir(&t5.path)
+        .status()
+        .unwrap();
+    assert!(status5.success(), "git branch -m b c failed");
+    let reflog5 = all_of(t5.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        !reflog5
+            .iter()
+            .any(|e| e.title.contains("mixed-chain commit")),
+        "pre-rename commit across libgit2 + CLI rename chain should be deduplicated: {reflog5:?}"
+    );
+
+    // Case 6: same-second branch-name reuse must not hide an independent reset on `old`.
+    let t6 = TestRepo::with_initial_commit();
+    let default6 = t6.repo().head().unwrap().shorthand().unwrap().to_string();
+    let s1 = t6.create_commit("same-sec base", &[("f.txt", "1\n")]);
+    let s2 = t6.create_commit("same-sec tip", &[("f.txt", "2\n")]);
+    t6.create_branch("old");
+    t6.create_branch("new");
+    t6.checkout_branch("new");
+    {
+        let repo = t6.repo();
+        let sig = git2::Signature::new("T", "t@example.com", &git2::Time::new(500, 0)).unwrap();
+        let mut head_log = repo.reflog("HEAD").unwrap();
+        head_log
+            .append(s1, &sig, Some("reset: moving to HEAD~1"))
+            .unwrap();
+        head_log
+            .append(
+                s2,
+                &sig,
+                Some(&format!("checkout: moving from new to {default6}")),
+            )
+            .unwrap();
+        head_log.write().unwrap();
+
+        let mut old_log = repo.reflog("refs/heads/old").unwrap();
+        old_log
+            .append(s1, &sig, Some("reset: moving to HEAD~1"))
+            .unwrap();
+        old_log
+            .append(
+                s1,
+                &sig,
+                Some("branch: renamed refs/heads/old to refs/heads/new"),
+            )
+            .unwrap();
+        old_log.write().unwrap();
+
+        let mut archived_log = repo.reflog("refs/heads/new").unwrap();
+        archived_log
+            .append(
+                s1,
+                &sig,
+                Some("branch: renamed refs/heads/new to refs/heads/archived"),
+            )
+            .unwrap();
+        archived_log.write().unwrap();
+
+        repo.set_head(&format!("refs/heads/{default6}")).unwrap();
+        // Move reflogs by creating archived and moving old -> new via refs directly
+        repo.reference("refs/heads/archived", s1, true, "test")
+            .unwrap();
+        std::fs::rename(
+            repo.path().join("logs/refs/heads/new"),
+            repo.path().join("logs/refs/heads/archived"),
+        )
+        .unwrap();
+        std::fs::rename(
+            repo.path().join("logs/refs/heads/old"),
+            repo.path().join("logs/refs/heads/new"),
+        )
+        .unwrap();
+        repo.find_reference("refs/heads/old")
+            .unwrap()
+            .delete()
+            .unwrap();
+    }
+    let reflog6 = all_of(t6.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        reflog6
+            .iter()
+            .any(|e| e.ref_name.as_deref() == Some("new") && e.title.contains("moving to HEAD~1")),
+        "same-second branch-name reuse must not hide independent move on `old`: {reflog6:?}"
+    );
 }
 
 #[tokio::test]

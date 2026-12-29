@@ -6,7 +6,7 @@
 //! here writes: in particular `Repository::reflog` creates an empty log file
 //! when there is none, so it is only called for refs that have one.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -170,10 +170,96 @@ fn looks_like_full_oid(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+struct NameInterval {
+    id: usize,
+    start_ts: i64,
+    end_ts: i64,
+    /// Present when this interval began via a silent libgit2 `branch: renamed`
+    /// (lowercase) record that `HEAD`'s reflog does not contain.
+    silent_rename: Option<(i64, Oid, String)>,
+}
+
+/// Single-pass index of local-branch rename intervals so `head_branch_movements`
+/// never re-parses branch reflogs per checkout, handles subsequent renames after
+/// `HEAD` switches away, preserves mixed libgit2 + CLI chains, and declines to
+/// apply silent rewinds when same-second branch-name reuse makes ownership ambiguous.
+struct RenameIndex {
+    by_name: HashMap<String, Vec<NameInterval>>,
+}
+
+impl RenameIndex {
+    fn build(repo: &Repository, ref_names: &[String]) -> Self {
+        let mut by_name: HashMap<String, Vec<NameInterval>> = HashMap::new();
+        let mut next_id = 0usize;
+        for name in ref_names {
+            let Some(label) = name.strip_prefix("refs/heads/") else {
+                continue;
+            };
+            let Ok(true) = repo.reference_has_log(name) else {
+                continue;
+            };
+            let Ok(reflog) = repo.reflog(name) else {
+                continue;
+            };
+            let mut current = label.to_string();
+            let mut end_ts = i64::MAX;
+            for entry in reflog.iter() {
+                let message = entry.message().ok().flatten().unwrap_or("");
+                if let Some(prev) = renamed_from_branch(message, &current) {
+                    let ts = entry.committer().when().seconds();
+                    let silent_rename = message
+                        .starts_with("branch: renamed refs/heads/")
+                        .then(|| (ts, entry.id_new(), prev.clone()));
+                    by_name.entry(current).or_default().push(NameInterval {
+                        id: next_id,
+                        start_ts: ts,
+                        end_ts,
+                        silent_rename,
+                    });
+                    next_id += 1;
+                    current = prev;
+                    end_ts = ts;
+                }
+            }
+            by_name.entry(current).or_default().push(NameInterval {
+                id: next_id,
+                start_ts: i64::MIN,
+                end_ts,
+                silent_rename: None,
+            });
+            next_id += 1;
+        }
+        Self { by_name }
+    }
+
+    /// Return the unique silent libgit2 rename for `branch` at `session_end_ts`,
+    /// or `None` if no silent rename applies or if multiple branches held
+    /// `branch` at `session_end_ts` (ambiguous same-second name reuse).
+    fn silent_rename_for(
+        &self,
+        branch: &str,
+        session_end_ts: i64,
+    ) -> Option<(usize, i64, Oid, &str)> {
+        let intervals = self.by_name.get(branch)?;
+        let mut matched: Option<&NameInterval> = None;
+        for iv in intervals {
+            if iv.start_ts <= session_end_ts && session_end_ts <= iv.end_ts {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(iv);
+            }
+        }
+        let iv = matched?;
+        let (ts, oid, prev) = iv.silent_rename.as_ref()?;
+        Some((iv.id, *ts, *oid, prev.as_str()))
+    }
+}
+
 /// Walk a worktree's HEAD reflog from newest to oldest, tracking which local
 /// branch HEAD was attached to at each entry so branch reflog deduplication
 /// only suppresses the checked-out branch's mirror line.
-fn head_branch_movements(repo: &Repository) -> HashSet<BranchMovement> {
+fn head_branch_movements(repo: &Repository, renames: &RenameIndex) -> HashSet<BranchMovement> {
     let mut found = HashSet::new();
     let Ok(true) = repo.reference_has_log("HEAD") else {
         return found;
@@ -187,19 +273,25 @@ fn head_branch_movements(repo: &Repository) -> HashSet<BranchMovement> {
         .and_then(|r| r.symbolic_target().ok().flatten().map(str::to_string))
         .and_then(|t| t.strip_prefix("refs/heads/").map(str::to_string));
     let mut session_end_ts: i64 = i64::MAX;
-    let mut pending_libgit2_renames = active_branch
-        .as_deref()
-        .map(|b| libgit2_renames_for(repo, b, session_end_ts))
-        .unwrap_or_default();
 
     for entry in reflog.iter() {
         let message = entry.message().ok().flatten().unwrap_or("");
         let entry_ts = entry.committer().when().seconds();
         let entry_new_oid = entry.id_new();
-        while let Some((rename_ts, rename_oid, prev)) = pending_libgit2_renames.first() {
-            if entry_ts < *rename_ts || (entry_ts == *rename_ts && entry_new_oid == *rename_oid) {
-                active_branch = Some(prev.clone());
-                pending_libgit2_renames.remove(0);
+        let mut used_intervals = Vec::new();
+        while let Some(branch) = active_branch.as_deref() {
+            let Some((iv_id, rename_ts, rename_oid, prev)) =
+                renames.silent_rename_for(branch, session_end_ts)
+            else {
+                break;
+            };
+            if used_intervals.contains(&iv_id) {
+                break;
+            }
+            if entry_ts < rename_ts || (entry_ts == rename_ts && entry_new_oid == rename_oid) {
+                used_intervals.push(iv_id);
+                active_branch = Some(prev.to_string());
+                session_end_ts = rename_ts;
             } else {
                 break;
             }
@@ -229,55 +321,15 @@ fn head_branch_movements(repo: &Repository) -> HashSet<BranchMovement> {
                     Some(from.to_string())
                 };
                 session_end_ts = entry_ts;
-                pending_libgit2_renames = active_branch
-                    .as_deref()
-                    .map(|b| libgit2_renames_for(repo, b, session_end_ts))
-                    .unwrap_or_default();
             }
         } else if let Some(branch) = active_branch.as_deref() {
             if let Some(prev) = renamed_from_branch(message, branch) {
                 active_branch = Some(prev);
-                pending_libgit2_renames.clear();
+                session_end_ts = entry_ts;
             }
         }
     }
     found
-}
-
-/// Lowercase `branch: renamed ...` records from `refs/heads/<branch>`'s reflog
-/// that occurred at or before `session_end_ts` (newest-to-oldest). libgit2
-/// writes these to the branch reflog without writing a matching entry to HEAD.
-fn libgit2_renames_for(
-    repo: &Repository,
-    branch: &str,
-    session_end_ts: i64,
-) -> Vec<(i64, Oid, String)> {
-    let mut out = Vec::new();
-    let ref_name = format!("refs/heads/{branch}");
-    let Ok(true) = repo.reference_has_log(&ref_name) else {
-        return out;
-    };
-    let Ok(reflog) = repo.reflog(&ref_name) else {
-        return out;
-    };
-    let mut current = branch.to_string();
-    for entry in reflog.iter() {
-        let message = entry.message().ok().flatten().unwrap_or("");
-        if let Some(prev) = renamed_from_branch(message, &current) {
-            let ts = entry.committer().when().seconds();
-            if ts > session_end_ts {
-                // This rename happened after HEAD had already left `branch`,
-                // so `branch`'s current reflog belongs to a later branch that
-                // reused the name.
-                break;
-            }
-            if message.starts_with("branch: renamed refs/heads/") {
-                out.push((ts, entry.id_new(), prev.clone()));
-            }
-            current = prev;
-        }
-    }
-    out
 }
 
 /// Every other worktree of this repository, the main one included.
@@ -313,23 +365,6 @@ fn other_worktrees(repo: &Repository, failed: &mut Vec<String>) -> Vec<Repositor
 fn reflog_entries(repo: &Repository) -> Result<Listing> {
     let mut failed = Vec::new();
     let mut entries = Vec::new();
-    // Deduplicate a local branch's log only against HEAD movements recorded
-    // while that exact branch was checked out, so sibling branches and remote
-    // tracking refs making the same movement in the same second are kept.
-    let mut head_movements: HashSet<BranchMovement> = head_branch_movements(repo);
-
-    for other in other_worktrees(repo, &mut failed) {
-        let name = worktree_name(&other).unwrap_or_else(|| "worktree".to_string());
-        // Folder names can repeat, administrative directories cannot
-        let scope = format!("{}:", other.path().display());
-        match log_entries(&other, "HEAD", "HEAD", TimelineSource::Reflog, &scope) {
-            Ok(found) => {
-                head_movements.extend(head_branch_movements(&other));
-                entries.extend(found);
-            }
-            Err(e) => failed.push(format!("{name} ({e})")),
-        }
-    }
 
     // By name rather than by reference: a branch pointing at a missing object
     // still has a log worth showing
@@ -337,6 +372,25 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
     for reference in repo.references()?.flatten() {
         if let Ok(name) = reference.name() {
             names.push(name.to_string());
+        }
+    }
+    let renames = RenameIndex::build(repo, &names);
+
+    // Deduplicate a local branch's log only against HEAD movements recorded
+    // while that exact branch was checked out, so sibling branches and remote
+    // tracking refs making the same movement in the same second are kept.
+    let mut head_movements: HashSet<BranchMovement> = head_branch_movements(repo, &renames);
+
+    for other in other_worktrees(repo, &mut failed) {
+        let name = worktree_name(&other).unwrap_or_else(|| "worktree".to_string());
+        // Folder names can repeat, administrative directories cannot
+        let scope = format!("{}:", other.path().display());
+        match log_entries(&other, "HEAD", "HEAD", TimelineSource::Reflog, &scope) {
+            Ok(found) => {
+                head_movements.extend(head_branch_movements(&other, &renames));
+                entries.extend(found);
+            }
+            Err(e) => failed.push(format!("{name} ({e})")),
         }
     }
     for name in &names {
