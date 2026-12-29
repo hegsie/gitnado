@@ -772,6 +772,82 @@ fn azure_superseded_iteration_failure_is_ignored_while_pr_wide_is_kept() {
 }
 
 #[tokio::test]
+async fn malformed_bitbucket_repos_and_azure_iterations_surface_warnings() {
+    let _guard = no_policy();
+    // Bitbucket: workspace repository listing returns {} (missing /values) -> errors instead of silent empty
+    let bb_server = MockHttp::start(vec![
+        ("GET /user", vec![(200, json!({ "uuid": "{u}" }))]),
+        (
+            "GET /workspaces?role=member&pagelen=100",
+            vec![(200, json!({ "values": [{ "slug": "acme" }] }))],
+        ),
+        (
+            "GET /repositories/acme?role=member&sort=-updated_on&pagelen=100",
+            vec![(200, json!({}))],
+        ),
+    ]);
+    let bb_err = api("Bitbucket", &bb_server)
+        .bitbucket_reviews(&["acme".into()], "{u}")
+        .await
+        .unwrap_err();
+    assert!(
+        bb_err.to_string().contains("unexpected response"),
+        "{bb_err}"
+    );
+
+    // Azure DevOps: /iterations returns {} (missing /value) -> emits warning and excludes unverified iteration failures
+    let pr = azure_pr(5, 0);
+    let ado_server = MockHttp::start(vec![
+        (
+            "GET /org/_apis/connectionData",
+            vec![(200, json!({ "authenticatedUser": { "id": "me" } }))],
+        ),
+        (
+            "GET /org/_apis/projects",
+            vec![(200, json!({ "value": [{ "id": "p1" }] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.reviewerId=me",
+            vec![(200, json!({ "value": [] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.creatorId=me",
+            vec![(200, json!({ "value": [pr] }))],
+        ),
+        (
+            "GET /org/p1/_apis/policy/evaluations",
+            vec![(200, json!({ "value": [] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/5/statuses",
+            vec![(
+                200,
+                json!({ "value": [
+                    { "id": 1, "iterationId": 1, "state": "failed", "context": { "name": "iter-ci" } },
+                    { "id": 2, "state": "failed", "context": { "name": "pr-wide" } }
+                ] }),
+            )],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/5/iterations",
+            vec![(200, json!({}))],
+        ),
+    ]);
+    let found = api("Azure DevOps", &ado_server).azure("org").await.unwrap();
+    assert_eq!(numbers(&found), [5]);
+    let check_names: Vec<_> = found.items[0]
+        .failing_checks
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(check_names, vec!["pr-wide"]);
+    assert!(found
+        .warnings
+        .iter()
+        .any(|w| w.contains("PR iterations could not be read")));
+}
+
+#[tokio::test]
 async fn offline_mode_refuses_every_provider() {
     let _guard = test_support::offline();
     // Built at run time: static analysis flags a literal token, tests included

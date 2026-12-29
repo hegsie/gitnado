@@ -837,3 +837,39 @@ async fn azure_203_signin_page_is_blocked_immediately_without_polling() {
     // Must not have polled ADO_PR again after the 203 response
     assert_eq!(server.requests(ADO_PR).len(), 1);
 }
+
+#[tokio::test]
+async fn empty_live_target_sha_fails_closed_for_bitbucket_and_azure() {
+    let _guard = no_policy();
+    // Bitbucket: live branch lookup returns empty hash -> fails closed, never POSTs merge
+    let bb_server = MockHttp::start(vec![
+        (BB_PR, vec![(200, bitbucket_pr(json!({})))]),
+        (
+            "GET /repositories/acme/app/refs/branches/main",
+            vec![(200, json!({ "target": { "hash": "" } }))],
+        ),
+    ]);
+    assert!(bitbucket(&bb_server)
+        .merge(7, &expected(), "merge_commit")
+        .await
+        .is_err());
+    assert!(bb_server.requests(BB_MERGE).is_empty());
+
+    // Azure DevOps: live ref lookup returns empty objectId -> fails closed, never PATCHes merge
+    let ado_server = MockHttp::start(vec![
+        (ADO_PR, vec![(200, azure_pr(json!({})))]),
+        (ADO_POLICY, vec![(200, json!({ "value": [] }))]),
+        (
+            "GET /org/proj/_apis/git/repositories/app/refs",
+            vec![(
+                200,
+                json!({ "value": [{ "name": "refs/heads/main", "objectId": "" }] }),
+            )],
+        ),
+    ]);
+    assert!(azure(&ado_server)
+        .merge(7, &expected(), "noFastForward")
+        .await
+        .is_err());
+    assert!(ado_server.requests(ADO_MERGE).is_empty());
+}

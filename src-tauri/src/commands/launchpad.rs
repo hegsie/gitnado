@@ -668,7 +668,14 @@ impl Api {
                 "{}/repositories/{workspace}?role=member&sort=-updated_on&pagelen={PER_PAGE}",
                 self.base
             );
-            self.get(&url).await
+            let body = self.get(&url).await?;
+            if body.pointer("/values").and_then(Value::as_array).is_none() {
+                return Err(GitnadoError::OperationFailed(format!(
+                    "{} returned an unexpected response",
+                    self.label
+                )));
+            }
+            Ok(body)
         }))
         .await;
         if !workspaces.is_empty() && listings.iter().all(Result::is_err) {
@@ -992,11 +999,20 @@ impl Api {
         let mut failing = Vec::new();
         let mut warnings = Vec::new();
         let current_iteration = match iterations {
-            Ok(body) => items(&body, "/value")
-                .iter()
-                .filter_map(|i| i["id"].as_u64())
-                .filter(|&id| id > 0)
-                .max(),
+            Ok(body) => match body.pointer("/value").and_then(Value::as_array) {
+                Some(list) => list
+                    .iter()
+                    .filter_map(|i| i["id"].as_u64())
+                    .filter(|&id| id > 0)
+                    .max(),
+                None => {
+                    warnings.push(format!(
+                        "PR iterations could not be read: {} returned an unexpected response",
+                        self.label
+                    ));
+                    None
+                }
+            },
             Err(e) => {
                 warnings.push(format!("PR iterations could not be read: {e}"));
                 None

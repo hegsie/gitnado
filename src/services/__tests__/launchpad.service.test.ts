@@ -82,7 +82,7 @@ describe('launchpad.service', () => {
     expect(sources[2].label).to.include('git.corp.test');
   });
 
-  it('isolates legacy keyring errors so healthy accounts still load', async () => {
+  it('isolates legacy keyring errors when healthy accounts exist, but rethrows when no accounts exist', async () => {
     handlers.get_keyring_token = () => {
       throw new Error('keyring locked');
     };
@@ -91,6 +91,18 @@ describe('launchpad.service', () => {
     });
     const sources = await listLaunchpadSources();
     expect(sources.map((s) => s.id)).to.deep.equal(['gl']);
+
+    unifiedProfileStore.setState({ accounts: [] });
+    handlers.get_unified_profiles_config = () => ({
+      version: 3, profiles: [], accounts: [], repositoryAssignments: {},
+    });
+    let threw = false;
+    try {
+      await listLaunchpadSources();
+    } catch (e) {
+      threw = String(e).includes('keyring locked');
+    }
+    expect(threw).to.equal(true);
   });
 
   it('uses a GitHub token from before accounts existed', async () => {

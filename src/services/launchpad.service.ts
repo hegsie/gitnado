@@ -80,8 +80,8 @@ export async function listLaunchpadSources(): Promise<LaunchpadSource[]> {
       if (await credentialService.GitHubCredentials.getToken()) {
         sources.push({ id: 'github-legacy', provider: 'github', label: 'GitHub', account: null });
       }
-    } catch {
-      // Legacy keyring lookup failure must not prevent configured accounts from loading
+    } catch (e) {
+      if (sources.length === 0) throw e;
     }
   }
   return sources;

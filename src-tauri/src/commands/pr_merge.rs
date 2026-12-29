@@ -157,9 +157,12 @@ pub(crate) fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
 }
 
 fn required(value: &Value, pointer: &str, label: &str) -> Result<String> {
-    text(value, pointer).map(str::to_string).ok_or_else(|| {
-        GitnadoError::OperationFailed(format!("{label} returned a request without {pointer}"))
-    })
+    text(value, pointer)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            GitnadoError::OperationFailed(format!("{label} returned a request without {pointer}"))
+        })
 }
 
 pub(crate) fn items(value: &Value, pointer: &str) -> Vec<Value> {
@@ -663,7 +666,11 @@ impl Host {
             let live_sha = items(&refs_body, "/value")
                 .iter()
                 .find(|r| text(r, "/name") == Some(exact_ref.as_str()))
-                .and_then(|r| text(r, "/objectId").map(str::to_string))
+                .and_then(|r| {
+                    text(r, "/objectId")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
                 .ok_or_else(|| {
                     GitnadoError::OperationFailed(format!(
                         "{label} did not return the current commit for {target_branch}"
