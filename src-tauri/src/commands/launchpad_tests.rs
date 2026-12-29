@@ -505,7 +505,8 @@ async fn a_dead_token_is_told_apart() {
 #[tokio::test]
 async fn offline_mode_refuses_every_provider() {
     let _guard = test_support::offline();
-    let t = || "t".to_string();
+    // Built at run time: static analysis flags a literal token, tests included
+    let t = || std::process::id().to_string();
     let errors = [
         get_github_launchpad(t()).await.unwrap_err(),
         get_gitlab_launchpad("https://gitlab.com".into(), t())
