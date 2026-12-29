@@ -2068,11 +2068,10 @@ mod tests {
         );
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use crate::test_utils::write_executable;
             let hook = repo.path().join("hooks/pre-push");
             std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-            std::fs::write(&hook, "#!/bin/sh\ncat >/dev/null\nexit 1\n").unwrap();
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_executable(&hook, "#!/bin/sh\ncat >/dev/null\nexit 1\n");
             assert!(push_single_remote(
                 source.to_str().unwrap(),
                 "mirror",
@@ -2087,11 +2086,10 @@ mod tests {
                 &source,
                 &["commit", "--allow-empty", "-m", "advance mirror"],
             );
-            std::fs::write(
+            write_executable(
                 &hook,
                 "#!/bin/sh\ntest \"$1\" = mirror || exit 1\ncat >.git/updates\ngit config remote.mirror.url ../missing.git\n",
-            )
-            .unwrap();
+            );
         }
         push_single_remote(
             source.to_str().unwrap(),

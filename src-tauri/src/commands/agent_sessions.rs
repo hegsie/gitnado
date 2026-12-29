@@ -565,7 +565,9 @@ mod tests {
         let t = TestRepo::with_initial_commit();
         let bin_dir = tempfile::TempDir::new().unwrap();
         let fake = bin_dir.path().join("claude");
-        std::fs::copy("/bin/sleep", &fake).unwrap();
+        // A link, not a copy: a sibling test can fork while a copy is open for
+        // writing, and the exec below then fails with "Text file busy".
+        std::os::unix::fs::symlink("/bin/sleep", &fake).unwrap();
         let mut child = std::process::Command::new(&fake)
             .arg("30")
             .current_dir(&t.path)
