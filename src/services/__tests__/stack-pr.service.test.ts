@@ -33,6 +33,11 @@ const BITBUCKET: PullRequestProviderTarget = {
   itemNounTitle: 'Pull Requests', repoLabel: 'ws/gitnado',
   bitbucket: { workspace: 'ws', repoSlug: 'gitnado' } as PullRequestProviderTarget['bitbucket'],
 };
+const ADO: PullRequestProviderTarget = {
+  provider: 'azure-devops', providerName: 'Azure DevOps', itemNoun: 'pull request', itemNounPlural: 'pull requests',
+  itemNounTitle: 'Pull Requests', repoLabel: 'org/proj/repo',
+  ado: { organization: 'org', project: 'proj', repository: 'repo' } as PullRequestProviderTarget['ado'],
+};
 
 const entry = (name: string, parent: string, depth: number, parentMissing = false) => ({
   name, parent, depth, ahead: 1, behind: 0, isHead: false, parentMissing,
@@ -337,11 +342,6 @@ describe('stack pull requests', () => {
   });
 
   it('paginates through multiple pages of open pull requests on GitLab, Bitbucket, and Azure DevOps', async () => {
-    const ADO: PullRequestProviderTarget = {
-      provider: 'azure-devops', providerName: 'Azure DevOps', itemNoun: 'pull request', itemNounPlural: 'pull requests',
-      itemNounTitle: 'Pull Requests', repoLabel: 'org/proj/repo',
-      ado: { organization: 'org', project: 'proj', repository: 'repo' } as PullRequestProviderTarget['ado'],
-    };
     const BITBUCKET: PullRequestProviderTarget = {
       provider: 'bitbucket', providerName: 'Bitbucket', itemNoun: 'pull request', itemNounPlural: 'pull requests',
       itemNounTitle: 'Pull Requests', repoLabel: 'ws/slug',
@@ -762,6 +762,25 @@ describe('stack pull requests', () => {
         ['feat-b', 'create'],
         ['feat-c', 'create'],
       ]);
+    });
+
+    it('asks every provider for the closed requests of that one branch', async () => {
+      for (const [target, command] of [
+        [GITHUB, 'list_pull_requests'],
+        [GITLAB, 'list_gitlab_merge_requests'],
+        [BITBUCKET, 'list_bitbucket_pull_requests'],
+        [ADO, 'list_ado_pull_requests'],
+      ] as const) {
+        const branchesAsked: unknown[] = [];
+        mockInvoke = async (name, raw) => {
+          if (name === command) branchesAsked.push((raw as Record<string, unknown>).sourceBranch);
+          return [];
+        };
+        const plan = await planStackPullRequests(STACK, BRANCHES, target, 'tok');
+        expect(plan.success, command).to.equal(true);
+        // The open requests are listed as a whole, the closed ones per branch
+        expect(branchesAsked, command).to.deep.equal([undefined, 'feat-a']);
+      }
     });
 
     it('stops rather than guess when the merged requests cannot be read', async () => {
