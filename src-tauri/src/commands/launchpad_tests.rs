@@ -627,6 +627,86 @@ async fn gitlab_reviewer_rate_limit_emits_warning_while_keeping_review() {
 }
 
 #[tokio::test]
+async fn gitlab_reviewer_429_mentioning_404_still_emits_warning() {
+    let _guard = no_policy();
+    let mr = json!({
+        "iid": 10,
+        "title": "MR 10",
+        "web_url": "https://gitlab.example/g/r/-/merge_requests/10",
+        "references": { "full": "g/r!10" },
+        "author": { "id": 2, "username": "bob" },
+        "draft": false,
+        "updated_at": "2026-01-01T00:00:00Z",
+        "project_id": 7,
+    });
+    let server = MockHttp::start(vec![
+        ("GET /api/v4/user", vec![(200, json!({ "id": 1 }))]),
+        (
+            "GET /api/v4/merge_requests?state=opened&scope=all&reviewer_id=1",
+            vec![(200, json!([mr]))],
+        ),
+        (
+            "GET /api/v4/projects/7/merge_requests/10/reviewers",
+            vec![(429, json!({ "message": "retry after 404 seconds" }))],
+        ),
+        (
+            "GET /api/v4/merge_requests?state=opened&scope=created_by_me",
+            vec![(200, json!([]))],
+        ),
+    ]);
+    let found = api("GitLab", &server).gitlab_reviews().await.unwrap();
+    assert_eq!(numbers(&found), [10]);
+    assert!(
+        found
+            .warnings
+            .iter()
+            .any(|w| w.contains("Reviewer status not read (1)")),
+        "expected warning despite '404' in 429 body: {:?}",
+        found.warnings
+    );
+}
+
+#[tokio::test]
+async fn invalid_json_on_http_200_emits_warning_instead_of_silent_empty() {
+    use std::io::{BufRead, BufReader, Write};
+    let _guard = no_policy();
+    let listener =
+        std::net::TcpListener::bind(("127.0.0.1", crate::test_utils::reserve_test_port())).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let Ok(mut stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                    break;
+                }
+            }
+            let body = "{truncated-json";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    let client = Api {
+        label: "GitHub",
+        base,
+        auth: provider_http::Auth::GitHub("tok".into()),
+    };
+    let err = client.github().await.unwrap_err();
+    assert!(
+        err.to_string().contains("Invalid JSON"),
+        "expected Invalid JSON error, got: {err}"
+    );
+}
+
+#[tokio::test]
 async fn offline_mode_refuses_every_provider() {
     let _guard = test_support::offline();
     // Built at run time: static analysis flags a literal token, tests included

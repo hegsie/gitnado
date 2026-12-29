@@ -529,17 +529,70 @@ describe('stack pull requests', () => {
       ]);
     });
 
-    it('excludes cross-repository fork PRs when matching stack branches', async () => {
+    it('excludes cross-repository fork PRs (open and merged) across all four providers', async () => {
+      // GitHub open + merged fork PRs
       const forkPr = { ...ghPr(99, 'feat-a', 'main'), isCrossRepository: true };
       const ownPr = { ...ghPr(11, 'feat-a', 'main'), isCrossRepository: false };
       mockInvoke = listing([forkPr, ownPr], []);
       const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
       expect(plan[0].existing?.number).to.equal(11);
 
-      mockInvoke = listing([forkPr], []);
+      const mergedForkPr = { ...ghPr(88, 'feat-a', 'main'), state: 'closed', mergedAt: '2026-01-01', headSha: 'feat-a-oid', isCrossRepository: true };
+      mockInvoke = listing([forkPr], [mergedForkPr]);
       const withoutOwn = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
       expect(withoutOwn[0].action).to.equal('create');
       expect(withoutOwn[0].existing).to.be.undefined;
+
+      // GitLab fork MR excluded
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command === 'list_gitlab_merge_requests' && args.state === 'opened') {
+          return [{
+            iid: 77, title: 'Fork A', sourceBranch: 'feat-a', targetBranch: 'main',
+            webUrl: 'https://gl/77', draft: false, author: { username: 'forker' },
+            mergeStatus: 'can_be_merged', isCrossRepository: true,
+          }];
+        }
+        return [];
+      };
+      const glPlan = (await planStackPullRequests(STACK, BRANCHES, GITLAB, 'tok')).data!;
+      expect(glPlan[0].action).to.equal('create');
+      expect(glPlan[0].existing).to.be.undefined;
+
+      // Bitbucket fork PR excluded
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command === 'list_bitbucket_pull_requests' && args.state === 'OPEN') {
+          return [{
+            id: 77, title: 'Fork A', sourceBranch: 'feat-a', destinationBranch: 'main',
+            url: 'https://bb/77', author: { username: 'forker' }, isCrossRepository: true,
+          }];
+        }
+        return [];
+      };
+      const bbPlan = (await planStackPullRequests(STACK, BRANCHES, BITBUCKET, 'tok')).data!;
+      expect(bbPlan[0].action).to.equal('create');
+      expect(bbPlan[0].existing).to.be.undefined;
+
+      // Azure DevOps fork PR excluded
+      const ADO: PullRequestProviderTarget = {
+        provider: 'azure-devops', providerName: 'Azure DevOps', itemNoun: 'pull request',
+        itemNounPlural: 'pull requests', itemNounTitle: 'Pull Requests', repoLabel: 'org/proj/app',
+        ado: { organization: 'org', project: 'proj', repository: 'app' } as PullRequestProviderTarget['ado'],
+      };
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command === 'list_ado_pull_requests' && args.status === 'active') {
+          return [{
+            pullRequestId: 77, title: 'Fork A', sourceRefName: 'refs/heads/feat-a', targetRefName: 'refs/heads/main',
+            url: 'https://ado/77', isDraft: false, createdBy: { displayName: 'forker' }, isCrossRepository: true,
+          }];
+        }
+        return [];
+      };
+      const adoPlan = (await planStackPullRequests(STACK, BRANCHES, ADO, 'tok')).data!;
+      expect(adoPlan[0].action).to.equal('create');
+      expect(adoPlan[0].existing).to.be.undefined;
     });
   });
 });

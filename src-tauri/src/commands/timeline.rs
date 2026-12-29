@@ -147,6 +147,7 @@ fn undo_entries(repo: &Repository) -> Result<Listing> {
 /// The same movement recorded in two logs: Git writes one line to HEAD's log
 /// and one to the branch's when it moves the branch that is checked out.
 type Movement = (String, Option<String>, Option<i64>, String);
+type BranchMovement = (String, Movement);
 
 fn movement(entry: &TimelineEntry) -> Movement {
     (
@@ -155,6 +156,59 @@ fn movement(entry: &TimelineEntry) -> Movement {
         entry.timestamp,
         entry.title.clone(),
     )
+}
+
+fn looks_like_full_oid(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Walk a worktree's HEAD reflog from newest to oldest, tracking which local
+/// branch HEAD was attached to at each entry so branch reflog deduplication
+/// only suppresses the checked-out branch's mirror line.
+fn head_branch_movements(repo: &Repository) -> HashSet<BranchMovement> {
+    let mut found = HashSet::new();
+    let Ok(true) = repo.reference_has_log("HEAD") else {
+        return found;
+    };
+    let Ok(reflog) = repo.reflog("HEAD") else {
+        return found;
+    };
+    let mut active_branch = repo
+        .find_reference("HEAD")
+        .ok()
+        .and_then(|r| r.symbolic_target().ok().flatten().map(str::to_string))
+        .and_then(|t| t.strip_prefix("refs/heads/").map(str::to_string));
+
+    for entry in reflog.iter() {
+        let message = entry.message().ok().flatten().unwrap_or("");
+        let new = entry.id_new().to_string();
+        let title = if message.is_empty() {
+            format!("Moved to {}", short(&new))
+        } else {
+            parse_reflog_action(message).1
+        };
+        let mv: Movement = (
+            new,
+            Some(entry.id_old())
+                .filter(|oid| !oid.is_zero())
+                .map(|oid| oid.to_string()),
+            Some(entry.committer().when().seconds()),
+            title,
+        );
+        if let Some(branch) = &active_branch {
+            found.insert((branch.clone(), mv));
+        }
+        if let Some(rest) = message.strip_prefix("checkout: moving from ") {
+            if let Some((from, _to)) = rest.split_once(" to ") {
+                active_branch = if looks_like_full_oid(from) {
+                    None
+                } else {
+                    Some(from.to_string())
+                };
+            }
+        }
+    }
+    found
 }
 
 /// Every other worktree of this repository, the main one included.
@@ -190,12 +244,10 @@ fn other_worktrees(repo: &Repository, failed: &mut Vec<String>) -> Vec<Repositor
 fn reflog_entries(repo: &Repository) -> Result<Listing> {
     let mut failed = Vec::new();
     let mut entries = Vec::new();
-    // Only deduplicate a branch's log against HEAD movements (this worktree's
-    // HEAD in Undo and other worktrees' HEADs) so two distinct branches or
-    // worktrees that make the same move in the same second are both kept.
-    let mut head_movements: HashSet<Movement> = undo_entries(repo)
-        .map(|(own, _)| own.iter().map(movement).collect())
-        .unwrap_or_default();
+    // Deduplicate a local branch's log only against HEAD movements recorded
+    // while that exact branch was checked out, so sibling branches and remote
+    // tracking refs making the same movement in the same second are kept.
+    let mut head_movements: HashSet<BranchMovement> = head_branch_movements(repo);
 
     for other in other_worktrees(repo, &mut failed) {
         let name = worktree_name(&other).unwrap_or_else(|| "worktree".to_string());
@@ -203,10 +255,8 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
         let scope = format!("{}:", other.path().display());
         match log_entries(&other, "HEAD", "HEAD", TimelineSource::Reflog, &scope) {
             Ok(found) => {
-                for entry in found {
-                    head_movements.insert(movement(&entry));
-                    entries.push(entry);
-                }
+                head_movements.extend(head_branch_movements(&other));
+                entries.extend(found);
             }
             Err(e) => failed.push(format!("{name} ({e})")),
         }
@@ -221,16 +271,19 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
         }
     }
     for name in &names {
-        let Some(label) = name
-            .strip_prefix("refs/heads/")
-            .or_else(|| name.strip_prefix("refs/remotes/"))
-        else {
+        let (label, is_local_branch) = if let Some(b) = name.strip_prefix("refs/heads/") {
+            (b, true)
+        } else if let Some(r) = name.strip_prefix("refs/remotes/") {
+            (r, false)
+        } else {
             continue;
         };
         match log_entries(repo, name, label, TimelineSource::Reflog, "") {
             Ok(found) => {
                 for entry in found {
-                    if !head_movements.contains(&movement(&entry)) {
+                    if !is_local_branch
+                        || !head_movements.contains(&(label.to_string(), movement(&entry)))
+                    {
                         entries.push(entry);
                     }
                 }

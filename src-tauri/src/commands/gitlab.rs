@@ -142,6 +142,8 @@ pub struct GitLabMergeRequest {
     pub web_url: String,
     pub merge_status: String,
     pub head_sha: Option<String>,
+    #[serde(default)]
+    pub is_cross_repository: bool,
 }
 
 /// Create merge request input
@@ -484,6 +486,10 @@ pub async fn list_gitlab_merge_requests(
         merge_status: String,
         #[serde(default)]
         sha: Option<String>,
+        #[serde(default)]
+        source_project_id: Option<u64>,
+        #[serde(default)]
+        target_project_id: Option<u64>,
     }
 
     #[derive(Deserialize)]
@@ -501,25 +507,33 @@ pub async fn list_gitlab_merge_requests(
 
     Ok(mrs
         .into_iter()
-        .map(|mr| GitLabMergeRequest {
-            iid: mr.iid,
-            title: mr.title,
-            description: mr.description,
-            state: mr.state,
-            author: GitLabUser {
-                id: mr.author.id,
-                username: mr.author.username,
-                name: mr.author.name,
-                avatar_url: mr.author.avatar_url,
-                web_url: mr.author.web_url,
-            },
-            created_at: mr.created_at,
-            source_branch: mr.source_branch,
-            target_branch: mr.target_branch,
-            draft: mr.draft,
-            web_url: mr.web_url,
-            merge_status: mr.merge_status,
-            head_sha: mr.sha,
+        .map(|mr| {
+            let is_cross_repository = match (mr.source_project_id, mr.target_project_id) {
+                (Some(src), Some(dst)) => src != dst,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            GitLabMergeRequest {
+                iid: mr.iid,
+                title: mr.title,
+                description: mr.description,
+                state: mr.state,
+                author: GitLabUser {
+                    id: mr.author.id,
+                    username: mr.author.username,
+                    name: mr.author.name,
+                    avatar_url: mr.author.avatar_url,
+                    web_url: mr.author.web_url,
+                },
+                created_at: mr.created_at,
+                source_branch: mr.source_branch,
+                target_branch: mr.target_branch,
+                draft: mr.draft,
+                web_url: mr.web_url,
+                merge_status: mr.merge_status,
+                head_sha: mr.sha,
+                is_cross_repository,
+            }
         })
         .collect())
 }
@@ -600,6 +614,7 @@ pub async fn get_gitlab_merge_request(
         web_url: mr.web_url,
         merge_status: mr.merge_status,
         head_sha: mr.sha,
+        is_cross_repository: false,
     })
 }
 
@@ -700,6 +715,7 @@ pub async fn create_gitlab_merge_request(
         web_url: mr.web_url,
         merge_status: mr.merge_status,
         head_sha: mr.sha,
+        is_cross_repository: false,
     })
 }
 
@@ -1975,6 +1991,7 @@ mod tests {
             web_url: "https://gitlab.com/user/repo/-/merge_requests/42".to_string(),
             merge_status: "can_be_merged".to_string(),
             head_sha: Some("deadbeef".to_string()),
+            is_cross_repository: false,
         };
 
         assert_eq!(mr.iid, 42);

@@ -122,9 +122,11 @@ fn ids(info: &PullRequestMergeInfo) -> Vec<&str> {
 
 const GH_PR: &str = "GET /repos/octo/app/pulls/7";
 const GH_REPO: &str = "GET /repos/octo/app";
+const GH_BASE_REF: &str = "GET /repos/octo/app/git/ref/heads/";
 const GH_MERGE: &str = "PUT /repos/octo/app/pulls/7/merge";
 const GL_MR: &str = "GET /api/v4/projects/group%2Fapp/merge_requests/7";
 const GL_PROJECT: &str = "GET /api/v4/projects/group%2Fapp";
+const GL_BASE_BRANCH: &str = "GET /api/v4/projects/group%2Fapp/repository/branches/";
 const GL_MERGE: &str = "PUT /api/v4/projects/group%2Fapp/merge_requests/7/merge";
 const BB_PR: &str = "GET /repositories/ws/app/pullrequests/7";
 const BB_STATUSES: &str = "GET /repositories/ws/app/pullrequests/7/statuses";
@@ -147,6 +149,10 @@ async fn github_info_names_the_methods_and_what_blocks_the_merge() {
                 200,
                 json!({ "allow_merge_commit": false, "permissions": { "push": false } }),
             )],
+        ),
+        (
+            GH_BASE_REF,
+            vec![(200, json!({ "object": { "sha": "base1" } }))],
         ),
         (
             "GET /repos/octo/app/commits/head1/check-runs",
@@ -192,12 +198,20 @@ async fn github_waits_for_mergeability_and_says_so_when_it_never_comes() {
             vec![(200, unknown.clone()), (200, github_pr(json!({})))],
         ),
         (GH_REPO, vec![(200, json!({}))]),
+        (
+            GH_BASE_REF,
+            vec![(200, json!({ "object": { "sha": "base1" } }))],
+        ),
     ]);
     assert!(github(&server).info(7).await.unwrap().blockers.is_empty());
 
     let server = MockHttp::start(vec![
         (GH_PR, vec![(200, unknown)]),
         (GH_REPO, vec![(200, json!({}))]),
+        (
+            GH_BASE_REF,
+            vec![(200, json!({ "object": { "sha": "base1" } }))],
+        ),
     ]);
     let info = github(&server).info(7).await.unwrap();
     assert!(
@@ -213,6 +227,10 @@ async fn github_merges_the_confirmed_head_with_the_chosen_method() {
     let server = MockHttp::start(vec![
         (GH_PR, vec![(200, github_pr(json!({})))]),
         (GH_REPO, vec![(200, json!({}))]),
+        (
+            GH_BASE_REF,
+            vec![(200, json!({ "object": { "sha": "base1" } }))],
+        ),
         (GH_MERGE, vec![(200, json!({ "sha": "m", "merged": true }))]),
     ]);
     let result = github(&server)
@@ -244,6 +262,10 @@ async fn a_request_that_changed_since_it_was_confirmed_is_not_merged() {
         let server = MockHttp::start(vec![
             (GH_PR, vec![(200, github_pr(change))]),
             (GH_REPO, vec![(200, json!({}))]),
+            (
+                GH_BASE_REF,
+                vec![(200, json!({ "object": { "sha": "base1" } }))],
+            ),
         ]);
         let result = github(&server)
             .merge(7, &expected(), "merge")
@@ -272,6 +294,10 @@ async fn blocked_closed_and_disallowed_merges_are_never_sent() {
         let server = MockHttp::start(vec![
             (GH_PR, vec![(200, github_pr(change))]),
             (GH_REPO, vec![(200, repo.clone())]),
+            (
+                GH_BASE_REF,
+                vec![(200, json!({ "object": { "sha": "base1" } }))],
+            ),
         ]);
         let result = github(&server).merge(7, &expected(), method).await.unwrap();
         assert_eq!(result.status, MergeStatus::Blocked);
@@ -300,6 +326,10 @@ async fn a_lost_answer_is_looked_up_instead_of_guessed() {
     let server = MockHttp::start(vec![
         (GH_PR, vec![(200, github_pr(json!({}))), (200, merged)]),
         (GH_REPO, vec![(200, json!({}))]),
+        (
+            GH_BASE_REF,
+            vec![(200, json!({ "object": { "sha": "base1" } }))],
+        ),
         (GH_MERGE, vec![(0, Value::Null)]),
     ]);
     let result = github(&server)
@@ -311,6 +341,10 @@ async fn a_lost_answer_is_looked_up_instead_of_guessed() {
     let server = MockHttp::start(vec![
         (GH_PR, vec![(200, github_pr(json!({})))]),
         (GH_REPO, vec![(200, json!({}))]),
+        (
+            GH_BASE_REF,
+            vec![(200, json!({ "object": { "sha": "base1" } }))],
+        ),
         (GH_MERGE, vec![(502, Value::Null)]),
     ]);
     let result = github(&server)
@@ -339,6 +373,10 @@ async fn a_refusal_from_the_provider_keeps_its_own_words() {
         let server = MockHttp::start(vec![
             (GH_PR, vec![(200, github_pr(json!({})))]),
             (GH_REPO, vec![(200, json!({}))]),
+            (
+                GH_BASE_REF,
+                vec![(200, json!({ "object": { "sha": "base1" } }))],
+            ),
             (GH_MERGE, vec![(code, json!({ "message": message }))]),
         ]);
         let result = github(&server)
@@ -357,6 +395,10 @@ async fn gitlab_follows_the_project_and_sends_the_head() {
     let server = MockHttp::start(vec![
         (GL_MR, vec![(200, gitlab_mr(json!({ "squash": true })))]),
         (GL_PROJECT, vec![(200, project)]),
+        (
+            GL_BASE_BRANCH,
+            vec![(200, json!({ "commit": { "id": "base1" } }))],
+        ),
         (GL_MERGE, vec![(200, json!({ "state": "merged" }))]),
     ]);
     let info = gitlab(&server).info(7).await.unwrap();
@@ -389,6 +431,10 @@ async fn gitlab_reports_missing_approvals_permissions_and_merge_trains() {
                 200,
                 json!({ "squash_option": "never", "merge_trains_enabled": true }),
             )],
+        ),
+        (
+            GL_BASE_BRANCH,
+            vec![(200, json!({ "commit": { "id": "base1" } }))],
         ),
     ]);
     let info = gitlab(&server).info(7).await.unwrap();
@@ -558,7 +604,7 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
     let bb_old_base = "111111111111";
     let bb_new_base = "222222222222";
 
-    // GitHub
+    // GitHub: PR payload stays unchanged while live target branch tip advances
     let gh_server = MockHttp::start(vec![
         (
             GH_PR,
@@ -566,11 +612,15 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
                 200,
                 github_pr(json!({
                     "head": { "ref": "feat-a", "sha": full_head },
-                    "base": { "ref": "main", "sha": new_base },
+                    "base": { "ref": "main", "sha": old_base },
                 })),
             )],
         ),
         (GH_REPO, vec![(200, json!({ "allow_merge_commit": true }))]),
+        (
+            GH_BASE_REF,
+            vec![(200, json!({ "object": { "sha": new_base } }))],
+        ),
     ]);
     let res = github(&gh_server)
         .merge(
@@ -589,7 +639,7 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
     assert!(res.messages[0].contains("main"));
     assert!(gh_server.requests(GH_MERGE).is_empty());
 
-    // GitLab
+    // GitLab: MR diff_refs stays unchanged while live target branch tip advances
     let gl_server = MockHttp::start(vec![
         (
             GL_MR,
@@ -597,11 +647,15 @@ async fn stale_target_base_sha_stops_merge_for_all_providers() {
                 200,
                 gitlab_mr(json!({
                     "sha": full_head,
-                    "diff_refs": { "base_sha": new_base },
+                    "diff_refs": { "base_sha": old_base },
                 })),
             )],
         ),
         (GL_PROJECT, vec![(200, json!({ "merge_method": "merge" }))]),
+        (
+            GL_BASE_BRANCH,
+            vec![(200, json!({ "commit": { "id": new_base } }))],
+        ),
     ]);
     let res = gitlab(&gl_server)
         .merge(

@@ -140,8 +140,34 @@ pub async fn send_json(
     };
     let status = response.status();
     let headers = response.headers().clone();
-    let body = response.text().await.unwrap_or_default();
-    let body = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    let raw = match response.text().await {
+        Ok(text) => text,
+        Err(e)
+            if status.is_success()
+                && status != reqwest::StatusCode::NON_AUTHORITATIVE_INFORMATION =>
+        {
+            return Err(GitnadoError::OperationFailed(format!(
+                "Could not read response from {label}: {e}"
+            )));
+        }
+        Err(_) => String::new(),
+    };
+    let body = if raw.trim().is_empty() {
+        serde_json::Value::Null
+    } else {
+        match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e)
+                if status.is_success()
+                    && status != reqwest::StatusCode::NON_AUTHORITATIVE_INFORMATION =>
+            {
+                return Err(GitnadoError::OperationFailed(format!(
+                    "Invalid JSON response from {label}: {e}"
+                )));
+            }
+            Err(_) => serde_json::Value::Null,
+        }
+    };
     Ok((status, headers, body))
 }
 

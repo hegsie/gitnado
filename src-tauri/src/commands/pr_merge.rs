@@ -338,10 +338,21 @@ impl Host {
     ) -> Result<PullRequestMergeInfo> {
         let label = self.label();
         let head_sha = required(request, "/head/sha", label)?;
+        let target_branch = required(request, "/base/ref", label)?;
         let mut blockers = Vec::new();
         let mut warnings = Vec::new();
         let mut methods = Vec::new();
+        let mut base_sha = text(request, "/base/sha").map(str::to_string);
         if state == RequestState::Open {
+            let encoded_base = target_branch
+                .split('/')
+                .map(|seg| urlencoding::encode(seg).into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let base_ref = self
+                .get(&format!("{}/git/ref/heads/{encoded_base}", self.repo_url()))
+                .await?;
+            base_sha = Some(required(&base_ref, "/object/sha", label)?);
             let repository = self.get(&self.repo_url()).await?;
             // Absent for a token that may not see the setting: GitHub then
             // refuses a method the repository does not allow.
@@ -386,9 +397,9 @@ impl Host {
             url: required(request, "/html_url", label)?,
             state,
             source_branch: required(request, "/head/ref", label)?,
-            target_branch: required(request, "/base/ref", label)?,
+            target_branch,
             head_sha,
-            base_sha: text(request, "/base/sha").map(str::to_string),
+            base_sha,
             methods,
             blockers,
             warnings,
@@ -437,10 +448,20 @@ impl Host {
         state: RequestState,
     ) -> Result<PullRequestMergeInfo> {
         let label = self.label();
+        let target_branch = required(request, "/target_branch", label)?;
         let mut blockers = Vec::new();
         let mut warnings = Vec::new();
         let mut methods = Vec::new();
+        let mut base_sha = text(request, "/diff_refs/base_sha").map(str::to_string);
         if state == RequestState::Open {
+            let branch = self
+                .get(&format!(
+                    "{}/repository/branches/{}",
+                    self.repo_url(),
+                    urlencoding::encode(&target_branch)
+                ))
+                .await?;
+            base_sha = Some(required(&branch, "/commit/id", label)?);
             let project = self.get(&self.repo_url()).await?;
             let merge = match text(&project, "/merge_method") {
                 Some("ff") => method("merge", "Fast-forward"),
@@ -482,9 +503,9 @@ impl Host {
             url: required(request, "/web_url", label)?,
             state,
             source_branch: required(request, "/source_branch", label)?,
-            target_branch: required(request, "/target_branch", label)?,
+            target_branch,
             head_sha: required(request, "/sha", label)?,
-            base_sha: text(request, "/diff_refs/base_sha").map(str::to_string),
+            base_sha,
             methods,
             blockers,
             warnings,

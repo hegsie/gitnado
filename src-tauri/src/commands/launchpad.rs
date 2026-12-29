@@ -153,28 +153,44 @@ fn combine(reviews: Result<Launchpad>, mine: Result<Launchpad>) -> Result<Launch
 }
 
 impl Api {
-    async fn call(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Value> {
+    async fn call_with_status(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> std::result::Result<Value, (Option<StatusCode>, GitnadoError)> {
         let (status, headers, body) =
-            provider_http::send_json(self.label, &self.base, &self.auth, method, url, body).await?;
+            provider_http::send_json(self.label, &self.base, &self.auth, method, url, body)
+                .await
+                .map_err(|e| (None, e))?;
         // 203 is Azure DevOps' sign-in page, not an answer.
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::NON_AUTHORITATIVE_INFORMATION
         {
-            return Err(GitnadoError::AuthenticationRequired);
+            return Err((Some(status), GitnadoError::AuthenticationRequired));
         }
         if status.is_success() {
             return Ok(body);
         }
         if let Some(hint) = provider_http::extract_rate_limit_hint(status, &headers) {
-            return Err(GitnadoError::OperationFailed(format!(
-                "{} {hint}",
-                self.label
-            )));
+            return Err((
+                Some(status),
+                GitnadoError::OperationFailed(format!("{} {hint}", self.label)),
+            ));
         }
-        Err(provider_http::map_provider_api_error(
-            self.label,
-            status,
-            &error_message(&body).unwrap_or_default(),
+        Err((
+            Some(status),
+            provider_http::map_provider_api_error(
+                self.label,
+                status,
+                &error_message(&body).unwrap_or_default(),
+            ),
         ))
+    }
+
+    async fn call(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Value> {
+        self.call_with_status(method, url, body)
+            .await
+            .map_err(|(_, e)| e)
     }
 
     async fn get(&self, url: &str) -> Result<Value> {
@@ -432,7 +448,7 @@ impl Api {
         // turn it is has to be looked up
         let waiting = each(requests.iter().map(|request| async {
             let url = format!("{}/reviewers", self.gitlab_request_url(request));
-            match self.get(&url).await {
+            match self.call_with_status(Method::GET, &url, None).await {
                 Ok(reviewers) => (
                     !items(&reviewers, "").iter().any(|r| {
                         r.pointer("/user/id") == Some(&user["id"])
@@ -444,8 +460,8 @@ impl Api {
                     None,
                 ),
                 // Older servers do not have /reviewers (404). Better a review too many.
-                Err(e) if e.to_string().contains("404") => (true, None),
-                Err(e) => (true, Some(e)),
+                Err((Some(StatusCode::NOT_FOUND), _)) => (true, None),
+                Err((_, e)) => (true, Some(e)),
             }
         }))
         .await;

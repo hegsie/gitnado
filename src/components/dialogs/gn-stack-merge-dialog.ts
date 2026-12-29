@@ -217,49 +217,51 @@ export class GnStackMergeDialog extends LitElement {
     this.phase = 'unavailable';
   }
 
-  /** Read the plan and the bottom request again. Changes nothing. */
-  private async load(): Promise<void> {
+  /** Read the plan and the bottom request again. Changes nothing. Returns true if this load completed without being superseded. */
+  private async load(): Promise<boolean> {
     const request = this.request;
-    if (!request) return;
+    if (!request) return false;
     const gen = ++this.generation;
     const { target, stack, branches } = request;
     this.phase = 'loading';
     this.info = null;
     try {
       const token = await getProviderToken(target);
-      if (gen !== this.generation) return;
+      if (gen !== this.generation) return false;
       if (!token) {
         this.unavailable(`Connect a ${target.providerName} account to merge ${target.itemNounPlural}.`);
-        return;
+        return true;
       }
       const plan = await planStackPullRequests(stack, branches, target, token);
-      if (gen !== this.generation) return;
+      if (gen !== this.generation) return false;
       if (!plan.success || !plan.data) {
         this.unavailable(`Could not read ${target.itemNounPlural} from ${target.providerName}: ${plan.error?.message ?? 'Unknown error'}`);
-        return;
+        return true;
       }
       this.steps = plan.data;
       this.bottoms = bottomRequests(stack, plan.data);
       const step = this.attempted ?? this.bottoms.find((s) => s.branch === this.selected) ?? this.bottoms[0];
       if (!step?.existing) {
         this.unavailable(`No open ${target.itemNoun} at the bottom of the stack on ${stack.base}. Use Sync ${target.provider === 'gitlab' ? 'MRs' : 'PRs'} to open one.`);
-        return;
+        return true;
       }
       this.selected = step.branch;
       const info = await getMergeInfoFor(target, token, step.existing.number);
-      if (gen !== this.generation) return;
+      if (gen !== this.generation) return false;
       if (!info.success || !info.data) {
         this.unavailable(`Could not read ${target.itemNoun} ${this.label(step.existing.number)}: ${info.error?.message ?? 'Unknown error'}`);
-        return;
+        return true;
       }
       this.info = info.data;
       if (!info.data.methods.some((m) => m.id === this.method)) {
         this.method = info.data.methods[0]?.id ?? '';
       }
       this.phase = 'confirm';
+      return true;
     } catch (err) {
-      if (gen !== this.generation) return;
+      if (gen !== this.generation) return false;
       this.unavailable(err instanceof Error ? err.message : 'Unknown error');
+      return true;
     }
   }
 
@@ -316,8 +318,8 @@ export class GnStackMergeDialog extends LitElement {
     }
     // Whatever stopped it, what the user confirmed is out of date: read it
     // again and ask again. If the merge did land after all, that read shows it.
-    await this.load();
-    if (!this.open || this.request !== request) return;
+    const reloaded = await this.load();
+    if (!reloaded || !this.isOpen || this.request !== request) return;
     if (this.info?.state === 'merged') return;
     this.refusal = refusal;
     this.refusalTitle = title;

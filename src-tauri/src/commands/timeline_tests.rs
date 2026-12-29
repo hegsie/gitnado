@@ -445,12 +445,19 @@ async fn distinct_branches_with_same_movement_are_both_kept() {
     let commit1 = repo.find_commit(c1).unwrap();
     let commit2 = repo.find_commit(c2).unwrap();
 
-    // Two distinct branches both move from c2 -> c1 with the same message in the same second
+    // Check out branch-a so its movement is recorded on HEAD (Undo) AND branch-a,
+    // while branch-b independently makes the exact same movement in the same second.
     repo.branch("branch-a", &commit2, false).unwrap();
     repo.branch("branch-b", &commit2, false).unwrap();
+    repo.set_head("refs/heads/branch-a").unwrap();
     repo.reference("refs/heads/branch-a", c1, true, "reset: moving to c1")
         .unwrap();
     repo.reference("refs/heads/branch-b", c1, true, "reset: moving to c1")
+        .unwrap();
+    // Mirror the checked-out branch move onto HEAD as git reset does
+    repo.reflog("HEAD")
+        .unwrap()
+        .append(c1, &sig, Some("reset: moving to c1"))
         .unwrap();
     let _ = (&sig, &commit1);
 
@@ -462,6 +469,13 @@ async fn distinct_branches_with_same_movement_are_both_kept() {
         .filter(|e| e.base_oid.as_deref() == Some(c2_hex.as_str()) && e.oid == c1_hex)
         .filter_map(|e| e.ref_name.as_deref())
         .collect();
-    assert!(resets.contains(&"branch-a"), "missing branch-a: {resets:?}");
-    assert!(resets.contains(&"branch-b"), "missing branch-b: {resets:?}");
+    // branch-a's move is already in Undo (HEAD); branch-b's identical move must stay!
+    assert!(
+        !resets.contains(&"branch-a"),
+        "checked-out branch-a should be deduped against HEAD: {resets:?}"
+    );
+    assert!(
+        resets.contains(&"branch-b"),
+        "sibling branch-b must not be dropped when HEAD made the same move: {resets:?}"
+    );
 }

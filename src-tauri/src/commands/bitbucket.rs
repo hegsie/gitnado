@@ -102,6 +102,8 @@ pub struct BitbucketPullRequest {
     pub destination_branch: String,
     pub url: String,
     pub head_sha: Option<String>,
+    #[serde(default)]
+    pub is_cross_repository: bool,
 }
 
 /// Create pull request input
@@ -522,6 +524,13 @@ pub async fn list_bitbucket_pull_requests(
         branch: ApiBranchName,
         #[serde(default)]
         commit: Option<ApiCommit>,
+        #[serde(default)]
+        repository: Option<ApiRepoRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiRepoRef {
+        full_name: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -546,22 +555,40 @@ pub async fn list_bitbucket_pull_requests(
     Ok(data
         .values
         .into_iter()
-        .map(|pr| BitbucketPullRequest {
-            id: pr.id,
-            title: pr.title,
-            description: pr.description,
-            state: pr.state,
-            author: BitbucketUser {
-                uuid: pr.author.uuid,
-                username: pr.author.username.unwrap_or_default(),
-                display_name: pr.author.display_name,
-                avatar_url: pr.author.links.avatar.map(|a| a.href),
-            },
-            created_on: pr.created_on,
-            source_branch: pr.source.branch.name,
-            destination_branch: pr.destination.branch.name,
-            url: pr.links.html.href,
-            head_sha: pr.source.commit.and_then(|c| c.hash),
+        .map(|pr| {
+            let src_repo = pr
+                .source
+                .repository
+                .as_ref()
+                .and_then(|r| r.full_name.as_deref());
+            let dst_repo = pr
+                .destination
+                .repository
+                .as_ref()
+                .and_then(|r| r.full_name.as_deref());
+            let is_cross_repository = match (src_repo, dst_repo) {
+                (Some(s), Some(d)) => !s.eq_ignore_ascii_case(d),
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            BitbucketPullRequest {
+                id: pr.id,
+                title: pr.title,
+                description: pr.description,
+                state: pr.state,
+                author: BitbucketUser {
+                    uuid: pr.author.uuid,
+                    username: pr.author.username.unwrap_or_default(),
+                    display_name: pr.author.display_name,
+                    avatar_url: pr.author.links.avatar.map(|a| a.href),
+                },
+                created_on: pr.created_on,
+                source_branch: pr.source.branch.name,
+                destination_branch: pr.destination.branch.name,
+                url: pr.links.html.href,
+                head_sha: pr.source.commit.and_then(|c| c.hash),
+                is_cross_repository,
+            }
         })
         .collect())
 }
@@ -671,6 +698,7 @@ pub async fn get_bitbucket_pull_request(
         destination_branch: pr.destination.branch.name,
         url: pr.links.html.href,
         head_sha: pr.source.commit.and_then(|c| c.hash),
+        is_cross_repository: false,
     })
 }
 
@@ -1047,6 +1075,7 @@ pub async fn create_bitbucket_pull_request(
         destination_branch: pr.destination.branch.name,
         url: pr.links.html.href,
         head_sha: pr.source.commit.and_then(|c| c.hash),
+        is_cross_repository: false,
     })
 }
 
@@ -2281,6 +2310,7 @@ mod tests {
             destination_branch: "main".to_string(),
             url: "https://bitbucket.org/workspace/repo/pull-requests/123".to_string(),
             head_sha: Some("a1b2c3d4e5f6".to_string()),
+            is_cross_repository: false,
         };
 
         assert_eq!(pr.id, 123);
@@ -2307,6 +2337,7 @@ mod tests {
             destination_branch: "main".to_string(),
             url: "https://bitbucket.org/workspace/repo/pull-requests/456".to_string(),
             head_sha: None,
+            is_cross_repository: false,
         };
 
         assert!(pr.description.is_none());

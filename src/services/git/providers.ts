@@ -801,6 +801,7 @@ export interface AdoPullRequest {
   url: string;
   repositoryId: string;
   headSha?: string | null;
+  isCrossRepository?: boolean;
 }
 
 export interface CreateAdoPullRequestInput {
@@ -1334,6 +1335,7 @@ export interface GitLabMergeRequest {
   webUrl: string;
   mergeStatus: string;
   headSha?: string | null;
+  isCrossRepository?: boolean;
 }
 
 export interface CreateMergeRequestInput {
@@ -1667,6 +1669,7 @@ export interface BitbucketPullRequest {
   destinationBranch: string;
   url: string;
   headSha?: string | null;
+  isCrossRepository?: boolean;
 }
 
 export interface CreateBitbucketPullRequestInput {

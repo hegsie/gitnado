@@ -273,10 +273,14 @@ describe('gn-stack-merge-dialog', () => {
     expect($(el2, '.notice.warning')!.textContent).to.contain('not the commit being merged');
   });
 
-  it('sends baseSha in expected state and does not bleed refusal after closing during reload', async () => {
+  it('sends baseSha in expected state and does not bleed refusal after closing/reopening during reload', async () => {
     respond.info = () => info({ baseSha: 'base-sha-1' });
     respond.merge = () => ({ status: 'blocked', messages: ['Blocked by policy'] });
-    const el = await open();
+    const req = { repositoryPath: '/repo', stack: STACK, branches: BRANCHES, target: TARGETS.github };
+    const el = await fixture<GnStackMergeDialog>(html`<gn-stack-merge-dialog></gn-stack-merge-dialog>`);
+    await el.open(req);
+    await el.updateComplete;
+
     let releaseReload: () => void = () => {};
     respond.info = () => new Promise((r) => { releaseReload = () => r(info()); });
     $(el, '.merge-btn')!.click();
@@ -284,11 +288,14 @@ describe('gn-stack-merge-dialog', () => {
     const mergeArgs = sent('merge')[0].args.expected as { baseSha?: string };
     expect(mergeArgs.baseSha).to.equal('base-sha-1');
 
-    // Close dialog while post-failure reload is in flight
+    // Close and reopen with the exact same request object while the old reload is in flight
     el.close();
+    respond.info = () => info({ baseSha: 'base-sha-2' });
+    await el.open(req);
     await el.updateComplete;
     releaseReload();
     await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
     expect($(el, '.notice.error')).to.be.null;
   });
 });
