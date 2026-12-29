@@ -830,6 +830,66 @@ describe('stack pull requests', () => {
       ]);
     });
 
+    it('ignores declined Bitbucket PRs returned in merged-PR queries', async () => {
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command === 'list_bitbucket_pull_requests') {
+          if (args.state === 'OPEN') return [];
+          return [{
+            id: 11, title: 'A', state: 'DECLINED', sourceBranch: 'feat-a', destinationBranch: 'main',
+            url: 'https://bb/11', author: { username: 'a' }, headSha: 'feat-a-oid',
+          }];
+        }
+        return null;
+      };
+      const plan = (await planStackPullRequests(STACK, BRANCHES, BITBUCKET, 'tok')).data!;
+      expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'create', 'main'],
+        ['feat-b', 'create', 'feat-a'],
+        ['feat-c', 'create', 'feat-b'],
+      ]);
+    });
+
+    it('falls back to per-branch open-PR lookup when global open-PR listing is truncated and fails closed if filtered lookup is also truncated', async () => {
+      const openNoise = (page: number) =>
+        Array.from({ length: 100 }, (_, i) => ghPr(2000 + page * 100 + i, `other-${page}-${i}`, 'main'));
+      const openSourceQueries: Array<string | undefined> = [];
+
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command !== 'list_pull_requests') return null;
+        if (args.state === 'open') {
+          if (!args.sourceBranch) return openNoise(Number(args.page ?? 1));
+          openSourceQueries.push(args.sourceBranch as string);
+          if (args.sourceBranch === 'feat-a') return [ghPr(11, 'feat-a', 'main')];
+          if (args.sourceBranch === 'feat-b') return [ghPr(12, 'feat-b', 'feat-a')];
+          return [];
+        }
+        return [];
+      };
+
+      const recovered = await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok');
+      expect(recovered.success).to.be.true;
+      expect(openSourceQueries).to.deep.equal(['feat-a', 'feat-b', 'feat-c']);
+      expect(recovered.data!.map((s) => [s.branch, s.action, s.existing?.number])).to.deep.equal([
+        ['feat-a', 'refresh', 11],
+        ['feat-b', 'refresh', 12],
+        ['feat-c', 'create', undefined],
+      ]);
+
+      // If a per-branch filtered open-PR lookup is itself truncated, fail closed
+      mockInvoke = async (command, raw) => {
+        const args = (raw ?? {}) as Record<string, unknown>;
+        if (command === 'list_pull_requests' && args.state === 'open') {
+          return openNoise(Number(args.page ?? 1));
+        }
+        return [];
+      };
+      const stillTruncated = await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok');
+      expect(stillTruncated.success).to.be.false;
+      expect(stillTruncated.error?.message).to.contain('feat-a');
+    });
+
     it('excludes cross-repository fork PRs (open and merged) across all four providers', async () => {
       // GitHub open + merged fork PRs
       const forkPr = { ...ghPr(99, 'feat-a', 'main'), isCrossRepository: true };

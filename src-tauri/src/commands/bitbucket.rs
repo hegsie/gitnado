@@ -477,8 +477,17 @@ pub async fn list_bitbucket_pull_requests(
     let client = api_client()?;
     let mut request = client.get(&url);
     if let Some(branch) = source_branch.as_deref().filter(|b| !b.is_empty()) {
-        let escaped = branch.replace('\\', "\\\\").replace('"', "\\\"");
-        request = request.query(&[("q", format!("source.branch.name=\"{}\"", escaped))]);
+        // Bitbucket Cloud ignores the `state` query param whenever `q` is
+        // present, so include the requested state inside `q`.
+        let escaped_branch = branch.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped_state = state_param.replace('\\', "\\\\").replace('"', "\\\"");
+        request = request.query(&[(
+            "q",
+            format!(
+                "source.branch.name=\"{}\" AND state=\"{}\"",
+                escaped_branch, escaped_state
+            ),
+        )]);
     }
     let response = request
         .header("Authorization", auth_header)

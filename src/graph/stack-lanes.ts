@@ -64,30 +64,139 @@ export function resolveStackLanes(
     for (const ref of refs) if (ref.refType === 'localBranch') tips.set(ref.shorthand, oid);
   }
 
-  /** Add everything reachable from `oid` to `into`, skipping what is there or in `stop`. */
-  const addAncestry = (
-    oid: string | undefined,
-    into: Set<string>,
-    stop?: ReadonlySet<string>,
-  ): void => {
-    const pending = oid === undefined ? [] : [oid];
-    while (pending.length > 0) {
-      const next = pending.pop()!;
-      if (into.has(next) || stop?.has(next)) continue;
-      into.add(next);
-      pending.push(...(commits.get(next)?.parentIds ?? []));
+  // Compute topological post-order ranks once across all loaded commits so
+  // every child has strictly greater rank than all its parents. Each stack
+  // then computes `ancestors(stackTips) \ ancestors(baseTip)` via a max-rank
+  // frontier walk (like `git rev-list`), stopping as soon as all stack tips
+  // reach the base instead of re-scanning shared repo history per stack.
+  const topoRank = new Map<string, number>();
+  let nextRank = 0;
+  for (const oid of commits.keys()) {
+    if (topoRank.has(oid)) continue;
+    const dfs: Array<{ oid: string; expanded: boolean }> = [{ oid, expanded: false }];
+    while (dfs.length > 0) {
+      const frame = dfs.pop()!;
+      if (frame.expanded) {
+        if (topoRank.get(frame.oid) === 0) {
+          topoRank.set(frame.oid, ++nextRank);
+        }
+        continue;
+      }
+      if (topoRank.has(frame.oid)) continue;
+      topoRank.set(frame.oid, 0);
+      dfs.push({ oid: frame.oid, expanded: true });
+      const parents = commits.get(frame.oid)?.parentIds;
+      if (parents) {
+        for (const p of parents) {
+          if (!topoRank.has(p)) dfs.push({ oid: p, expanded: false });
+        }
+      }
     }
+  }
+
+  const rankOf = (oid: string): number => topoRank.get(oid) ?? 0;
+
+  const commitsAboveBase = (
+    tipOids: string[],
+    baseTip: string | undefined,
+  ): Set<string> => {
+    const above = new Set<string>();
+    const INTERESTING = 1;
+    const UNINTERESTING = 2;
+    const state = new Map<string, number>();
+    const heap: string[] = [];
+    const pushHeap = (oid: string): void => {
+      let i = heap.length;
+      heap.push(oid);
+      const r = rankOf(oid);
+      while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (rankOf(heap[parent]) >= r) break;
+        heap[i] = heap[parent];
+        i = parent;
+      }
+      heap[i] = oid;
+    };
+    const popHeap = (): string => {
+      const top = heap[0];
+      const last = heap.pop()!;
+      if (heap.length > 0) {
+        let i = 0;
+        const r = rankOf(last);
+        const len = heap.length;
+        while (true) {
+          const left = i * 2 + 1;
+          const right = left + 1;
+          let best = i;
+          let bestRank = r;
+          if (left < len && rankOf(heap[left]) > bestRank) {
+            best = left;
+            bestRank = rankOf(heap[left]);
+          }
+          if (right < len && rankOf(heap[right]) > bestRank) {
+            best = right;
+          }
+          if (best === i) break;
+          heap[i] = heap[best];
+          i = best;
+        }
+        heap[i] = last;
+      }
+      return top;
+    };
+
+    let interestingCount = 0;
+    if (baseTip !== undefined) {
+      state.set(baseTip, UNINTERESTING);
+      pushHeap(baseTip);
+    }
+    for (const tip of tipOids) {
+      if (state.has(tip)) continue;
+      state.set(tip, INTERESTING);
+      interestingCount += 1;
+      pushHeap(tip);
+    }
+
+    while (interestingCount > 0 && heap.length > 0) {
+      const u = popHeap();
+      const s = state.get(u);
+      const parents = commits.get(u)?.parentIds;
+      if (s === UNINTERESTING) {
+        if (!parents) continue;
+        for (const p of parents) {
+          const ps = state.get(p);
+          if (ps === INTERESTING) {
+            interestingCount -= 1;
+            state.set(p, UNINTERESTING);
+          } else if (ps === undefined) {
+            state.set(p, UNINTERESTING);
+            pushHeap(p);
+          }
+        }
+      } else if (s === INTERESTING) {
+        interestingCount -= 1;
+        above.add(u);
+        if (!parents) continue;
+        for (const p of parents) {
+          if (!state.has(p)) {
+            state.set(p, INTERESTING);
+            interestingCount += 1;
+            pushHeap(p);
+          }
+        }
+      }
+    }
+    return above;
   };
 
   for (const stack of stacks) {
     const lane: StackLane = { base: stack.base, segments: [], open: false };
-    // Walk stack.base ancestry once per stack (O(V)), then index the declared
-    // stack tree with Euler-tour intervals (tin/tout) so ancestor checks are O(1)
-    // and each branch walk stops immediately at commits already owned by a
-    // declared ancestor (O(N) total across deep linear stacks while keeping
-    // cross-sibling merges isolated).
-    const baseAncestry = new Set<string>();
-    addAncestry(tips.get(stack.base), baseAncestry);
+    const stackTips: string[] = [];
+    for (const b of stack.branches) {
+      const t = tips.get(b.name);
+      if (t !== undefined) stackTips.push(t);
+    }
+    const aboveBase = commitsAboveBase(stackTips, tips.get(stack.base));
 
     const childrenOf = new Map<string, string[]>();
     const branchSet = new Set(stack.branches.map((b) => b.name));
@@ -317,7 +426,7 @@ export function resolveStackLanes(
       if (!neededParents.has(branchName)) continue;
       const tip = tips.get(branchName);
       const bTin = tin.get(branchName);
-      if (tip === undefined || bTin === undefined || baseAncestry.has(tip)) continue;
+      if (tip === undefined || bTin === undefined || !aboveBase.has(tip)) continue;
       ownersOf.set(tip, insertOwner(ownersOf.get(tip) ?? null, bTin, toutByTin[bTin]));
       if (!reachable.has(tip)) {
         reachable.add(tip);
@@ -331,7 +440,7 @@ export function resolveStackLanes(
       const parentIds = commits.get(u)?.parentIds;
       if (!parentIds) continue;
       for (const p of parentIds) {
-        if (baseAncestry.has(p)) continue;
+        if (!aboveBase.has(p)) continue;
         if (!reachable.has(p)) {
           reachable.add(p);
           inDegree.set(p, 1);
@@ -353,7 +462,7 @@ export function resolveStackLanes(
       const parentIds = commits.get(u)?.parentIds;
       if (!uOwners || !parentIds) continue;
       for (const p of parentIds) {
-        if (baseAncestry.has(p)) continue;
+        if (!aboveBase.has(p)) continue;
         const pOwners = ownersOf.get(p);
         if (pOwners === undefined) {
           ownersOf.set(p, uOwners);
@@ -375,7 +484,7 @@ export function resolveStackLanes(
     };
 
     const inBound = (oid: string, parentName: string): boolean =>
-      baseAncestry.has(oid) || hasAncestorOwner(oid, parentName);
+      !aboveBase.has(oid) || hasAncestorOwner(oid, parentName);
 
     for (const entry of stack.branches) {
       const tipOid = tips.get(entry.name);

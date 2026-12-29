@@ -4387,7 +4387,18 @@ export class GnGraphCanvas extends LitElement {
       const toY = offsetY + edge.toRow * this.ROW_HEIGHT;
       const color = theme.laneColors[edge.colorIndex % theme.laneColors.length];
 
-      if (edge.fromLane === edge.toLane) {
+      if (edge.bypass) {
+        const side = fromX - this.LANE_WIDTH * 0.45;
+        const bend = Math.min(this.ROW_HEIGHT * 0.8, Math.abs(fromY - toY) / 2);
+        const dir = Math.sign(toY - fromY);
+        const c1y = fromY + dir * bend * 0.5;
+        const s1y = fromY + dir * bend;
+        const s2y = toY - dir * bend;
+        const c2y = toY - dir * bend * 0.5;
+        svgParts.push(
+          `<path d="M${fromX},${fromY} C${fromX},${c1y} ${side},${c1y} ${side},${s1y} L${side},${s2y} C${side},${c2y} ${toX},${c2y} ${toX},${toY}" stroke="${color}" stroke-width="2" fill="none" stroke-linecap="round"/>`,
+        );
+      } else if (edge.fromLane === edge.toLane) {
         svgParts.push(`<line x1="${fromX}" y1="${fromY}" x2="${toX}" y2="${toY}" stroke="${color}" stroke-width="2" stroke-linecap="round"/>`);
       } else {
         const midY = fromY + (toY - fromY) * 0.5;

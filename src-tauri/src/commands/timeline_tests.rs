@@ -531,6 +531,26 @@ async fn branch_created_at_root_commit_has_no_diff() {
 }
 
 #[tokio::test]
+async fn renamed_branch_does_not_duplicate_pre_rename_head_commits() {
+    let t = TestRepo::with_initial_commit();
+    t.create_branch("old-name");
+    t.checkout_branch("old-name");
+    t.create_commit("pre-rename commit", &[("file.txt", "before rename\n")]);
+    {
+        let repo = t.repo();
+        let mut branch = repo
+            .find_branch("old-name", git2::BranchType::Local)
+            .unwrap();
+        branch.rename("new-name", false).unwrap();
+    }
+    let reflog = all_of(t.path_str(), TimelineSource::Reflog).await;
+    assert!(
+        !reflog.iter().any(|e| e.title.contains("pre-rename commit")),
+        "pre-rename commit should be deduplicated against HEAD: {reflog:?}"
+    );
+}
+
+#[tokio::test]
 async fn distinct_branches_with_same_movement_are_both_kept() {
     let t = TestRepo::with_initial_commit();
     let c1 = t.repo().head().unwrap().peel_to_commit().unwrap().id();

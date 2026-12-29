@@ -288,11 +288,24 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
         };
         match log_entries(repo, name, label, TimelineSource::Reflog, "") {
             Ok(found) => {
+                // Git moves a branch's reflog on rename without rewriting older
+                // HEAD checkout messages. Walk newest-to-oldest and rewind the
+                // branch's historical name across `Branch: renamed ...` records
+                // so pre-rename movements still deduplicate against HEAD.
+                let mut historical_name = label.to_string();
                 for entry in found {
+                    let old_name = if is_local_branch {
+                        renamed_from_branch(&entry.title, &historical_name)
+                    } else {
+                        None
+                    };
                     if !is_local_branch
-                        || !head_movements.contains(&(label.to_string(), movement(&entry)))
+                        || !head_movements.contains(&(historical_name.clone(), movement(&entry)))
                     {
                         entries.push(entry);
+                    }
+                    if let Some(prev) = old_name {
+                        historical_name = prev;
                     }
                 }
             }
@@ -303,6 +316,12 @@ fn reflog_entries(repo: &Repository) -> Result<Listing> {
     // Stable: entries of one log that share a second keep the log's order
     entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
     Ok((entries, failed))
+}
+
+fn renamed_from_branch(title: &str, current_name: &str) -> Option<String> {
+    let rest = title.strip_prefix("Branch: renamed refs/heads/")?;
+    let suffix = format!(" to refs/heads/{current_name}");
+    rest.strip_suffix(&suffix).map(str::to_string)
 }
 
 fn stash_entries(repo: &Repository) -> Result<Listing> {

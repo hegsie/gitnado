@@ -12,7 +12,7 @@ import * as gitService from './git.service.ts';
 import {
   createPullRequestFor,
   getPullRequestBody,
-  listOpenPullRequests,
+  listOpenPullRequestsWithCoverage,
   listMergedPullRequestsWithCoverage,
   updatePullRequestFor,
   type PullRequestProviderTarget,
@@ -181,9 +181,33 @@ export async function planStackPullRequests(
   token: string | null,
   justMerged: string | null = null,
 ): Promise<CommandResult<StackPrStep[]>> {
-  const open = await listOpenPullRequests(target, token, 100, true);
+  const open = await listOpenPullRequestsWithCoverage(target, token, 100, true);
   if (!open.success) return { success: false, error: open.error };
-  const requests = (open.data ?? []).filter(
+  let openItems = open.data?.items ?? [];
+  if (open.data?.truncated) {
+    // When the repo has more open requests than the global page cap, query
+    // each stack branch directly by source branch so unseen PRs are not missed.
+    const byKey = new Map<string, SidebarPullRequest>();
+    for (const entry of stack.branches) {
+      if (entry.name === justMerged || !tracksTarget(branches.get(entry.name), target)) continue;
+      const filtered = await listOpenPullRequestsWithCoverage(target, token, 100, true, entry.name);
+      if (!filtered.success) return { success: false, error: filtered.error };
+      if (filtered.data?.truncated) {
+        return {
+          success: false,
+          error: {
+            code: 'OPERATION_FAILED',
+            message: `Could not list all open ${target.itemNounPlural} for ${entry.name} because the provider returned more results than the lookup limit.`,
+          },
+        };
+      }
+      for (const item of filtered.data?.items ?? []) {
+        byKey.set(item.key, item);
+      }
+    }
+    openItems = [...byKey.values()];
+  }
+  const requests = openItems.filter(
     (r) => !r.isCrossRepository && r.sourceBranch !== justMerged,
   );
 

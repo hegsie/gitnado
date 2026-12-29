@@ -339,6 +339,18 @@ export async function listOpenPullRequests(
   pageSize: number = SIDEBAR_PAGE_SIZE,
   paginateAll: boolean = false,
 ): Promise<CommandResult<SidebarPullRequest[]>> {
+  const result = await listOpenPullRequestsWithCoverage(target, token, pageSize, paginateAll);
+  if (!result.success) return { success: false, error: result.error };
+  return { success: true, data: result.data?.items ?? [] };
+}
+
+export async function listOpenPullRequestsWithCoverage(
+  target: PullRequestProviderTarget,
+  token: string | null,
+  pageSize: number = SIDEBAR_PAGE_SIZE,
+  paginateAll: boolean = false,
+  sourceBranch?: string,
+): Promise<CommandResult<MergedPullRequestPageResult>> {
   switch (target.provider) {
     case 'github': {
       const repo = target.github!;
@@ -349,6 +361,7 @@ export async function listOpenPullRequests(
         pageSize,
         1,
         token,
+        sourceBranch,
       );
       if (!result.success) return { success: false, error: result.error };
       const allPrs = [...(result.data ?? [])];
@@ -363,6 +376,7 @@ export async function listOpenPullRequests(
           pageSize,
           page,
           token,
+          sourceBranch,
         );
         if (!next.success) return { success: false, error: next.error };
         const items = next.data ?? [];
@@ -371,21 +385,24 @@ export async function listOpenPullRequests(
       }
       return {
         success: true,
-        data: allPrs.map((pr) => ({
-          key: `github-${pr.number}`,
-          number: pr.number,
-          title: pr.title,
-          author: pr.user?.name || pr.user?.login || '',
-          url: pr.htmlUrl,
-          sourceBranch: pr.headRef,
-          targetBranch: pr.baseRef,
-          draft: pr.draft,
-          headSha: pr.headSha,
-          isCrossRepository: pr.isCrossRepository ?? false,
-          // `mergeable` is null until GitHub finishes computing it; only an
-          // explicit false is a real conflict signal.
-          status: pr.mergeable === false ? 'Conflicts' : null,
-        })),
+        data: {
+          items: allPrs.map((pr) => ({
+            key: `github-${pr.number}`,
+            number: pr.number,
+            title: pr.title,
+            author: pr.user?.name || pr.user?.login || '',
+            url: pr.htmlUrl,
+            sourceBranch: pr.headRef,
+            targetBranch: pr.baseRef,
+            draft: pr.draft,
+            headSha: pr.headSha,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            // `mergeable` is null until GitHub finishes computing it; only an
+            // explicit false is a real conflict signal.
+            status: pr.mergeable === false ? 'Conflicts' : null,
+          })),
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'azure-devops': {
@@ -397,6 +414,8 @@ export async function listOpenPullRequests(
         'active',
         pageSize,
         token,
+        undefined,
+        sourceBranch,
       );
       if (!result.success) return { success: false, error: result.error };
       const allPrs = [...(result.data ?? [])];
@@ -412,6 +431,7 @@ export async function listOpenPullRequests(
           pageSize,
           token,
           (page - 1) * pageSize,
+          sourceBranch,
         );
         if (!next.success) return { success: false, error: next.error };
         const items = next.data ?? [];
@@ -420,19 +440,22 @@ export async function listOpenPullRequests(
       }
       return {
         success: true,
-        data: allPrs.map((pr) => ({
-          key: `ado-${pr.pullRequestId}`,
-          number: pr.pullRequestId,
-          title: pr.title,
-          author: pr.createdBy?.displayName || '',
-          url: pr.url,
-          sourceBranch: shortRef(pr.sourceRefName),
-          targetBranch: shortRef(pr.targetRefName),
-          draft: pr.isDraft,
-          headSha: pr.headSha ?? undefined,
-          isCrossRepository: pr.isCrossRepository ?? false,
-          status: null,
-        })),
+        data: {
+          items: allPrs.map((pr) => ({
+            key: `ado-${pr.pullRequestId}`,
+            number: pr.pullRequestId,
+            title: pr.title,
+            author: pr.createdBy?.displayName || '',
+            url: pr.url,
+            sourceBranch: shortRef(pr.sourceRefName),
+            targetBranch: shortRef(pr.targetRefName),
+            draft: pr.isDraft,
+            headSha: pr.headSha ?? undefined,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            status: null,
+          })),
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'gitlab': {
@@ -443,6 +466,8 @@ export async function listOpenPullRequests(
         'opened',
         pageSize,
         token,
+        undefined,
+        sourceBranch,
       );
       if (!result.success) return { success: false, error: result.error };
       const allMrs = [...(result.data ?? [])];
@@ -457,6 +482,7 @@ export async function listOpenPullRequests(
           pageSize,
           token,
           page,
+          sourceBranch,
         );
         if (!next.success) return { success: false, error: next.error };
         const items = next.data ?? [];
@@ -465,19 +491,22 @@ export async function listOpenPullRequests(
       }
       return {
         success: true,
-        data: allMrs.map((mr) => ({
-          key: `gitlab-${mr.iid}`,
-          number: mr.iid,
-          title: mr.title,
-          author: mr.author?.name || mr.author?.username || '',
-          url: mr.webUrl,
-          sourceBranch: mr.sourceBranch,
-          targetBranch: mr.targetBranch,
-          draft: mr.draft,
-          headSha: mr.headSha ?? undefined,
-          isCrossRepository: mr.isCrossRepository ?? false,
-          status: mr.mergeStatus === 'cannot_be_merged' ? 'Conflicts' : null,
-        })),
+        data: {
+          items: allMrs.map((mr) => ({
+            key: `gitlab-${mr.iid}`,
+            number: mr.iid,
+            title: mr.title,
+            author: mr.author?.name || mr.author?.username || '',
+            url: mr.webUrl,
+            sourceBranch: mr.sourceBranch,
+            targetBranch: mr.targetBranch,
+            draft: mr.draft,
+            headSha: mr.headSha ?? undefined,
+            isCrossRepository: mr.isCrossRepository ?? false,
+            status: mr.mergeStatus === 'cannot_be_merged' ? 'Conflicts' : null,
+          })),
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'bitbucket': {
@@ -489,6 +518,8 @@ export async function listOpenPullRequests(
         'OPEN',
         effectivePageSize,
         token,
+        undefined,
+        sourceBranch,
       );
       if (!result.success) return { success: false, error: result.error };
       const allPrs = [...(result.data ?? [])];
@@ -503,6 +534,7 @@ export async function listOpenPullRequests(
           effectivePageSize,
           token,
           page,
+          sourceBranch,
         );
         if (!next.success) return { success: false, error: next.error };
         const items = next.data ?? [];
@@ -511,19 +543,22 @@ export async function listOpenPullRequests(
       }
       return {
         success: true,
-        data: allPrs.map((pr) => ({
-          key: `bitbucket-${pr.id}`,
-          number: pr.id,
-          title: pr.title,
-          author: pr.author?.displayName || pr.author?.username || '',
-          url: pr.url,
-          sourceBranch: pr.sourceBranch,
-          targetBranch: pr.destinationBranch,
-          draft: false,
-          headSha: pr.headSha ?? undefined,
-          isCrossRepository: pr.isCrossRepository ?? false,
-          status: null,
-        })),
+        data: {
+          items: allPrs.map((pr) => ({
+            key: `bitbucket-${pr.id}`,
+            number: pr.id,
+            title: pr.title,
+            author: pr.author?.displayName || pr.author?.username || '',
+            url: pr.url,
+            sourceBranch: pr.sourceBranch,
+            targetBranch: pr.destinationBranch,
+            draft: false,
+            headSha: pr.headSha ?? undefined,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            status: null,
+          })),
+          truncated: paginateAll && lastBatchSize === effectivePageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
   }
@@ -736,7 +771,7 @@ export async function listMergedPullRequestsWithCoverage(
             draft: false,
             headSha: pr.headSha ?? undefined,
             isCrossRepository: pr.isCrossRepository ?? false,
-            state: 'merged' as const,
+            state: (pr.state && pr.state.toUpperCase() !== 'MERGED' ? 'closed' : 'merged') as 'merged' | 'closed',
             mergedAt: pr.mergedAt ?? undefined,
             status: null,
           })),

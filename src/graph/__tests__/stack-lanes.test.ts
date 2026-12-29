@@ -518,4 +518,34 @@ describe('stack lanes', () => {
     expect(stackBranchOf(stacks.lanes, 'm1')).to.equal(undefined);
     expect(stackBranchOf(stacks.lanes, undefined)).to.equal(undefined);
   });
+
+  it('resolves many stacks sharing a deep base history without re-scanning base ancestry per stack', () => {
+    const baseDepth = 10000;
+    const stackCount = 80;
+    const specs: Array<[string, ...string[]]> = [];
+    const branchTips: Record<string, string> = { main: `m${baseDepth}` };
+    const stacks: Stack[] = [];
+    for (let s = 0; s < stackCount; s++) {
+      specs.push([`s${s}_b`, `s${s}_a`]);
+      specs.push([`s${s}_a`, `m${baseDepth - s}`]);
+      branchTips[`s${s}_a`] = `s${s}_a`;
+      branchTips[`s${s}_b`] = `s${s}_b`;
+      stacks.push({
+        base: 'main',
+        branches: [entry(`s${s}_a`, 'main'), entry(`s${s}_b`, `s${s}_a`)],
+      });
+    }
+    for (let i = baseDepth; i >= 1; i--) {
+      specs.push([`m${i}`, i === 1 ? 'm0' : `m${i - 1}`]);
+    }
+    specs.push(['m0']);
+    const commits = history(...specs);
+    const start = performance.now();
+    const result = resolveStackLanes(stacks, refs(branchTips, 'main'), byOid(commits), `m${baseDepth}`);
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).to.be.lessThan(500);
+    expect(result.lanes).to.have.lengthOf(stackCount);
+    expect(result.lanes[0].segments.map((s) => s.oids)).to.deep.equal([['s0_a'], ['s0_b']]);
+    expect(result.claims.has(`m${baseDepth}`)).to.equal(false);
+  });
 });
