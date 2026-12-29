@@ -406,6 +406,53 @@ async fn a_file_the_entry_does_not_touch_has_no_patch() {
 }
 
 #[tokio::test]
+async fn stash_untracked_file_at_renamed_old_path_returns_untracked_patch() {
+    let t = TestRepo::with_initial_commit();
+    t.create_commit("add a", &[("a.txt", "original tracked content\n")]);
+
+    // Stage rename a.txt -> b.txt and create a brand-new untracked a.txt
+    std::fs::rename(t.path.join("a.txt"), t.path.join("b.txt")).unwrap();
+    {
+        let repo = t.repo();
+        let mut idx = repo.index().unwrap();
+        idx.remove_path(std::path::Path::new("a.txt")).unwrap();
+        idx.add_path(std::path::Path::new("b.txt")).unwrap();
+        idx.write().unwrap();
+    }
+    t.create_file("a.txt", "brand new untracked content\n");
+    {
+        let mut repo = t.repo();
+        let sig = repo.signature().unwrap();
+        repo.stash_save(
+            &sig,
+            "rename plus untracked",
+            Some(git2::StashFlags::INCLUDE_UNTRACKED),
+        )
+        .unwrap();
+    }
+
+    let stashes = all_of(t.path_str(), TimelineSource::Stash).await;
+    let diff = get_timeline_file_diff(
+        t.path_str(),
+        TimelineSource::Stash,
+        stashes[0].oid.clone(),
+        None,
+        "a.txt".into(),
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("untracked a.txt diff");
+    assert_eq!(diff.path, "a.txt");
+    let text: String = diff
+        .hunks
+        .iter()
+        .flat_map(|h| h.lines.iter().map(|l| l.content.as_str()))
+        .collect();
+    assert!(text.contains("brand new untracked content"), "got: {text}");
+}
+
+#[tokio::test]
 async fn branch_created_at_root_commit_has_no_diff() {
     let t = TestRepo::with_initial_commit();
     let repo = t.repo();

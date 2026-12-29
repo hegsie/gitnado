@@ -848,6 +848,85 @@ async fn malformed_bitbucket_repos_and_azure_iterations_surface_warnings() {
 }
 
 #[tokio::test]
+async fn azure_malformed_policies_or_statuses_emit_warning_or_error() {
+    let _guard = no_policy();
+    let pr = azure_pr(6, 0);
+    // Policies returns valid empty, statuses returns {} -> warning emitted instead of silent All clear
+    let server = MockHttp::start(vec![
+        (
+            "GET /org/_apis/connectionData",
+            vec![(200, json!({ "authenticatedUser": { "id": "me" } }))],
+        ),
+        (
+            "GET /org/_apis/projects",
+            vec![(200, json!({ "value": [{ "id": "p1" }] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.reviewerId=me",
+            vec![(200, json!({ "value": [] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.creatorId=me",
+            vec![(200, json!({ "value": [pr.clone()] }))],
+        ),
+        (
+            "GET /org/p1/_apis/policy/evaluations",
+            vec![(200, json!({ "value": [] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/6/statuses",
+            vec![(200, json!({}))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/6/iterations",
+            vec![(200, json!({ "value": [{ "id": 1 }] }))],
+        ),
+    ]);
+    let found = api("Azure DevOps", &server).azure("org").await.unwrap();
+    assert!(found
+        .warnings
+        .iter()
+        .any(|w| w.contains("Commit statuses could not be read")));
+
+    // Both policies and statuses return {} -> fails check read rather than reporting All clear
+    let both_bad = MockHttp::start(vec![
+        (
+            "GET /org/_apis/connectionData",
+            vec![(200, json!({ "authenticatedUser": { "id": "me" } }))],
+        ),
+        (
+            "GET /org/_apis/projects",
+            vec![(200, json!({ "value": [{ "id": "p1" }] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.reviewerId=me",
+            vec![(200, json!({ "value": [] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.creatorId=me",
+            vec![(200, json!({ "value": [pr] }))],
+        ),
+        (
+            "GET /org/p1/_apis/policy/evaluations",
+            vec![(200, json!({}))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/6/statuses",
+            vec![(200, json!({}))],
+        ),
+        (
+            "GET /org/p1/_apis/git/repositories/r1/pullRequests/6/iterations",
+            vec![(200, json!({ "value": [{ "id": 1 }] }))],
+        ),
+    ]);
+    let both_found = api("Azure DevOps", &both_bad).azure("org").await.unwrap();
+    assert!(both_found
+        .warnings
+        .iter()
+        .any(|w| w.contains("Checks not read")));
+}
+
+#[tokio::test]
 async fn offline_mode_refuses_every_provider() {
     let _guard = test_support::offline();
     // Built at run time: static analysis flags a literal token, tests included

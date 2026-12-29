@@ -156,4 +156,19 @@ describe('gn-launchpad-dialog', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(titles(el)).to.deep.equal(['Fresh']);
   });
+
+  it('shows the account-list error alert even when stale items are already displayed', async () => {
+    unifiedProfileStore.setState({ accounts: [GITHUB] });
+    handlers.get_github_launchpad = ready({ ...review, title: 'Loaded review' });
+    const el = await open();
+    await waitUntil(() => titles(el).length === 1);
+
+    unifiedProfileStore.setState({ accounts: [] });
+    handlers.get_unified_profiles_config = () => {
+      throw new Error('profile store unreadable');
+    };
+    $(el, '.refresh-btn')!.click();
+    await waitUntil(() => Boolean($(el, '[role="alert"]')));
+    expect(text(el, '[role="alert"]')).to.include('profile store unreadable');
+  });
 });

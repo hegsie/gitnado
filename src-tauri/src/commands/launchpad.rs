@@ -1020,36 +1020,51 @@ impl Api {
         };
         let mut policies_err = None;
         match policies {
-            Ok(body) => {
-                failing.extend(
-                    items(&body, "/value")
-                        .iter()
-                        .filter(|p| {
-                            text(p, "/configuration/type/id") == Some(ADO_BUILD_POLICY)
-                                && matches!(text(p, "/status"), Some("rejected" | "broken"))
-                        })
-                        .map(|p| FailingCheck {
-                            name: text(p, "/configuration/settings/displayName")
-                                .filter(|n| !n.is_empty())
-                                .or(text(p, "/context/buildDefinitionName"))
-                                .unwrap_or("Build")
-                                .to_string(),
-                            url: match p.pointer("/context/buildId").and_then(Value::as_u64) {
-                                Some(id) => format!("{root}/{project}/_build/results?buildId={id}"),
-                                None => url.to_string(),
-                            },
-                        }),
-                );
-            }
+            Ok(body) => match body.pointer("/value").and_then(Value::as_array) {
+                Some(list) => {
+                    failing.extend(
+                        list.iter()
+                            .filter(|p| {
+                                text(p, "/configuration/type/id") == Some(ADO_BUILD_POLICY)
+                                    && matches!(text(p, "/status"), Some("rejected" | "broken"))
+                            })
+                            .map(|p| FailingCheck {
+                                name: text(p, "/configuration/settings/displayName")
+                                    .filter(|n| !n.is_empty())
+                                    .or(text(p, "/context/buildDefinitionName"))
+                                    .unwrap_or("Build")
+                                    .to_string(),
+                                url: match p.pointer("/context/buildId").and_then(Value::as_u64) {
+                                    Some(id) => {
+                                        format!("{root}/{project}/_build/results?buildId={id}")
+                                    }
+                                    None => url.to_string(),
+                                },
+                            }),
+                    );
+                }
+                None => {
+                    policies_err = Some(GitnadoError::OperationFailed(format!(
+                        "{} returned an unexpected response",
+                        self.label
+                    )));
+                }
+            },
             Err(e) => policies_err = Some(e),
         }
-        match statuses {
-            Ok(body) => {
-                failing.extend(azure_failing_statuses(
-                    &items(&body, "/value"),
-                    current_iteration,
-                    url,
-                ));
+        let statuses_res = match statuses {
+            Ok(body) => match body.pointer("/value").and_then(Value::as_array) {
+                Some(list) => Ok(list.clone()),
+                None => Err(GitnadoError::OperationFailed(format!(
+                    "{} returned an unexpected response",
+                    self.label
+                ))),
+            },
+            Err(e) => Err(e),
+        };
+        match statuses_res {
+            Ok(list) => {
+                failing.extend(azure_failing_statuses(&list, current_iteration, url));
             }
             Err(e) => {
                 if let Some(pe) = policies_err {

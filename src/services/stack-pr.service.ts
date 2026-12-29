@@ -80,16 +80,32 @@ async function findMergedBranches(
   requests: SidebarPullRequest[],
   target: PullRequestProviderTarget,
   token: string | null,
+  justMerged: string | null = null,
 ): Promise<CommandResult<Set<string>>> {
   const merged = new Set<string>();
+  if (justMerged) merged.add(justMerged);
   const unknown = stack.branches.filter(
-    (entry) => branches.get(entry.name)?.upstream && !requests.some((r) => r.sourceBranch === entry.name),
+    (entry) =>
+      !merged.has(entry.name) &&
+      branches.get(entry.name)?.upstream &&
+      !requests.some((r) => r.sourceBranch === entry.name),
   );
   if (unknown.length === 0) return { success: true, data: merged };
   const landed = await listRecentMergedPullRequests(target, token, MERGED_LOOKUP_SIZE);
   if (!landed.success) return { success: false, error: landed.error };
+  const parentOf = new Map(stack.branches.map((b) => [b.name, b.parent]));
+  const effectiveParent = (name: string): string => {
+    let parent = parentOf.get(name) ?? stack.base;
+    const seen = new Set<string>([name]);
+    while (merged.has(parent) && !seen.has(parent)) {
+      seen.add(parent);
+      parent = parentOf.get(parent) ?? stack.base;
+    }
+    return parent;
+  };
   for (const entry of unknown) {
     const tip = branches.get(entry.name)?.targetOid;
+    const expectedTarget = effectiveParent(entry.name);
     if (
       tip &&
       landed.data?.some(
@@ -97,6 +113,7 @@ async function findMergedBranches(
           !r.isCrossRepository &&
           r.state === 'merged' &&
           r.sourceBranch === entry.name &&
+          r.targetBranch === expectedTarget &&
           commitsMatch(r.headSha, tip),
       )
     ) {
@@ -125,7 +142,7 @@ export async function planStackPullRequests(
     (r) => !r.isCrossRepository && r.sourceBranch !== justMerged,
   );
 
-  const landed = await findMergedBranches(stack, branches, requests, target, token);
+  const landed = await findMergedBranches(stack, branches, requests, target, token, justMerged);
   if (!landed.success) return { success: false, error: landed.error };
   const merged = landed.data ?? new Set<string>();
   if (justMerged) merged.add(justMerged);

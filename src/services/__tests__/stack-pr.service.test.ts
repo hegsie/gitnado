@@ -482,6 +482,20 @@ describe('stack pull requests', () => {
       expect(plan[0].action).to.equal('create');
     });
 
+    it('does not treat a PR merged into a different target branch as landing onto the stack base', async () => {
+      const mergedIntoRelease = {
+        ...merged(11, 'feat-a', 'feat-a-oid'),
+        baseRef: 'release',
+      };
+      mockInvoke = listing([ghPr(12, 'feat-b', 'feat-a')], [mergedIntoRelease]);
+      const plan = (await planStackPullRequests(STACK, BRANCHES, GITHUB, 'tok')).data!;
+      expect(plan.map((s) => [s.branch, s.action, s.base])).to.deep.equal([
+        ['feat-a', 'create', 'main'],
+        ['feat-b', 'refresh', 'feat-a'],
+        ['feat-c', 'create', 'feat-b'],
+      ]);
+    });
+
     it('stops rather than guess when the merged requests cannot be read', async () => {
       mockInvoke = async (_command, raw) => {
         if ((raw as { state?: string }).state === 'closed') throw 'rate limited';

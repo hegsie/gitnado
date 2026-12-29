@@ -541,6 +541,7 @@ pub async fn get_timeline_file_diff(
         let repo = open(&path)?;
         let pairs = trees_of(&repo, source, &oid, base_oid.as_deref())?
             .map_err(GitnadoError::OperationFailed)?;
+        let mut fallback = None;
         for (before, after) in &pairs {
             let found = tree_patch(
                 &repo,
@@ -551,11 +552,16 @@ pub async fn get_timeline_file_diff(
                 None,
                 None,
             )?;
-            if found.is_some() {
-                return Ok(found);
+            if let Some(diff) = found {
+                if diff.path == file_path {
+                    return Ok(Some(diff));
+                }
+                if fallback.is_none() {
+                    fallback = Some(diff);
+                }
             }
         }
-        Ok(None)
+        Ok(fallback)
     })
     .await
 }

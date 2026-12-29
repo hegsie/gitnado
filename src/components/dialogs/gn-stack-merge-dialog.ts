@@ -333,10 +333,15 @@ export class GnStackMergeDialog extends LitElement {
     this.phase = 'syncing';
     this.syncError = null;
     try {
+      const confirmedDependents = new Set(this.dependents.map((d) => d.step.branch));
       const token = await getProviderToken(target);
       const plan = await planStackPullRequests(stack, branches, target, token, this.selected);
       if (plan.success && plan.data) {
-        const steps = withoutCreating(plan.data, target.itemNoun);
+        const steps = withoutCreating(plan.data, target.itemNoun).map((step) =>
+          step.action === 'retarget' && !confirmedDependents.has(step.branch)
+            ? { ...step, action: 'refresh' as const }
+            : step,
+        );
         this.outcomes = await syncStackPullRequests(repositoryPath, stack, branches, steps, target, token);
       } else {
         this.syncError = plan.error?.message ?? 'Unknown error';

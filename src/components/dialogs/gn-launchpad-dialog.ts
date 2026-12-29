@@ -377,7 +377,15 @@ export class GnLaunchpadDialog extends LitElement {
                 Checking ${loading.map((s) => this.sourceName(s)).join(', ')}…
               </div>`
             : nothing}
-          <div class="notices">${this.sources.map((source) => this.renderNotice(source))}</div>
+          <div class="notices">
+            ${this.listError && shown.length > 0
+              ? html`<div class="notice" role="alert">
+                  <span>Your accounts could not be read: ${this.listError}</span>
+                  <button class="btn btn-secondary retry-btn" @click=${() => void this.refresh()}>Retry</button>
+                </div>`
+              : nothing}
+            ${this.sources.map((source) => this.renderNotice(source))}
+          </div>
           ${shown.length > 0
             ? html`<ul class="list">${shown.map((item) => this.renderItem(item))}</ul>`
             : this.renderEmpty(shown, items.length)}

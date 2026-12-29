@@ -298,4 +298,35 @@ describe('gn-stack-merge-dialog', () => {
     await el.updateComplete;
     expect($(el, '.notice.error')).to.be.null;
   });
+
+  it('only retargets confirmed descendants of the merged bottom PR, not unrelated siblings', async () => {
+    const forkedStack: Stack = {
+      base: 'main',
+      branches: [
+        entry('feat-a', 'main', 1),
+        entry('feat-b', 'feat-a', 2),
+        entry('sibling', 'main', 1),
+      ],
+    };
+    const forkedBranches = new Map([
+      ...BRANCHES,
+      ['sibling', { name: 'sibling', shorthand: 'sibling', targetOid: 'sib-oid', upstream: 'origin/sibling' } as unknown as Branch],
+    ]);
+    respond.open = () => [
+      listed(11, 'feat-a', 'main'),
+      listed(12, 'feat-b', 'feat-a'),
+      listed(99, 'sibling', 'release'),
+    ];
+    const el = await fixture<GnStackMergeDialog>(html`<gn-stack-merge-dialog></gn-stack-merge-dialog>`);
+    await el.open({ repositoryPath: '/repo', stack: forkedStack, branches: forkedBranches, target: TARGETS.github });
+    await waitUntil(() => $(el, '.merge-btn'));
+    ($(el, '.merge-btn') as HTMLButtonElement).click();
+    await waitUntil(() => $(el, '.done-btn') !== null);
+
+    const updates = calls.filter((c) => c.command === 'update_pull_request');
+    const featBUpdate = updates.find((c) => c.args.number === 12);
+    const siblingUpdate = updates.find((c) => c.args.number === 99);
+    expect((featBUpdate?.args.input as { base?: string })?.base).to.equal('main');
+    expect((siblingUpdate?.args.input as { base?: string })?.base).to.be.undefined;
+  });
 });
