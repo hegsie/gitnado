@@ -58,6 +58,7 @@ export interface PaletteCommandHost {
   handleCreateStash(): Promise<void>;
   handleToggleSearch(): void;
   openSettings(): void;
+  openLaunchpad(): void;
   jumpToHeadInGraph(): void;
   handleRunGc(aggressive?: boolean): Promise<void>;
   handleRunFsck(): Promise<void>;
@@ -879,7 +880,7 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       label: 'Launchpad (reviews and failing checks)',
       category: 'action',
       icon: 'activity',
-      action: () => { dialogs.open('launchpad'); },
+      action: () => shell.openLaunchpad(),
     },
     {
       id: 'workspaces',

@@ -189,8 +189,19 @@ impl OAuthConfig {
 
     /// Build the authorization URL with PKCE challenge
     pub fn build_authorize_url(&self, pkce: &PKCEChallenge, state: &str) -> String {
+        self.build_authorize_url_with_login(pkce, state, None)
+    }
+
+    /// Build the authorization URL with PKCE challenge and an optional `login` hint
+    /// (supported by GitHub's `/login/oauth/authorize` endpoint to suggest a specific account).
+    pub fn build_authorize_url_with_login(
+        &self,
+        pkce: &PKCEChallenge,
+        state: &str,
+        login_hint: Option<&str>,
+    ) -> String {
         let scopes = self.scopes.join(" ");
-        format!(
+        let mut url = format!(
             "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
             self.authorize_url,
             urlencoding::encode(&self.client_id),
@@ -198,7 +209,12 @@ impl OAuthConfig {
             urlencoding::encode(&scopes),
             urlencoding::encode(state),
             urlencoding::encode(&pkce.challenge)
-        )
+        );
+        if let Some(login) = login_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("&login=");
+            url.push_str(&urlencoding::encode(login));
+        }
+        url
     }
 }
 
@@ -676,6 +692,24 @@ mod tests {
 
         // Spaces should be encoded
         assert!(url.contains("state+with+spaces") || url.contains("state%20with%20spaces"));
+    }
+
+    #[test]
+    fn test_authorize_url_with_login_hint() {
+        let config = OAuthConfig::github("client", 8080);
+        let pkce = PKCEChallenge::new();
+
+        let with_hint = config.build_authorize_url_with_login(&pkce, "s", Some("benhegartysefe"));
+        assert!(with_hint.contains("&login=benhegartysefe"));
+
+        let blank_hint = config.build_authorize_url_with_login(&pkce, "s", Some("   "));
+        assert!(!blank_hint.contains("&login="));
+
+        let no_hint = config.build_authorize_url_with_login(&pkce, "s", None);
+        assert!(!no_hint.contains("&login="));
+
+        let encoded_hint = config.build_authorize_url_with_login(&pkce, "s", Some("user+work"));
+        assert!(encoded_hint.contains("&login=user%2Bwork"));
     }
 
     // ==========================================================================

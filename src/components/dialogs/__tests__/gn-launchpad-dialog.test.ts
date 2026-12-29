@@ -14,6 +14,8 @@ let calls: { command: string; args: Args }[] = [];
 import '../gn-launchpad-dialog.ts';
 import type { GnLaunchpadDialog } from '../gn-launchpad-dialog.ts';
 import { CredentialKeys } from '../../../services/credential.service.ts';
+import { repositoryStore } from '../../../stores/repository.store.ts';
+import { settingsStore } from '../../../stores/settings.store.ts';
 import { unifiedProfileStore } from '../../../stores/unified-profile.store.ts';
 import type { IntegrationAccount, IntegrationConfig } from '../../../types/unified-profile.types.ts';
 
@@ -74,7 +76,7 @@ describe('gn-launchpad-dialog', () => {
     $(el, '[data-filter="checks"]')!.click();
     await el.updateComplete;
     expect(titles(el)).to.deep.equal(['My broken one']);
-    expect(text(el, '[data-filter="reviews"]')).to.equal('Review requests (1)');
+    expect(text(el, '[data-filter="reviews"]')).to.equal('Review requests 1');
   });
 
   it('opens the review and the check', async () => {
@@ -173,12 +175,132 @@ describe('gn-launchpad-dialog', () => {
     expect(text(el, '[data-refresh-time]')).to.include('Last refresh');
   });
 
-  it('renders inline as a center-pane view without a modal and closes from its header button', async () => {
+  it('renders inline as a center-pane view without a modal or duplicate header', async () => {
     const el = await open();
     await waitUntil(() => titles(el).length === 2);
     expect($(el, 'gn-modal')).to.equal(null);
-    setTimeout(() => $(el, '.close-btn')!.click());
+    expect($(el, '.launchpad-header')).to.equal(null);
+    expect($(el, '.close-btn')).to.equal(null);
+    setTimeout(() => el.close());
     await oneEvent(el, 'close');
     expect(el.open).to.equal(false);
+  });
+
+  it('filters by persisted project/owner scope pills and open-repos toggle', async () => {
+    settingsStore.getState().setLaunchpadSelectedScopes([]);
+    settingsStore.getState().setLaunchpadOpenReposOnly(false);
+    settingsStore.getState().setLaunchpadDirectReviewsOnly(true);
+    repositoryStore.getState().reset();
+    repositoryStore.getState().addRepository({
+      path: '/repo/app',
+      name: 'app',
+      isValid: true,
+      isBare: false,
+      headRef: 'main',
+      detachedHeadOid: null,
+      state: 'clean',
+      isShallow: false,
+      isPartialClone: false,
+      cloneFilter: null,
+    });
+    repositoryStore.getState().updateRepoData('/repo/app', {
+      remotes: [{ name: 'origin', url: 'https://github.com/octo/app.git', pushUrl: null }],
+    });
+
+    const el = await open();
+    await waitUntil(() => titles(el).length === 2);
+
+    // Scope pills for 'octo' and 'g' appear and filter the list
+    $(el, '.scope-pill[data-scope="octo"]')!.click();
+    await el.updateComplete;
+    expect(titles(el)).to.deep.equal(['Please review']);
+    expect(settingsStore.getState().launchpadSelectedScopes).to.deep.equal(['octo']);
+
+    // Clear restores all items
+    $(el, '.scope-clear')!.click();
+    await el.updateComplete;
+    expect(titles(el)).to.deep.equal(['Please review', 'My broken one']);
+
+    // Open repos only keeps only octo/app
+    $(el, '[data-toggle="open-repos"]')!.click();
+    await el.updateComplete;
+    expect(titles(el)).to.deep.equal(['Please review']);
+    expect(settingsStore.getState().launchpadOpenReposOnly).to.equal(true);
+
+    // Direct reviews toggle persists and triggers a refresh
+    const callsBefore = calls.filter((c) => c.command === 'get_github_launchpad').length;
+    $(el, '[data-toggle="direct-reviews"]')!.click();
+    await waitUntil(() => calls.filter((c) => c.command === 'get_github_launchpad').length > callsBefore);
+    expect(settingsStore.getState().launchpadDirectReviewsOnly).to.equal(false);
+
+    // Clean up store state
+    settingsStore.getState().setLaunchpadSelectedScopes([]);
+    settingsStore.getState().setLaunchpadOpenReposOnly(false);
+    settingsStore.getState().setLaunchpadDirectReviewsOnly(true);
+    repositoryStore.getState().reset();
+  });
+
+  it('filters authored PRs via the Authored card and instant search', async () => {
+    unifiedProfileStore.getState().setAccounts([GITHUB]);
+    handlers.get_github_launchpad = ready(
+      { ...review, authoredByMe: false },
+      {
+        ...review,
+        url: 'https://github.com/octo/app/pull/2',
+        number: 2,
+        title: 'Migrate worker installer',
+        reviewRequested: false,
+        authoredByMe: true,
+      },
+    );
+
+    const el = await open();
+    await waitUntil(() => titles(el).length === 2);
+
+    $(el, '.filter[data-filter="mine"]')!.click();
+    await el.updateComplete;
+    expect(titles(el)).to.deep.equal(['Migrate worker installer']);
+
+    $(el, '.filter[data-filter="all"]')!.click();
+    await el.updateComplete;
+    const input = $(el, '.search-input') as HTMLInputElement;
+    input.value = 'worker';
+    input.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(titles(el)).to.deep.equal(['Migrate worker installer']);
+  });
+
+  it('renders chained PRs inside a connected stack group', async () => {
+    unifiedProfileStore.getState().setAccounts([GITHUB]);
+    handlers.get_github_launchpad = ready(
+      {
+        ...review,
+        url: 'https://github.com/sefe/dorc/pull/900',
+        repository: 'sefe/dorc',
+        number: 900,
+        title: 'S-008: MSI installer wiring',
+        headRef: 'feat/423-s008',
+        baseRef: 'feat/423-s006',
+        updatedAt: '2026-01-03T00:00:00Z',
+      },
+      {
+        ...review,
+        url: 'https://github.com/sefe/dorc/pull/899',
+        repository: 'sefe/dorc',
+        number: 899,
+        title: 'S-006: Move password reset',
+        headRef: 'feat/423-s006',
+        baseRef: 'main',
+        updatedAt: '2026-01-02T00:00:00Z',
+      },
+    );
+
+    const el = await open();
+    await waitUntil(() => el.shadowRoot!.querySelectorAll('.stack-group').length === 1);
+    const group = el.shadowRoot!.querySelector('.stack-group') as HTMLElement;
+    expect(getComputedStyle(group).flexShrink).to.equal('0');
+    expect(group.getBoundingClientRect().height).to.be.greaterThan(40);
+    expect(text(el, '.stack-header')).to.include('Stack').and.include('sefe/dorc').and.include('2 PRs');
+    expect(titles(el)).to.deep.equal(['S-006: Move password reset', 'S-008: MSI installer wiring']);
   });
 });

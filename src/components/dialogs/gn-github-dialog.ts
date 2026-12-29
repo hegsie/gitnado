@@ -1319,9 +1319,29 @@ export class GnGitHubDialog extends GnProviderDialogBase<
     this.error = null;
     this.oauthTargetAccountId = this.selectedAccountId;
     this.oauthTargetWasAddingAccount = this.isAddingAccount;
+    const expectedLogin =
+      this.selectedAccountId && !this.isAddingAccount
+        ? this.accounts.find((account) => account.id === this.selectedAccountId)?.cachedUser?.username
+        : undefined;
     // `startOAuth` never rejects — it reports failure through the OAuth state
     // subscriber — so the pinned target is cleared there, not here.
-    await oauthService.startOAuth('github', clientId);
+    await oauthService.startOAuth('github', clientId, undefined, expectedLogin);
+  }
+
+  private getMismatchedAccountError(
+    accountId: string,
+    signedInLogin?: string | null,
+  ): string | null {
+    const expectedLogin = getAccountsByType('github')
+      .find((account) => account.id === accountId)
+      ?.cachedUser?.username?.trim();
+    if (!expectedLogin || !signedInLogin) {
+      return null;
+    }
+    if (expectedLogin.toLowerCase() === signedInLogin.toLowerCase()) {
+      return null;
+    }
+    return `Signed in as @${signedInLogin}, which does not match this account (@${expectedLogin}). Sign in as @${expectedLogin} or add @${signedInLogin} as a new account.`;
   }
 
   /**
@@ -1368,8 +1388,9 @@ export class GnGitHubDialog extends GnProviderDialogBase<
       this.isAddingAccount !== targetWasAddingAccount;
     const invalidatedLoad = !selectionChangedDuringOAuth();
     const generation = this.beginAccountOp(invalidatedLoad);
+    const isUpdatingExistingAccount = Boolean(targetAccountId && !targetWasAddingAccount);
     const targetAccountExists = (): boolean =>
-      !targetAccountId ||
+      !isUpdatingExistingAccount ||
       getAccountsByType('github').some((account) => account.id === targetAccountId);
     let applyOAuthResultToSelection = false;
     let connectedAccountId: string | undefined;
@@ -1409,7 +1430,15 @@ export class GnGitHubDialog extends GnProviderDialogBase<
         existingAccountsCount: this.accounts.length,
       });
 
-      if (targetAccountId) {
+      if (isUpdatingExistingAccount && targetAccountId) {
+        const mismatchError = this.getMismatchedAccountError(targetAccountId, user?.login);
+        if (mismatchError) {
+          if (!selectionChangedDuringOAuth()) {
+            this.error = mismatchError;
+          }
+          showToast(mismatchError, 'error');
+          return;
+        }
         log.debug('Storing token for existing account', { accountId: targetAccountId });
         await credentialService.storeAccountOAuthToken(
           'github',
@@ -1560,6 +1589,14 @@ export class GnGitHubDialog extends GnProviderDialogBase<
 
       // If we had a selected account when Save was clicked, save token to that account
       if (targetAccountId && !targetWasAddingAccount) {
+        const mismatchError = this.getMismatchedAccountError(targetAccountId, user?.login);
+        if (mismatchError) {
+          if (generation === this.loadGeneration) {
+            this.error = mismatchError;
+          }
+          showToast(mismatchError, 'error');
+          return;
+        }
         await credentialService.storeAccountToken('github', targetAccountId, tokenToSave);
         // Refresh cachedUser so the profile manager shows the up-to-date
         // avatar/username immediately instead of waiting for background validation.

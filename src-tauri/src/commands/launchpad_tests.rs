@@ -34,6 +34,8 @@ fn github_pr(number: u64, rollup: Value) -> Value {
         "url": format!("https://github.com/octo/app/pull/{number}"),
         "isDraft": false,
         "updatedAt": "2026-01-02T03:04:05Z",
+        "headRefName": format!("feat/pr-{number}"),
+        "baseRefName": "main",
         "author": { "login": "ada" },
         "repository": { "nameWithOwner": "octo/app" },
         "commits": { "nodes": [{ "commit": { "statusCheckRollup": rollup } }] },
@@ -108,7 +110,8 @@ async fn github_lists_own_requests_only_when_a_check_fails() {
         .github_search("q", false)
         .await
         .unwrap();
-    assert_eq!(numbers(&found), [1, 4]);
+    assert_eq!(numbers(&found), [1, 2, 3, 4]);
+    assert!(found.items.iter().all(|item| item.authored_by_me));
     let checks = "https://github.com/octo/app/pull/1/checks";
     assert_eq!(
         found.items[0].failing_checks,
@@ -118,7 +121,11 @@ async fn github_lists_own_requests_only_when_a_check_fails() {
             check("ci/x", checks)
         ]
     );
-    assert_eq!(found.items[1].failing_checks.len(), 1);
+    assert!(found.items[1].failing_checks.is_empty());
+    assert!(found.items[2].failing_checks.is_empty());
+    assert_eq!(found.items[3].failing_checks.len(), 1);
+    assert_eq!(found.items[0].head_ref.as_deref(), Some("feat/pr-1"));
+    assert_eq!(found.items[0].base_ref.as_deref(), Some("main"));
     assert!(!found.items[0].review_requested);
 }
 
@@ -249,11 +256,13 @@ async fn gitlab_failing_pipelines_link_to_the_pipeline() {
         ),
     ]);
     let found = api("GitLab", &server).gitlab_failing().await.unwrap();
-    assert_eq!(numbers(&found), [1]);
+    assert_eq!(numbers(&found), [1, 2]);
+    assert!(found.items.iter().all(|item| item.authored_by_me));
     assert_eq!(
         found.items[0].failing_checks,
         [check("Pipeline #91", "https://gitlab.com/p/91")]
     );
+    assert!(found.items[1].failing_checks.is_empty());
     assert!(found.warnings[0].contains("Pipelines not read (1)"));
 }
 
@@ -330,12 +339,16 @@ async fn bitbucket_searches_every_workspace_and_repository() {
         ),
     ]);
     let found = api("Bitbucket", &server).bitbucket("").await.unwrap();
-    assert_eq!(numbers(&found), [1, 3]);
+    assert_eq!(numbers(&found), [1, 3, 4]);
     assert!(found.items[0].review_requested);
+    assert!(!found.items[0].authored_by_me);
+    assert!(found.items[1].authored_by_me);
     assert_eq!(
         found.items[1].failing_checks,
         [check("Pipeline", "https://bitbucket.org/run/1")]
     );
+    assert!(found.items[2].authored_by_me);
+    assert!(found.items[2].failing_checks.is_empty());
     // The workspace that could not be read is named as a gap, not hidden
     assert!(found
         .warnings
@@ -495,13 +508,15 @@ async fn azure_looks_in_every_project() {
     let found = api("Azure DevOps", &server).azure("org").await.unwrap();
     assert_eq!(
         numbers(&found),
-        [1, 3],
-        "voted on and since fixed are left out"
+        [1, 3, 4],
+        "voted-on reviews are left out while own open PRs are included"
     );
     assert_eq!(
         found.items[0].url,
         format!("{}/org/Team/_git/my%20app/pullrequest/1", server.url)
     );
+    assert!(found.items[0].review_requested && !found.items[0].authored_by_me);
+    assert!(found.items[1].authored_by_me);
     assert_eq!(
         found.items[1].failing_checks,
         [check(
@@ -509,6 +524,7 @@ async fn azure_looks_in_every_project() {
             &format!("{}/org/p1/_build/results?buildId=77", server.url)
         )]
     );
+    assert!(found.items[2].authored_by_me && found.items[2].failing_checks.is_empty());
     assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
     assert!(found.warnings[0].contains("Projects not read (1)"));
 }
@@ -526,6 +542,9 @@ async fn one_half_failing_leaves_the_other() {
         draft: false,
         updated_at: String::new(),
         review_requested: true,
+        authored_by_me: false,
+        head_ref: None,
+        base_ref: None,
         failing_checks: Vec::new(),
     };
     let error = || Err(GitnadoError::OperationFailed("rate limit".into()));
@@ -943,9 +962,97 @@ async fn offline_mode_refuses_every_provider() {
         get_bitbucket_launchpad(String::new(), t())
             .await
             .unwrap_err(),
-        get_ado_launchpad("org".into(), t()).await.unwrap_err(),
+        get_ado_launchpad("org".into(), t(), None, None)
+            .await
+            .unwrap_err(),
     ];
     for error in errors {
         assert!(matches!(error, GitnadoError::NetworkBlocked(_)), "{error}");
     }
+}
+
+#[tokio::test]
+async fn azure_direct_reviews_only_filters_team_only_requests() {
+    let _guard = no_policy();
+    let direct_pr = azure_pr(10, 0);
+    let team_only_pr = json!({
+        "pullRequestId": 11,
+        "title": "Team review PR",
+        "createdBy": { "displayName": "Bob" },
+        "creationDate": "2026-01-02T03:04:05Z",
+        "repository": { "id": "r1", "name": "my app", "project": { "id": "p1", "name": "Team" } },
+        "reviewers": [{ "id": "TEAM-GROUP-1", "isContainer": true, "vote": 0 }],
+    });
+    let routes = || {
+        vec![
+            (
+                "GET /org/_apis/connectionData",
+                vec![(200, json!({ "authenticatedUser": { "id": "me-1" } }))],
+            ),
+            (
+                "GET /org/_apis/projects",
+                vec![(200, json!({ "value": [{ "id": "p1" }] }))],
+            ),
+            (
+                "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.reviewerId=me-1",
+                vec![(200, json!({ "value": [direct_pr.clone(), team_only_pr.clone()] }))],
+            ),
+            (
+                "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.creatorId=me-1",
+                vec![(200, json!({ "value": [] }))],
+            ),
+        ]
+    };
+
+    let server_direct = MockHttp::start(routes());
+    let direct_only = api("Azure DevOps", &server_direct)
+        .azure_with_options("org", true, None)
+        .await
+        .unwrap();
+    assert_eq!(numbers(&direct_only), [10]);
+
+    let server_all = MockHttp::start(routes());
+    let with_teams = api("Azure DevOps", &server_all)
+        .azure_with_options("org", false, None)
+        .await
+        .unwrap();
+    assert_eq!(numbers(&with_teams), [10, 11]);
+}
+
+#[tokio::test]
+async fn azure_project_filter_skips_unselected_projects() {
+    let _guard = no_policy();
+    let server = MockHttp::start(vec![
+        (
+            "GET /org/_apis/connectionData",
+            vec![(200, json!({ "authenticatedUser": { "id": "me-1" } }))],
+        ),
+        (
+            "GET /org/_apis/projects",
+            vec![(
+                200,
+                json!({
+                    "value": [
+                        { "id": "p1", "name": "Deployment Orchestrator" },
+                        { "id": "p2", "name": "ETRMs" }
+                    ]
+                }),
+            )],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.reviewerId=me-1",
+            vec![(200, json!({ "value": [azure_pr(42, 0)] }))],
+        ),
+        (
+            "GET /org/p1/_apis/git/pullrequests?api-version=7.1&searchCriteria.status=active&searchCriteria.creatorId=me-1",
+            vec![(200, json!({ "value": [] }))],
+        ),
+    ]);
+    let wanted = vec!["deployment orchestrator".to_string()];
+    let filtered = api("Azure DevOps", &server)
+        .azure_with_options("org", true, Some(&wanted))
+        .await
+        .unwrap();
+    // p2 (ETRMs) has no mock route; passing proves it was never requested
+    assert_eq!(numbers(&filtered), [42]);
 }

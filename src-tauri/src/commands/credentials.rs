@@ -1067,23 +1067,63 @@ pub(crate) fn write_keyring_token(service: &str, key: &str, value: &str) -> Resu
     {
         // Chunk transparently: Windows Credential Manager caps a secret at 2560
         // bytes, which large Entra tokens exceed.
-        crate::services::keyring_util::set(service, key, value).map_err(|e| {
-            #[cfg(target_os = "linux")]
-            {
-                GitnadoError::OperationFailed(format!(
-                    "Failed to store token: {e}. Linux credential storage requires an \
-                         available, unlocked Secret Service provider such as GNOME Keyring \
-                         or KWallet."
-                ))
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                GitnadoError::OperationFailed(format!("Failed to store token: {e}"))
-            }
-        })?;
+        crate::services::keyring_util::set(service, key, value)
+            .map_err(|e| GitnadoError::OperationFailed(format_store_token_error(&e.to_string())))?;
     }
 
     Ok(())
+}
+
+/// Format a keyring write error into a user-actionable message.
+///
+/// Windows Credential Manager returns Win32 `ERROR_NOT_ENOUGH_MEMORY` (code 8)
+/// when its per-user credential vault reaches its quota, which `keyring`
+/// surfaces as an opaque `"Platform secure storage failure: Windows error code 8"`.
+/// Translating that into a clear explanation tells the user how to fix it.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn format_store_token_error(raw_error: &str) -> String {
+    if is_windows_credential_vault_full(raw_error) {
+        return "Windows Credential Manager is full and cannot store any more credentials. \
+            Open Credential Manager (Control Panel -> Windows Credentials -> Generic Credentials), \
+            remove old or unused entries, and try again."
+            .to_string();
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        format!(
+            "Failed to store token: {raw_error}. Linux credential storage requires an \
+             available, unlocked Secret Service provider such as GNOME Keyring \
+             or KWallet."
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        format!("Failed to store token: {raw_error}")
+    }
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn is_windows_credential_vault_full(raw_error: &str) -> bool {
+    let lower = raw_error.to_ascii_lowercase();
+    if lower.contains("error_not_enough_memory")
+        || lower.contains("not enough memory")
+        || lower.contains("not enough storage")
+    {
+        return true;
+    }
+
+    // Match "windows error code 8" as a whole number so codes like 80 or 87 do not match.
+    const PREFIX: &str = "windows error code ";
+    if let Some(idx) = lower.find(PREFIX) {
+        let rest = &lower[idx + PREFIX.len()..];
+        let code: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if code == "8" {
+            return true;
+        }
+    }
+
+    false
 }
 
 /// `security` exit status for errSecItemNotFound: the one failure that means
@@ -1741,6 +1781,42 @@ mod tests {
             !target.resolved,
             "an unresolved target must not reach the ssh probe"
         );
+    }
+
+    #[test]
+    fn format_store_token_error_explains_full_windows_credential_manager() {
+        for raw in [
+            "Platform secure storage failure: Windows error code 8",
+            "Platform secure storage failure: Windows error code 8 (ERROR_NOT_ENOUGH_MEMORY)",
+            "Not enough memory resources are available to process this command",
+            "Not enough storage is available to process this command",
+        ] {
+            let msg = format_store_token_error(raw);
+            assert!(
+                msg.contains("Windows Credential Manager is full"),
+                "expected vault-full guidance for `{raw}`, got: {msg}"
+            );
+            assert!(
+                msg.contains("Generic Credentials"),
+                "expected cleanup instructions for `{raw}`, got: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn format_store_token_error_preserves_other_errors() {
+        for raw in [
+            "Platform secure storage failure: Windows error code 87",
+            "Platform secure storage failure: Windows error code 80",
+            "Access is denied",
+        ] {
+            let msg = format_store_token_error(raw);
+            assert!(
+                !msg.contains("Windows Credential Manager is full"),
+                "`{raw}` must not be misclassified as vault-full: {msg}"
+            );
+            assert!(msg.contains(raw), "original error should remain in `{msg}`");
+        }
     }
 
     /// Point a repo at a `store` credential helper holding `entries`, each one

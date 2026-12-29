@@ -184,10 +184,22 @@ pub fn set(service: &str, account: &str, secret: &str) -> Result<(), Error> {
     };
     let chunks = split_into_chunks(secret);
     for (i, chunk) in chunks.iter().enumerate() {
-        entry(service, &chunk_account(account, new_slot, i))?.set_password(chunk)?;
+        if let Err(e) = entry(service, &chunk_account(account, new_slot, i))?.set_password(chunk) {
+            // Roll back partially-written chunks in the uncommitted slot so a
+            // failed write (e.g. a full Windows Credential Manager vault) does
+            // not leave extra orphan entries behind. The old generation lives in
+            // the other slot and remains intact.
+            sweep_chunks_logged(service, account, new_slot, 0);
+            return Err(e);
+        }
     }
     // COMMIT — from here reads resolve to the new generation.
-    entry(service, &meta_account(account))?.set_password(&format_meta(chunks.len(), new_slot))?;
+    if let Err(e) =
+        entry(service, &meta_account(account))?.set_password(&format_meta(chunks.len(), new_slot))
+    {
+        sweep_chunks_logged(service, account, new_slot, 0);
+        return Err(e);
+    }
 
     // Best-effort cleanup (store already committed): any stale plain primary, the
     // previous generation, and any leftover higher-index chunks in the reused slot.

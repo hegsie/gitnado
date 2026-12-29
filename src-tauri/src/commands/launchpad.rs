@@ -25,7 +25,7 @@ use crate::error::{GitnadoError, Result};
 use crate::services::provider_http::{self, Auth};
 
 /// Lookups in flight at a time, per account.
-const CONCURRENCY: usize = 5;
+const CONCURRENCY: usize = 12;
 /// Pages read of any one listing.
 const MAX_PAGES: usize = 10;
 const PER_PAGE: usize = 100;
@@ -59,6 +59,14 @@ pub struct LaunchpadItem {
     /// not say (Azure DevOps).
     pub updated_at: String,
     pub review_requested: bool,
+    /// True when this request was opened by the signed-in account.
+    pub authored_by_me: bool,
+    /// Source branch name (without `refs/heads/`), when reported by the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_ref: Option<String>,
+    /// Target/base branch name (without `refs/heads/`), when reported by the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
     /// Only filled for the account's own requests
     pub failing_checks: Vec<FailingCheck>,
 }
@@ -261,7 +269,7 @@ const GITHUB_QUERY: &str = "query($q: String!, $after: String, $first: Int!) {
   search(query: $q, type: ISSUE, first: $first, after: $after) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      number title url isDraft updatedAt
+      number title url isDraft updatedAt headRefName baseRefName
       author { login }
       repository { nameWithOwner }
       commits(last: 1) { nodes { commit { statusCheckRollup {
@@ -378,9 +386,6 @@ impl Api {
                 } else {
                     github_failing_checks(&request, &url)
                 };
-                if !reviews && failing_checks.is_empty() {
-                    continue;
-                }
                 found.items.push(LaunchpadItem {
                     url,
                     repository: string(&request, "/repository/nameWithOwner"),
@@ -390,6 +395,9 @@ impl Api {
                     draft: request["isDraft"] == Value::Bool(true),
                     updated_at: string(&request, "/updatedAt"),
                     review_requested: reviews,
+                    authored_by_me: !reviews,
+                    head_ref: branch_name(text(&request, "/headRefName")),
+                    base_ref: branch_name(text(&request, "/baseRefName")),
                     failing_checks,
                 });
             }
@@ -425,6 +433,16 @@ impl Api {
 // GitLab
 // ---------------------------------------------------------------------------
 
+fn branch_name(raw: Option<&str>) -> Option<String> {
+    let name = raw?.trim();
+    let stripped = name.strip_prefix("refs/heads/").unwrap_or(name);
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_string())
+    }
+}
+
 fn gitlab_item(request: &Value) -> Option<LaunchpadItem> {
     let full = string(request, "/references/full");
     Some(LaunchpadItem {
@@ -439,6 +457,9 @@ fn gitlab_item(request: &Value) -> Option<LaunchpadItem> {
         draft: request["draft"] == Value::Bool(true),
         updated_at: string(request, "/updated_at"),
         review_requested: false,
+        authored_by_me: false,
+        head_ref: branch_name(text(request, "/source_branch")),
+        base_ref: branch_name(text(request, "/target_branch")),
         failing_checks: Vec::new(),
     })
 }
@@ -534,15 +555,15 @@ impl Api {
         .await;
         for request in split(details, "Pipelines not read", &mut found.warnings) {
             let pipeline = &request["head_pipeline"];
-            if text(pipeline, "/status") != Some("failed") {
-                continue;
-            }
             if let Some(mut item) = gitlab_item(&request) {
-                item.failing_checks.push(FailingCheck {
-                    name: format!("Pipeline #{}", pipeline["id"]),
-                    url: web_url(text(pipeline, "/web_url"))
-                        .unwrap_or_else(|| format!("{}/pipelines", item.url)),
-                });
+                item.authored_by_me = true;
+                if text(pipeline, "/status") == Some("failed") {
+                    item.failing_checks.push(FailingCheck {
+                        name: format!("Pipeline #{}", pipeline["id"]),
+                        url: web_url(text(pipeline, "/web_url"))
+                            .unwrap_or_else(|| format!("{}/pipelines", item.url)),
+                    });
+                }
                 found.items.push(item);
             }
         }
@@ -564,6 +585,9 @@ fn bitbucket_item(request: &Value) -> Option<LaunchpadItem> {
         draft: request["draft"] == Value::Bool(true),
         updated_at: string(request, "/updated_on"),
         review_requested: false,
+        authored_by_me: false,
+        head_ref: branch_name(text(request, "/source/branch/name")),
+        base_ref: branch_name(text(request, "/destination/branch/name")),
         failing_checks: Vec::new(),
     })
 }
@@ -795,11 +819,10 @@ impl Api {
             Ok((item, warnings))
         }))
         .await;
-        for (item, warnings) in split(checked, "Builds not read", &mut found.warnings) {
+        for (mut item, warnings) in split(checked, "Builds not read", &mut found.warnings) {
             found.warnings.extend(warnings);
-            if !item.failing_checks.is_empty() {
-                found.items.push(item);
-            }
+            item.authored_by_me = true;
+            found.items.push(item);
         }
         Ok(found)
     }
@@ -850,7 +873,17 @@ fn azure_failing_statuses(
 }
 
 impl Api {
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn azure(&self, organization: &str) -> Result<Launchpad> {
+        self.azure_with_options(organization, true, None).await
+    }
+
+    async fn azure_with_options(
+        &self,
+        organization: &str,
+        direct_reviews_only: bool,
+        project_filter: Option<&[String]>,
+    ) -> Result<Launchpad> {
         let root = format!("{}/{}", self.base, urlencoding::encode(organization));
         let me = self
             .get(&format!(
@@ -865,6 +898,7 @@ impl Api {
             })?
             .to_string();
         let mut warnings = Vec::new();
+        let filter = project_filter.filter(|list| !list.is_empty());
         let projects: Vec<String> = self
             .list(
                 "/value",
@@ -879,10 +913,21 @@ impl Api {
             )
             .await?
             .iter()
+            .filter(|p| {
+                let Some(allowed) = filter else {
+                    return true;
+                };
+                let name = text(p, "/name");
+                let id = text(p, "/id");
+                allowed.iter().any(|wanted| {
+                    name.is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+                        || id.is_some_and(|i| i.eq_ignore_ascii_case(wanted))
+                })
+            })
             .filter_map(|p| text(p, "/id").map(str::to_string))
             .collect();
         let (reviews, mine) = tokio::join!(
-            self.azure_reviews(&root, &projects, &me),
+            self.azure_reviews(&root, &projects, &me, direct_reviews_only),
             self.azure_failing(&root, &projects, &me)
         );
         let mut all = combine(reviews, mine)?;
@@ -933,17 +978,31 @@ impl Api {
         Ok(all)
     }
 
-    async fn azure_reviews(&self, root: &str, projects: &[String], me: &str) -> Result<Launchpad> {
+    async fn azure_reviews(
+        &self,
+        root: &str,
+        projects: &[String],
+        me: &str,
+        direct_reviews_only: bool,
+    ) -> Result<Launchpad> {
         let mut found = Launchpad::default();
         let requests = self
             .azure_requests(root, projects, "reviewerId", me, &mut found.warnings)
             .await?;
         for request in requests {
-            // Any vote, "waiting for author" included, passes the turn on
-            let done = items(&request, "/reviewers").iter().any(|r| {
+            let reviewers = items(&request, "/reviewers");
+            let mine = reviewers.iter().find(|r| {
                 text(r, "/id").is_some_and(|id| id.eq_ignore_ascii_case(me))
-                    && (r["vote"].as_i64().unwrap_or_default() != 0
-                        || r["hasDeclined"] == Value::Bool(true))
+                    && r["isContainer"] != Value::Bool(true)
+            });
+            if direct_reviews_only && mine.is_none() {
+                // ADO's reviewerId filter also returns PRs assigned only to a
+                // team/group the user belongs to; skip those unless opted in.
+                continue;
+            }
+            // Any vote, "waiting for author" included, passes the turn on
+            let done = mine.is_some_and(|r| {
+                r["vote"].as_i64().unwrap_or_default() != 0 || r["hasDeclined"] == Value::Bool(true)
             });
             if let Some(mut item) = azure_item(root, &request).filter(|_| !done) {
                 item.review_requested = true;
@@ -969,7 +1028,7 @@ impl Api {
             })
         }))
         .await;
-        for (item, warnings) in split(
+        for (mut item, warnings) in split(
             checked.into_iter().flatten().collect(),
             "Checks not read",
             &mut found.warnings,
@@ -979,9 +1038,8 @@ impl Api {
                     found.warnings.push(warning);
                 }
             }
-            if !item.failing_checks.is_empty() {
-                found.items.push(item);
-            }
+            item.authored_by_me = true;
+            found.items.push(item);
         }
         Ok(found)
     }
@@ -1114,6 +1172,9 @@ fn azure_item(root: &str, request: &Value) -> Option<LaunchpadItem> {
         draft: request["isDraft"] == Value::Bool(true),
         updated_at: string(request, "/creationDate"),
         review_requested: false,
+        authored_by_me: false,
+        head_ref: branch_name(text(request, "/sourceRefName")),
+        base_ref: branch_name(text(request, "/targetRefName")),
         failing_checks: Vec::new(),
     })
 }
@@ -1162,13 +1223,22 @@ pub async fn get_bitbucket_launchpad(workspace: String, token: String) -> Result
 }
 
 #[command]
-pub async fn get_ado_launchpad(organization: String, token: String) -> Result<Launchpad> {
+pub async fn get_ado_launchpad(
+    organization: String,
+    token: String,
+    direct_reviews_only: Option<bool>,
+    projects: Option<Vec<String>>,
+) -> Result<Launchpad> {
     Api {
         label: "Azure DevOps",
         base: "https://dev.azure.com".to_string(),
         auth: Auth::Header(azure_devops::get_auth_header(&token)),
     }
-    .azure(organization.trim())
+    .azure_with_options(
+        organization.trim(),
+        direct_reviews_only.unwrap_or(true),
+        projects.as_deref(),
+    )
     .await
 }
 

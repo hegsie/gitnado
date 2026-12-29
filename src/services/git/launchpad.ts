@@ -21,6 +21,12 @@ export interface LaunchpadItem {
   /** ISO 8601; the opening date on Azure DevOps, which reports no update. */
   updatedAt: string;
   reviewRequested: boolean;
+  /** True when the signed-in account opened this request. */
+  authoredByMe?: boolean;
+  /** Source branch name (without `refs/heads/`), when reported by the provider. */
+  headRef?: string;
+  /** Target/base branch name (without `refs/heads/`), when reported by the provider. */
+  baseRef?: string;
   /** Only filled for the account's own requests. */
   failingChecks: FailingCheck[];
 }
@@ -52,6 +58,15 @@ export async function getBitbucketLaunchpad(
 export async function getAdoLaunchpad(
   organization: string,
   token: string,
+  directReviewsOnly?: boolean,
+  projects?: readonly string[],
 ): Promise<CommandResult<LaunchpadResult>> {
-  return invokeProviderCommand<LaunchpadResult>('get_ado_launchpad', { organization, token });
+  const args: Record<string, unknown> = { organization, token };
+  if (directReviewsOnly !== undefined) {
+    args.directReviewsOnly = directReviewsOnly;
+  }
+  if (projects && projects.length > 0) {
+    args.projects = projects;
+  }
+  return invokeProviderCommand<LaunchpadResult>('get_ado_launchpad', args);
 }

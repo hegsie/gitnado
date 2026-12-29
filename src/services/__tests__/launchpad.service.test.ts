@@ -12,8 +12,11 @@ let calls: { command: string; args: Args }[] = [];
 };
 
 import {
+  groupInboxStacks,
+  launchpadScopeOf,
   listLaunchpadSources,
   loadLaunchpadSource,
+  matchesOpenRepository,
   mergeInbox,
   type LaunchpadSource,
 } from '../launchpad.service.ts';
@@ -195,7 +198,7 @@ describe('launchpad.service', () => {
         source: source('b'),
         items: [
           item('https://X.test/o/r/pull/1/', { reviewRequested: false, failingChecks: [check] }),
-          item('https://x.test/o/r/pull/1', { reviewRequested: false, failingChecks: [check] }),
+          item('https://x.test/o/r/pull/1', { reviewRequested: false, authoredByMe: true, failingChecks: [check] }),
           item('https://x.test/o/r/pull/10'),
         ],
       },
@@ -206,6 +209,7 @@ describe('launchpad.service', () => {
     ]);
     expect(merged[0].accounts).to.deep.equal(['Work a', 'Work b']);
     expect(merged[0].reviewRequested).to.equal(true);
+    expect(merged[0].authoredByMe).to.equal(true);
     expect(merged[0].failingChecks).to.deep.equal([check]);
   });
 
@@ -222,5 +226,93 @@ describe('launchpad.service', () => {
       },
     ]);
     expect(merged.map((i) => i.url.split('/').pop())).to.deep.equal(['new', 'old', 'none']);
+  });
+
+  it('extracts project/owner scopes and matches open repositories across providers', () => {
+    expect(launchpadScopeOf({ repository: 'Trading Core/client' })).to.equal('Trading Core');
+    expect(launchpadScopeOf({ repository: 'hegsie/gitnado' })).to.equal('hegsie');
+    expect(launchpadScopeOf({ repository: 'org/sub/service' })).to.equal('org/sub');
+    expect(launchpadScopeOf({ repository: 'solo' })).to.equal('solo');
+
+    const openRepos = [
+      {
+        repository: { name: 'dorc' },
+        remotes: [
+          { url: 'https://dev.azure.com/sefe/Deployment%20Orchestrator/_git/dorc' },
+        ],
+      },
+      {
+        repository: { name: 'gitnado' },
+        remotes: [{ url: 'git@github.com:hegsie/gitnado.git' }],
+      },
+    ];
+    expect(matchesOpenRepository({ repository: 'Deployment Orchestrator/dorc' }, openRepos)).to.equal(true);
+    expect(matchesOpenRepository({ repository: 'hegsie/gitnado' }, openRepos)).to.equal(true);
+    expect(matchesOpenRepository({ repository: 'ETRMs/UploadersDownloaders' }, openRepos)).to.equal(false);
+  });
+
+  it('forwards directReviewsOnly and projects to Azure DevOps launchpad calls when specified', async () => {
+    handlers.get_ado_launchpad = () => ({ items: [], warnings: [] });
+    await loadLaunchpadSource(source('ado', { type: 'azure-devops', organization: 'sefe' }), {
+      directReviewsOnly: false,
+      projects: ['Deployment Orchestrator', 'Trading Core'],
+    });
+    expect(launchpadCalls()).to.deep.equal([
+      {
+        command: 'get_ado_launchpad',
+        args: {
+          organization: 'sefe',
+          token: 'token:azure-devops_token_ado',
+          directReviewsOnly: false,
+          projects: ['Deployment Orchestrator', 'Trading Core'],
+        },
+      },
+    ]);
+  });
+
+  it('groups chained PRs by baseRef -> headRef into bottom-to-top stacks', () => {
+    const merged = mergeInbox([
+      {
+        source: source('gh'),
+        items: [
+          item('https://github.com/sefe/dorc/pull/900', {
+            repository: 'sefe/dorc',
+            updatedAt: '2026-01-03T00:00:00Z',
+            headRef: 'feat/s008',
+            baseRef: 'feat/s006',
+          }),
+          item('https://github.com/sefe/dorc/pull/899', {
+            repository: 'sefe/dorc',
+            updatedAt: '2026-01-02T00:00:00Z',
+            headRef: 'feat/s006',
+            baseRef: 'feat/s005',
+          }),
+          item('https://github.com/sefe/dorc/pull/898', {
+            repository: 'sefe/dorc',
+            updatedAt: '2026-01-01T00:00:00Z',
+            headRef: 'feat/s005',
+            baseRef: 'main',
+          }),
+          item('https://github.com/sefe/dorc/pull/1038', {
+            repository: 'sefe/dorc',
+            updatedAt: '2026-01-04T00:00:00Z',
+            headRef: 'chore/sdk',
+            baseRef: 'main',
+          }),
+        ],
+      },
+    ]);
+    const entries = groupInboxStacks(merged);
+    expect(entries.length).to.equal(2);
+    expect(entries[0].kind).to.equal('single');
+    expect(entries[1].kind).to.equal('stack');
+    if (entries[1].kind === 'stack') {
+      expect(entries[1].base).to.equal('main');
+      expect(entries[1].items.map((i) => i.headRef)).to.deep.equal([
+        'feat/s005',
+        'feat/s006',
+        'feat/s008',
+      ]);
+    }
   });
 });
