@@ -32,7 +32,7 @@ import {
   sendFeedback,
   unstagedEntries,
 } from '../change-feed.service.ts';
-import { createTerminalSession, handlePtyExit, resetTerminalsForTests } from '../terminal.service.ts';
+import { createTerminalSession, handlePtyExit, launchTerminalAgent, resetTerminalsForTests } from '../terminal.service.ts';
 import { repositoryStore } from '../../stores/repository.store.ts';
 import type { IndexedDiffHunk, StatusEntry } from '../../types/git.types.ts';
 
@@ -74,6 +74,7 @@ describe('change feed service', () => {
   });
 
   it('does not load hunks beyond the file cap', async () => {
+    expect(await loadFeed('/wt', [])).to.deep.equal([]);
     responses.get_file_hunks = { hunks: [] };
     const many = Array.from({ length: MAX_FEED_FILES + 2 }, (_, i) => entry(`f${String(i).padStart(3, '0')}.ts`, 'modified'));
     const feed = await loadFeed('/wt', many);
@@ -94,6 +95,9 @@ describe('change feed service', () => {
   it('types feedback into the running terminal in that worktree and submits it', async () => {
     await createTerminalSession({ repoPath: '/repo', cwd: '/wt/other' });
     const agent = await createTerminalSession({ repoPath: '/repo', cwd: '/wt/agent/', label: 'claude' });
+    await launchTerminalAgent(agent, 'claude; exit');
+    await createTerminalSession({ repoPath: '/repo', cwd: '/wt/agent' });
+    calls.length = 0;
     expect(findAgentTerminal('/wt/agent')?.key).to.equal(agent.key);
 
     const result = await sendFeedback('/wt/agent', 'Feedback on a.ts: rename it');
@@ -102,9 +106,24 @@ describe('change feed service', () => {
     expect(write.args).to.deep.equal({ id: agent.ptyId, data: 'Feedback on a.ts: rename it\r' });
   });
 
+  it('rejects ambiguous agents, failed launches and exited sessions', async () => {
+    const first = await createTerminalSession({ repoPath: '/repo' });
+    const second = await createTerminalSession({ repoPath: '/repo' });
+    await launchTerminalAgent(first, 'claude; exit');
+    await launchTerminalAgent(second, 'codex; exit');
+    expect(findAgentTerminal('/repo')).to.be.undefined;
+    expect(findAgentTerminal('/other')).to.be.undefined;
+    handlePtyExit({ id: first.ptyId!, exitCode: 0 });
+    expect(findAgentTerminal('/repo')).to.equal(second);
+    handlePtyExit({ id: second.ptyId!, exitCode: 0 });
+    expect(await launchTerminalAgent(second, 'codex; exit')).to.be.false;
+    expect(findAgentTerminal('/repo')).to.be.undefined;
+  });
+
   it('falls back to the clipboard when no agent terminal is running there', async () => {
     const session = await createTerminalSession({ repoPath: '/repo', cwd: '/wt/agent' });
     handlePtyExit({ id: session.ptyId!, exitCode: 0 });
+    await createTerminalSession({ repoPath: '/repo', cwd: '/wt/agent', label: 'claude' });
     expect(findAgentTerminal('/wt/agent')).to.be.undefined;
 
     let copied = '';

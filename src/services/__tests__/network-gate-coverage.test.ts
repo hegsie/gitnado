@@ -324,6 +324,7 @@ const LOCAL_COMMANDS = new Set([
   'delete_template', 'delete_unified_profile', 'describe', 'detect_conflict_markers',
   'detect_file_encoding',
   'detect_unified_profile_for_repository', 'disable_sparse_checkout', 'discard_changes',
+  'discard_reviewed_changes', 'review_stamps',
   'drop_commit', 'drop_stash', 'edit_commit_date', 'edit_tag_message',
   'enable_sparse_checkout', 'erase_credentials', 'execute_interactive_rebase',
   'execute_unified_profiles_migration', 'export_mailbox', 'filter_commits', 'fixup_commit', 'generate_ssh_key',

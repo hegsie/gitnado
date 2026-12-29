@@ -18,6 +18,7 @@ import {
   formatFeedback,
   hunkRange,
   loadFeed,
+  revertReviewedFiles,
   sendFeedback,
   type FeedFile,
 } from '../../services/change-feed.service.ts';
@@ -416,7 +417,7 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
           ? this.verifyAndApplyHunk(path, file.path, hunk, (patch) =>
               gitService.discardHunk(path, patch),
             )
-          : gitService.discardChanges(path, [file.path]),
+          : revertReviewedFiles(path, [file]),
       hunk ? `Reverted ${file.path} (${hunkRange(hunk)})` : `Reverted ${file.path}`,
       'Could not revert the change',
     );
@@ -437,13 +438,13 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
   private async revertAll(): Promise<void> {
     if (this.busyKey || this.files.length === 0) return;
     const path = this.selected;
-    const paths = this.files.map((f) => f.path);
+    const files = this.files;
     this.busyKey = '__all__';
     let confirmed = false;
     try {
       confirmed = await showConfirm(
         'Revert all changes',
-        `Revert all unaccepted changes across ${paths.length} file${paths.length === 1 ? '' : 's'}? This cannot be undone.`,
+        `Revert all unaccepted changes across ${files.length} file${files.length === 1 ? '' : 's'}? This cannot be undone.`,
         'warning',
       );
     } finally {
@@ -454,8 +455,8 @@ export class GnChangeFeedDialog extends GnRepoScopedDialogBase {
     if (!confirmed || this.selected !== path) return;
     await this.run(
       '__all__',
-      () => gitService.discardChanges(path, paths),
-      `Reverted all changes (${paths.length} file${paths.length === 1 ? '' : 's'})`,
+      () => revertReviewedFiles(path, files),
+      `Reverted all changes (${files.length} file${files.length === 1 ? '' : 's'})`,
       'Could not revert all changes',
     );
   }

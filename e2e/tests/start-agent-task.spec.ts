@@ -59,7 +59,7 @@ test.describe('Start agent on a task', () => {
       GITNADO_TASK_PROMPT: 'Fix flaky login test',
     });
     await waitForCommand(page, 'pty_write');
-    expect((await findCommand(page, 'pty_write'))[0].args).toEqual({ id: 7, data: 'claude "$GITNADO_TASK_PROMPT"\r' });
+    expect((await findCommand(page, 'pty_write'))[0].args).toEqual({ id: 7, data: 'claude "$GITNADO_TASK_PROMPT"; exit\r' });
 
     // The terminal pane is open on the agent's tab, with no stray extra shell.
     await expect(page.locator('gn-terminal-panel .tab')).toHaveCount(1);

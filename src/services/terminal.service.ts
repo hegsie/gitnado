@@ -51,6 +51,7 @@ export interface TerminalSession {
   cwd: string;
   label: string;
   status: TerminalStatus;
+  agentSession?: boolean;
   exitCode: number | null;
   error: string | null;
   program: string | null;
@@ -324,6 +325,12 @@ export async function writeToTerminal(session: TerminalSession, data: string): P
   if (session.status !== 'running' || session.ptyId === null) return false;
   const result = await invokeCommand<void>('pty_write', { id: session.ptyId, data });
   return result.success;
+}
+
+export async function launchTerminalAgent(session: TerminalSession, line: string): Promise<boolean> {
+  session.agentSession = await writeToTerminal(session, `${line}\r`);
+  notify();
+  return session.agentSession;
 }
 
 /** Terminate (if running) and discard a session. */

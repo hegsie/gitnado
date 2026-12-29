@@ -134,7 +134,8 @@ describe('gn-start-agent-dialog', () => {
     expect(spawn.options.cwd).to.equal('/home/u/code/app.worktrees/proj-7-fix-login-rm-rf-whoami');
     expect(spawn.options.env.GITNADO_TASK_PROMPT).to.equal('Issue: PROJ-7\n\nFix "login"; rm -rf $(whoami)');
     // The prompt is never typed into the shell, only the variable name.
-    expect(calls('pty_write')[0].args).to.deep.equal({ id: 1, data: 'claude "$GITNADO_TASK_PROMPT"\r' });
+    expect(calls('pty_write')[0].args).to.deep.equal({ id: 1, data: 'claude "$GITNADO_TASK_PROMPT"; exit\r' });
+    expect(getTerminalSessions(REPO)[0].agentSession).to.be.true;
 
     expect(events[0].detail).to.deep.equal({ repositoryPath: REPO });
     expect(dialogs.isOpen('terminalPanel')).to.be.true;
@@ -152,7 +153,7 @@ describe('gn-start-agent-dialog', () => {
     await type(el, '.task-input', 'Task');
     $(el, '.start-btn').click();
     await waitUntil(() => calls('pty_write').length > 0);
-    expect((calls('pty_write')[0].args as { data: string }).data).to.equal('gemini -i "%GITNADO_TASK_PROMPT%"\r');
+    expect((calls('pty_write')[0].args as { data: string }).data).to.equal('gemini -i "%GITNADO_TASK_PROMPT%" & exit\r');
   });
 
   it('keeps the dialog open with the reason when the worktree cannot be created', async () => {

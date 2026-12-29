@@ -535,6 +535,8 @@ pub fn run() {
             commands::staging::stage_files,
             commands::staging::unstage_files,
             commands::staging::discard_changes,
+            commands::staging::review_stamps,
+            commands::staging::discard_reviewed_changes,
             commands::staging::stage_hunk,
             commands::staging::unstage_hunk,
             commands::staging::discard_hunk,

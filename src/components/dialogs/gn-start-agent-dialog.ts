@@ -15,7 +15,7 @@ import { showToast } from '../../services/notification.service.ts';
 import { dialogs } from '../../stores/dialog.store.ts';
 import {
   createTerminalSession,
-  writeToTerminal,
+  launchTerminalAgent,
 } from '../../services/terminal.service.ts';
 import {
   AGENT_CLIS,
@@ -214,7 +214,9 @@ export class GnStartAgentDialog extends GnRepoScopedDialogBase {
         this.close();
         return;
       }
-      const typed = await writeToTerminal(session, `${agentCommandLine(agent, shellKind(session.program))}\r`);
+      // Don't leave an interactive shell behind when the feedback recipient exits.
+      const kind = shellKind(session.program);
+      const typed = await launchTerminalAgent(session, `${agentCommandLine(agent, kind)}${kind === 'cmd' ? ' & ' : '; '}exit`);
       if (!typed) {
         showToast(
           `Worktree "${branch}" is ready, but ${agent.label} could not be started in the terminal`,

@@ -38,6 +38,7 @@ async function openFeed(page: Page, overrides: Record<string, unknown> = {}): Pr
   await startCommandCaptureWithMocks(page, {
     get_worktrees: WORKTREES,
     get_status: STATUS,
+    review_stamps: ['net-v1', 'todo-v1'],
     get_file_hunks: { filePath: 'src/net.ts', hunks: [HUNK], totalAdditions: 1, totalDeletions: 1 },
     stage_hunk: null,
     discard_hunk: null,
@@ -97,6 +98,17 @@ test.describe('Agent change feed', () => {
     await hunkAction(page, 'TODO.md', 'file', 'accept').click();
     await waitForCommand(page, 'stage_files');
     expect((await findCommand(page, 'stage_files'))[0].args).toEqual({ path: WT, paths: ['TODO.md'] });
+  });
+
+  test('a stale batch cannot fall back to an unguarded revert', async ({ page }) => {
+    await openFeed(page);
+    await injectCommandError(page, 'discard_reviewed_changes', 'Files changed since review');
+    await feed(page).locator('[data-action="revert-all"]').click();
+    await expect(feed(page).locator('.error')).toContainText('Files changed since review');
+    expect((await findCommand(page, 'discard_reviewed_changes'))[0].args).toEqual({
+      path: WT, paths: ['src/net.ts', 'TODO.md'], stamps: ['net-v1', 'todo-v1'],
+    });
+    expect(await findCommand(page, 'discard_changes')).toHaveLength(0);
   });
 
   test('a failed accept is reported', async ({ page }) => {
