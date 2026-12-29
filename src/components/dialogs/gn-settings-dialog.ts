@@ -597,6 +597,9 @@ export class GnSettingsDialog extends LitElement {
   @state() private diffContextLines = 3;
   @state() private confirmBeforeDiscard = true;
   @state() private openLastRepository = true;
+  @state() private openLaunchpadOnStartup = false;
+  @state() private launchpadDirectReviewsOnly = true;
+  @state() private launchpadOpenReposOnly = false;
   @state() private offlineMode = false;
   @state() private confirmNetworkOps = false;
   @state() private remoteAllowlist: string[] = [];
@@ -1173,6 +1176,9 @@ export class GnSettingsDialog extends LitElement {
     this.diffContextLines = settings.diffContextLines;
     this.confirmBeforeDiscard = settings.confirmBeforeDiscard;
     this.openLastRepository = settings.openLastRepository;
+    this.openLaunchpadOnStartup = settings.openLaunchpadOnStartup;
+    this.launchpadDirectReviewsOnly = settings.launchpadDirectReviewsOnly;
+    this.launchpadOpenReposOnly = settings.launchpadOpenReposOnly;
     this.offlineMode = settings.offlineMode;
     this.confirmNetworkOps = settings.confirmNetworkOps;
     this.remoteAllowlist = settings.remoteAllowlist;
@@ -1659,6 +1665,18 @@ export class GnSettingsDialog extends LitElement {
       case 'openLastRepository':
         this.openLastRepository = value;
         store.setOpenLastRepository(value);
+        break;
+      case 'openLaunchpadOnStartup':
+        this.openLaunchpadOnStartup = value;
+        store.setOpenLaunchpadOnStartup(value);
+        break;
+      case 'launchpadDirectReviewsOnly':
+        this.launchpadDirectReviewsOnly = value;
+        store.setLaunchpadDirectReviewsOnly(value);
+        break;
+      case 'launchpadOpenReposOnly':
+        this.launchpadOpenReposOnly = value;
+        store.setLaunchpadOpenReposOnly(value);
         break;
       case 'offlineMode':
         this.offlineMode = value;
@@ -2801,6 +2819,27 @@ export class GnSettingsDialog extends LitElement {
             ),
             this.openLastRepository,
             'openLastRepository'
+          )}
+
+          ${this.renderToggleRow(
+            msg('Open Launchpad on Startup'),
+            msg('Automatically open the Launchpad tab when Gitnado starts'),
+            this.openLaunchpadOnStartup,
+            'openLaunchpadOnStartup'
+          )}
+
+          ${this.renderToggleRow(
+            msg('Launchpad: Direct Review Requests Only'),
+            msg('Exclude Azure DevOps pull requests assigned only to a team or group you belong to'),
+            this.launchpadDirectReviewsOnly,
+            'launchpadDirectReviewsOnly'
+          )}
+
+          ${this.renderToggleRow(
+            msg('Launchpad: Open Repositories Only'),
+            msg('Only show Launchpad items belonging to currently open repository tabs'),
+            this.launchpadOpenReposOnly,
+            'launchpadOpenReposOnly'
           )}
 
           ${this.renderToggleRow(

@@ -130,6 +130,11 @@ export interface RenderTheme {
     additions: string;
     deletions: string;
   };
+  /** Branch boundaries in a stack lane that need attention */
+  stackColors: {
+    needsRestack: string;
+    parentMissing: string;
+  };
   /** Signature badge colors */
   badgeColors: {
     verified: string;
@@ -235,6 +240,10 @@ export function getThemeFromCSS(): RenderTheme {
       additions: getCSSVar('--graph-stat-additions', '#3fb950'),
       deletions: getCSSVar('--graph-stat-deletions', '#f85149'),
     },
+    stackColors: {
+      needsRestack: getCSSVar('--color-warning', '#d99b38'),
+      parentMissing: getCSSVar('--color-error', '#ef5350'),
+    },
     badgeColors: {
       verified: getCSSVar('--badge-verified-bg', '#238636'),
       unverified: getCSSVar('--badge-unverified-bg', '#8b949e'),
@@ -288,6 +297,10 @@ const DEFAULT_THEME: RenderTheme = {
   statsColors: {
     additions: '#3fb950',
     deletions: '#f85149',
+  },
+  stackColors: {
+    needsRestack: '#d99b38',
+    parentMissing: '#ef5350',
   },
   badgeColors: {
     verified: '#238636',
@@ -1068,6 +1081,8 @@ export class CanvasRenderer {
     const overflows = column.maxScrollLeft > 0;
     if (overflows) this.clipToGraphColumn(column);
 
+    this.renderStackBands(data, column, scrollLeft);
+
     // Draw edges (behind nodes)
     this.renderEdges(data, column, scrollLeft);
 
@@ -1190,6 +1205,79 @@ export class CanvasRenderer {
   }
 
   /**
+   * Render each declared stack as a band behind its lane, with a line above
+   * every branch tip. The line is dashed, not only recolored, where a branch
+   * needs a restack. Segments are grouped by lane so a stack whose lane
+   * relocated on an older page draws each band and boundary on its actual lane.
+   */
+  private renderStackBands(data: RenderData, column: GraphColumnLayout, scrollLeft: number): void {
+    const { ctx, config, theme } = this;
+    const { range, offsetY, maxLane } = data;
+    const half = config.laneWidth / 2;
+    const rowTop = (row: number): number =>
+      offsetY + (row - 0.5) * config.rowHeight + this.HEADER_HEIGHT;
+
+    for (const stack of data.stacks ?? []) {
+      const drawn = stack.segments.filter((s) => s.rows.length > 0);
+      const color = this.getBranchColor(stack.colorIndex);
+      const laneBounds = new Map<number, { first: number; last: number }>();
+      for (const segment of drawn) {
+        const segFirst = segment.tipRow;
+        const segLast = segment.rows[segment.rows.length - 1];
+        const existing = laneBounds.get(segment.lane);
+        if (existing) {
+          existing.first = Math.min(existing.first, segFirst);
+          existing.last = Math.max(existing.last, segLast);
+        } else {
+          laneBounds.set(segment.lane, { first: segFirst, last: segLast });
+        }
+      }
+
+      ctx.save();
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = color;
+      for (const [lane, bounds] of laneBounds) {
+        if (bounds.last < range.startRow || bounds.first > range.endRow) continue;
+        const x = this.laneX(column, maxLane, lane, scrollLeft);
+        ctx.fillRect(
+          x - half,
+          rowTop(bounds.first),
+          config.laneWidth,
+          (bounds.last - bounds.first + 1) * config.rowHeight,
+        );
+      }
+      ctx.restore();
+
+      // A tip still has a boundary when it shares all its commits or lost its parent.
+      // A shared tip gets one stroke. A solid line behind a warning fills its gaps.
+      ctx.lineWidth = 2;
+      const visible = new Map<number, (typeof stack.segments)[number]>();
+      for (const segment of stack.segments) {
+        if (segment.tipRow < range.startRow || segment.tipRow > range.endRow) continue;
+        const prior = visible.get(segment.tipRow);
+        if (!prior || prior.status === 'current' || segment.status === 'parent-missing') {
+          visible.set(segment.tipRow, segment);
+        }
+      }
+      for (const segment of visible.values()) {
+        const x = this.laneX(column, maxLane, segment.lane, scrollLeft);
+        const stale = segment.status === 'needs-restack';
+        const orphan = segment.status === 'parent-missing';
+        ctx.strokeStyle = stale
+          ? theme.stackColors.needsRestack
+          : orphan ? theme.stackColors.parentMissing : color;
+        ctx.setLineDash(stale || orphan ? [3, 2] : []);
+        const y = rowTop(segment.tipRow) + 1;
+        ctx.beginPath();
+        ctx.moveTo(x - half, y);
+        ctx.lineTo(x + half, y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+  }
+
+  /**
    * Render edges with smooth bezier curves (GitKraken style)
    */
   private renderEdges(data: RenderData, column: GraphColumnLayout, scrollLeft: number): void {
@@ -1213,7 +1301,16 @@ export class CanvasRenderer {
       ctx.setLineDash(edge.isMerge ? [5, 4] : []);
       ctx.beginPath();
 
-      if (edge.fromLane === edge.toLane) {
+      if (edge.bypass) {
+        // Commits this line does not lead to sit in between: go around them
+        const side = fromX - config.laneWidth * 0.45;
+        const bend = Math.min(config.rowHeight * 0.8, Math.abs(fromY - toY) / 2);
+        const dir = Math.sign(toY - fromY);
+        ctx.moveTo(fromX, fromY);
+        ctx.bezierCurveTo(fromX, fromY + dir * bend * 0.5, side, fromY + dir * bend * 0.5, side, fromY + dir * bend);
+        ctx.lineTo(side, toY - dir * bend);
+        ctx.bezierCurveTo(side, toY - dir * bend * 0.5, toX, toY - dir * bend * 0.5, toX, toY);
+      } else if (edge.fromLane === edge.toLane) {
         // Straight line for same lane
         ctx.moveTo(fromX, fromY);
         ctx.lineTo(toX, toY);

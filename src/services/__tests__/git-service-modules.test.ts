@@ -18,6 +18,8 @@ import * as aiWorkspaceModule from "../git/ai-workspace.ts";
 import * as checkpointsModule from "../git/checkpoints.ts";
 import * as rerereModule from "../git/rerere.ts";
 import * as subtreeModule from "../git/subtree.ts";
+import * as timelineModule from "../git/timeline.ts";
+import * as launchpadModule from "../git/launchpad.ts";
 
 describe("git service domain modules", () => {
   it("shared.ts exports network gate and shared helper functions", () => {
@@ -415,6 +417,8 @@ describe("git service domain modules", () => {
       checkpointsModule,
       rerereModule,
       subtreeModule,
+      timelineModule,
+      launchpadModule,
     ];
 
     let totalDomainExports = 0;

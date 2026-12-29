@@ -22,9 +22,12 @@ import {
   type StackPrStep,
 } from '../../services/stack-pr.service.ts';
 import { repositoryStore } from '../../stores/repository.store.ts';
+import { commitsStore } from '../../stores/commits.store.ts';
 import { fuzzyScore } from '../../utils/fuzzy-search.ts';
 import '../dialogs/gn-branch-cleanup-dialog.ts';
 import type { GnBranchCleanupDialog } from '../dialogs/gn-branch-cleanup-dialog.ts';
+import '../dialogs/gn-stack-merge-dialog.ts';
+import type { GnStackMergeDialog } from '../dialogs/gn-stack-merge-dialog.ts';
 import type { Branch, Stack } from '../../types/git.types.ts';
 import type { Worktree } from '../../services/git.service.ts';
 import { samePath } from '../../utils/path-compare.ts';
@@ -363,6 +366,9 @@ export class GnBranchList extends LitElement {
       .restack-btn[disabled] {
         opacity: 0.5;
         cursor: default;
+      }
+      .stack-branch.in-graph {
+        box-shadow: inset 2px 0 0 var(--color-primary);
       }
       .stack-ahead {
         margin-left: auto;
@@ -706,6 +712,8 @@ export class GnBranchList extends LitElement {
   /** Declared stacks of dependent branches (roadmap 4.3). */
   @state() private stacks: Stack[] = [];
   @state() private stacksError: string | null = null;
+  /** The stack branch the graph's selected commit belongs to. */
+  @state() private graphStackBranch: string | null = null;
   /** A stack's pull requests are being synced (network round trips). */
   @state() private stackPrSyncing = false;
   /** Local branches by name, for resolving stack rows to Branch objects. */
@@ -812,10 +820,12 @@ export class GnBranchList extends LitElement {
   @state() private prProviderResolved = false;
 
   @query('gn-branch-cleanup-dialog') private branchCleanupDialog!: GnBranchCleanupDialog;
+  @query('gn-stack-merge-dialog') private stackMergeDialog!: GnStackMergeDialog;
 
   private static readonly HIDDEN_BRANCHES_STORAGE_PREFIX = 'gn-hidden-branches:';
 
   private storeUnsubscribe?: () => void;
+  private graphUnsubscribe?: () => void;
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
@@ -847,6 +857,10 @@ export class GnBranchList extends LitElement {
     // guard, so the hand-written arm this replaces reported "branch cleanup
     // cancelled" while the force-delete loop went right on deleting.
     //
+    this.graphStackBranch = commitsStore.getState().selectedStackBranch;
+    this.graphUnsubscribe = commitsStore.subscribe((state) => {
+      this.graphStackBranch = state.selectedStackBranch;
+    });
     // Registered BEFORE the load, for the same reason as the listeners above:
     // loadBranches() awaits three IPC round trips, and closing the last tab
     // inside that window ran disconnectedCallback() while `storeUnsubscribe`
@@ -862,6 +876,10 @@ export class GnBranchList extends LitElement {
           'gn-branch-cleanup-dialog': {
             dismissed: 'branch cleanup cancelled',
             running: 'branch cleanup',
+          },
+          'gn-stack-merge-dialog': {
+            dismissed: 'stack merge cancelled',
+            running: 'stack merge',
           },
         },
       });
@@ -880,6 +898,8 @@ export class GnBranchList extends LitElement {
     window.removeEventListener('repository-refresh', this.handleRepositoryRefresh);
     this.storeUnsubscribe?.();
     this.storeUnsubscribe = undefined;
+    this.graphUnsubscribe?.();
+    this.graphUnsubscribe = undefined;
   }
 
   private handleRepositoryRefresh = (e: Event): void => {
@@ -2220,6 +2240,17 @@ export class GnBranchList extends LitElement {
     }
   }
 
+  /** "Merge bottom": confirm and merge the lowest request, then sync the rest. */
+  private handleMergeStackBottom(stack: Stack): void {
+    if (!this.prProvider) return;
+    void this.stackMergeDialog.open({
+      repositoryPath: this.repositoryPath,
+      stack,
+      branches: this.localBranchesByName,
+      target: this.prProvider,
+    });
+  }
+
   /** Context menu "Remove from stack": forget the branch's declared parent. */
   private async handleRemoveFromStack(): Promise<void> {
     const branch = this.contextMenu.branch;
@@ -3198,6 +3229,10 @@ export class GnBranchList extends LitElement {
         .repositoryPath=${this.repositoryPath}
         @cleanup-complete=${this.handleCleanupComplete}
       ></gn-branch-cleanup-dialog>
+      <gn-stack-merge-dialog
+        .repositoryPath=${this.repositoryPath}
+        @stack-merged=${(e: CustomEvent<{ repositoryPath: string }>) => this.dispatchBranchesChanged(e.detail.repositoryPath)}
+      ></gn-stack-merge-dialog>
     `;
 
     // ONE stable outer template: the dialogs sit at a FIXED position and the
@@ -3264,14 +3299,22 @@ export class GnBranchList extends LitElement {
                   title="Open or update one ${this.prProvider.itemNoun} per branch of this stack on ${this.prProvider.providerName}, each based on the branch below it"
                   @click=${() => this.handleSyncStackPrs(stack)}
                 >${this.prProvider.provider === 'gitlab' ? 'Sync MRs' : 'Sync PRs'}</button>
+                <button
+                  class="restack-btn merge-bottom-btn"
+                  data-base=${stack.base}
+                  ?disabled=${this.stackPrSyncing}
+                  title="Merge the ${this.prProvider.itemNoun} at the bottom of this stack on ${this.prProvider.providerName}, then retarget the ones above it"
+                  @click=${() => this.handleMergeStackBottom(stack)}
+                >Merge Bottom…</button>
               ` : nothing}
             </li>
             ${stack.branches.map((entry) => {
               const branch = this.localBranchesByName.get(entry.name);
               return html`
                 <li
-                  class="branch-item stack-branch ${entry.isHead ? 'active' : ''}"
+                  class="branch-item stack-branch ${entry.isHead ? 'active' : ''} ${entry.name === this.graphStackBranch ? 'in-graph' : ''}"
                   role="listitem"
+                  aria-current=${entry.name === this.graphStackBranch ? 'true' : 'false'}
                   data-branch=${entry.name}
                   style="padding-left: ${8 + entry.depth * 12}px"
                   title=${entry.parentMissing

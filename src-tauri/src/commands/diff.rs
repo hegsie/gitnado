@@ -717,67 +717,75 @@ pub(crate) async fn get_commit_files(
         let (commit, parent) = comparison.resolve(&repo)?;
         let parent_tree = parent.as_ref().map(|p| p.tree()).transpose()?;
         let commit_tree = commit.tree()?;
-
-        let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&commit_tree), None)?;
-
-        // Detect renames/copies (git's default) so a moved file is a single
-        // "renamed" entry instead of a delete + add pair.
-        detect_renames(&mut diff)?;
-
-        // First pass: collect file info
-        let mut files: Vec<CommitFileEntry> = Vec::new();
-        for delta in diff.deltas() {
-            let file_path = delta
-                .new_file()
-                .path()
-                .or_else(|| delta.old_file().path())
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-
-            let status = match delta.status() {
-                git2::Delta::Added => FileStatus::New,
-                git2::Delta::Deleted => FileStatus::Deleted,
-                git2::Delta::Modified => FileStatus::Modified,
-                git2::Delta::Renamed => FileStatus::Renamed,
-                git2::Delta::Copied => FileStatus::Copied,
-                git2::Delta::Typechange => FileStatus::Typechange,
-                _ => FileStatus::Modified,
-            };
-
-            // Surface the previous path for renames/copies so the UI can show it.
-            let old_path = match delta.status() {
-                git2::Delta::Renamed | git2::Delta::Copied => delta
-                    .old_file()
-                    .path()
-                    .map(|p| p.to_string_lossy().to_string()),
-                _ => None,
-            };
-
-            files.push(CommitFileEntry {
-                path: file_path,
-                old_path,
-                status,
-                additions: 0,
-                deletions: 0,
-            });
-        }
-
-        // Second pass: count additions/deletions
-        let stats = diff.stats()?;
-        for i in 0..stats.files_changed() {
-            if i < files.len() {
-                // Get stats for this file from the diff
-                if let Some(patch) = git2::Patch::from_diff(&diff, i).ok().flatten() {
-                    let (_, additions, deletions) = patch.line_stats()?;
-                    files[i].additions = additions;
-                    files[i].deletions = deletions;
-                }
-            }
-        }
-
-        Ok(files)
+        tree_files(&repo, parent_tree.as_ref(), &commit_tree)
     })
     .await
+}
+
+/// The files that differ between two trees. `None` is the empty tree.
+pub(crate) fn tree_files(
+    repo: &git2::Repository,
+    old_tree: Option<&git2::Tree<'_>>,
+    new_tree: &git2::Tree<'_>,
+) -> Result<Vec<CommitFileEntry>> {
+    let mut diff = repo.diff_tree_to_tree(old_tree, Some(new_tree), None)?;
+
+    // Detect renames/copies (git's default) so a moved file is a single
+    // "renamed" entry instead of a delete + add pair.
+    detect_renames(&mut diff)?;
+
+    // First pass: collect file info
+    let mut files: Vec<CommitFileEntry> = Vec::new();
+    for delta in diff.deltas() {
+        let file_path = delta
+            .new_file()
+            .path()
+            .or_else(|| delta.old_file().path())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let status = match delta.status() {
+            git2::Delta::Added => FileStatus::New,
+            git2::Delta::Deleted => FileStatus::Deleted,
+            git2::Delta::Modified => FileStatus::Modified,
+            git2::Delta::Renamed => FileStatus::Renamed,
+            git2::Delta::Copied => FileStatus::Copied,
+            git2::Delta::Typechange => FileStatus::Typechange,
+            _ => FileStatus::Modified,
+        };
+
+        // Surface the previous path for renames/copies so the UI can show it.
+        let old_path = match delta.status() {
+            git2::Delta::Renamed | git2::Delta::Copied => delta
+                .old_file()
+                .path()
+                .map(|p| p.to_string_lossy().to_string()),
+            _ => None,
+        };
+
+        files.push(CommitFileEntry {
+            path: file_path,
+            old_path,
+            status,
+            additions: 0,
+            deletions: 0,
+        });
+    }
+
+    // Second pass: count additions/deletions
+    let stats = diff.stats()?;
+    for i in 0..stats.files_changed() {
+        if i < files.len() {
+            // Get stats for this file from the diff
+            if let Some(patch) = git2::Patch::from_diff(&diff, i).ok().flatten() {
+                let (_, additions, deletions) = patch.line_stats()?;
+                files[i].additions = additions;
+                files[i].deletions = deletions;
+            }
+        }
+    }
+
+    Ok(files)
 }
 
 /// Stats for a single commit
@@ -930,141 +938,151 @@ async fn commit_patch(
         let (commit, parent) = comparison.resolve(&repo)?;
         let parent_tree = parent.as_ref().map(|p| p.tree()).transpose()?;
         let commit_tree = commit.tree()?;
-
-        // Normalize path separators for git (always use forward slashes)
-        let normalized_file_path = file_path.replace('\\', "/");
-
-        let mut opts = git2::DiffOptions::new();
-        opts.disable_pathspec_match(true);
-        opts.pathspec(&normalized_file_path);
-        apply_diff_options(&mut opts, &ignore_whitespace, context_lines, None, None);
-
-        let mut diff =
-            repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&commit_tree), Some(&mut opts))?;
-
-        detect_renames(&mut diff)?;
-
-        let filtered = parse_diff(&diff)?.into_iter().next();
-
-        // The two halves of a rename live at different paths, so the pathspec above
-        // keeps only one of them and `find_similar` has nothing left to pair it
-        // with: the file comes back as a whole-file add (or delete). Re-diff the
-        // whole tree, where both halves are present, and pick our file out of the
-        // rename-aware result — the same view the file list gets from
-        // `get_commit_files`. Only those two statuses can be half of a rename, so
-        // every other file still costs a single path-filtered diff.
-        //
-        // A root commit has no parent tree, so its diff holds nothing but `Added`
-        // deltas; a rename needs a deleted side, and `detect_renames` does not
-        // enable copy detection, so no `Renamed`/`Copied` delta can exist. Skip the
-        // whole fallback there rather than re-diffing the largest tree in the repo
-        // only to hand back what `filtered` already holds.
-        if parent_tree.is_some()
-            && filtered
-                .as_ref()
-                .is_some_and(|f| matches!(f.status, FileStatus::New | FileStatus::Deleted))
-        {
-            let mut full_diff =
-                repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&commit_tree), None)?;
-            detect_renames(&mut full_diff)?;
-
-            // Decide from delta metadata alone. `deltas()` walks the delta list
-            // without generating a patch, whereas `parse_diff` prints every hunk of
-            // every file in the commit — so resolving one path used to cost a full
-            // render of the whole commit, which `max_lines` (applied only after the
-            // parse) could not bound.
-            //
-            // libgit2 reports the new path in `old_file()` for a plain addition, so
-            // the old-path match must stay gated on Renamed/Copied or unrelated
-            // added files would match it. Prefer a delta owning this path as its
-            // new path: only when that delta is itself a rename/copy, or no such
-            // delta exists, does the old-path side apply.
-            let target = normalized_file_path.as_str();
-            let rename_paths = full_diff
-                .deltas()
-                .find(|delta| {
-                    delta
-                        .new_file()
-                        .path()
-                        .map(|p| p.to_string_lossy())
-                        .as_deref()
-                        == Some(target)
-                })
-                .filter(|delta| {
-                    matches!(delta.status(), git2::Delta::Renamed | git2::Delta::Copied)
-                })
-                .or_else(|| {
-                    full_diff.deltas().find(|delta| {
-                        matches!(delta.status(), git2::Delta::Renamed | git2::Delta::Copied)
-                            && delta
-                                .old_file()
-                                .path()
-                                .map(|p| p.to_string_lossy())
-                                .as_deref()
-                                == Some(target)
-                    })
-                })
-                .and_then(|delta| {
-                    let old_path = delta.old_file().path()?.to_string_lossy().into_owned();
-                    let new_path = delta.new_file().path()?.to_string_lossy().into_owned();
-                    Some((old_path, new_path))
-                });
-
-            // Both halves of the pair are in this diff, so `find_similar` can still
-            // match them, but the patch we render is bounded to the one file.
-            if let Some((old_path, new_path)) = rename_paths {
-                let mut pair_opts = git2::DiffOptions::new();
-                pair_opts.disable_pathspec_match(true);
-                pair_opts.pathspec(&old_path);
-                pair_opts.pathspec(&new_path);
-                apply_diff_options(
-                    &mut pair_opts,
-                    &ignore_whitespace,
-                    context_lines,
-                    None,
-                    None,
-                );
-                let mut pair_diff = repo.diff_tree_to_tree(
-                    parent_tree.as_ref(),
-                    Some(&commit_tree),
-                    Some(&mut pair_opts),
-                )?;
-                detect_renames(&mut pair_diff)?;
-
-                let matched = parse_diff(&pair_diff)?.into_iter().find(|f| {
-                    f.path == normalized_file_path
-                        || (matches!(f.status, FileStatus::Renamed | FileStatus::Copied)
-                            && f.old_path.as_deref() == Some(target))
-                });
-                if let Some(found) = matched {
-                    return Ok(Some(maybe_truncate_diff(found, max_lines)));
-                }
-            }
-        }
-
-        // As in `get_file_diff`: an active whitespace mode makes libgit2 drop a
-        // whitespace-only delta entirely, which is indistinguishable here from a
-        // path that is not in the commit. Re-diff without the option so the file is
-        // reported as an empty diff rather than as missing.
-        if filtered.is_none() && whitespace_is_ignored(&ignore_whitespace) {
-            let mut plain_opts = git2::DiffOptions::new();
-            plain_opts.disable_pathspec_match(true);
-            plain_opts.pathspec(&normalized_file_path);
-            apply_diff_options(&mut plain_opts, &None, context_lines, None, None);
-            let mut plain_diff = repo.diff_tree_to_tree(
-                parent_tree.as_ref(),
-                Some(&commit_tree),
-                Some(&mut plain_opts),
-            )?;
-            detect_renames(&mut plain_diff)?;
-            if let Some(file) = parse_diff(&plain_diff)?.into_iter().next() {
-                return Ok(Some(empty_diff_for(file)));
-            }
-        }
-
-        Ok(filtered.map(|f| maybe_truncate_diff(f, max_lines)))
+        tree_patch(
+            &repo,
+            parent_tree.as_ref(),
+            &commit_tree,
+            &file_path,
+            max_lines,
+            context_lines,
+            ignore_whitespace,
+        )
     })
     .await
+}
+
+/// The patch of one file between two trees, or `None` when it does not differ.
+pub(crate) fn tree_patch(
+    repo: &git2::Repository,
+    parent_tree: Option<&git2::Tree<'_>>,
+    commit_tree: &git2::Tree<'_>,
+    file_path: &str,
+    max_lines: Option<u32>,
+    context_lines: Option<u32>,
+    ignore_whitespace: Option<String>,
+) -> Result<Option<DiffFile>> {
+    // Normalize path separators for git (always use forward slashes)
+    let normalized_file_path = file_path.replace('\\', "/");
+
+    let mut opts = git2::DiffOptions::new();
+    opts.disable_pathspec_match(true);
+    opts.pathspec(&normalized_file_path);
+    apply_diff_options(&mut opts, &ignore_whitespace, context_lines, None, None);
+
+    let mut diff = repo.diff_tree_to_tree(parent_tree, Some(commit_tree), Some(&mut opts))?;
+
+    detect_renames(&mut diff)?;
+
+    let filtered = parse_diff(&diff)?.into_iter().next();
+
+    // The two halves of a rename live at different paths, so the pathspec above
+    // keeps only one of them and `find_similar` has nothing left to pair it
+    // with: the file comes back as a whole-file add (or delete). Re-diff the
+    // whole tree, where both halves are present, and pick our file out of the
+    // rename-aware result — the same view the file list gets from
+    // `get_commit_files`. Only those two statuses can be half of a rename, so
+    // every other file still costs a single path-filtered diff.
+    //
+    // A root commit has no parent tree, so its diff holds nothing but `Added`
+    // deltas; a rename needs a deleted side, and `detect_renames` does not
+    // enable copy detection, so no `Renamed`/`Copied` delta can exist. Skip the
+    // whole fallback there rather than re-diffing the largest tree in the repo
+    // only to hand back what `filtered` already holds.
+    if parent_tree.is_some()
+        && filtered
+            .as_ref()
+            .is_some_and(|f| matches!(f.status, FileStatus::New | FileStatus::Deleted))
+    {
+        let mut full_diff = repo.diff_tree_to_tree(parent_tree, Some(commit_tree), None)?;
+        detect_renames(&mut full_diff)?;
+
+        // Decide from delta metadata alone. `deltas()` walks the delta list
+        // without generating a patch, whereas `parse_diff` prints every hunk of
+        // every file in the commit — so resolving one path used to cost a full
+        // render of the whole commit, which `max_lines` (applied only after the
+        // parse) could not bound.
+        //
+        // libgit2 reports the new path in `old_file()` for a plain addition, so
+        // the old-path match must stay gated on Renamed/Copied or unrelated
+        // added files would match it. Prefer a delta owning this path as its
+        // new path: only when that delta is itself a rename/copy, or no such
+        // delta exists, does the old-path side apply.
+        let target = normalized_file_path.as_str();
+        let rename_paths = full_diff
+            .deltas()
+            .find(|delta| {
+                delta
+                    .new_file()
+                    .path()
+                    .map(|p| p.to_string_lossy())
+                    .as_deref()
+                    == Some(target)
+            })
+            .filter(|delta| matches!(delta.status(), git2::Delta::Renamed | git2::Delta::Copied))
+            .or_else(|| {
+                full_diff.deltas().find(|delta| {
+                    matches!(delta.status(), git2::Delta::Renamed | git2::Delta::Copied)
+                        && delta
+                            .old_file()
+                            .path()
+                            .map(|p| p.to_string_lossy())
+                            .as_deref()
+                            == Some(target)
+                })
+            })
+            .and_then(|delta| {
+                let old_path = delta.old_file().path()?.to_string_lossy().into_owned();
+                let new_path = delta.new_file().path()?.to_string_lossy().into_owned();
+                Some((old_path, new_path))
+            });
+
+        // Both halves of the pair are in this diff, so `find_similar` can still
+        // match them, but the patch we render is bounded to the one file.
+        if let Some((old_path, new_path)) = rename_paths {
+            let mut pair_opts = git2::DiffOptions::new();
+            pair_opts.disable_pathspec_match(true);
+            pair_opts.pathspec(&old_path);
+            pair_opts.pathspec(&new_path);
+            apply_diff_options(
+                &mut pair_opts,
+                &ignore_whitespace,
+                context_lines,
+                None,
+                None,
+            );
+            let mut pair_diff =
+                repo.diff_tree_to_tree(parent_tree, Some(commit_tree), Some(&mut pair_opts))?;
+            detect_renames(&mut pair_diff)?;
+
+            let matched = parse_diff(&pair_diff)?.into_iter().find(|f| {
+                f.path == normalized_file_path
+                    || (matches!(f.status, FileStatus::Renamed | FileStatus::Copied)
+                        && f.old_path.as_deref() == Some(target))
+            });
+            if let Some(found) = matched {
+                return Ok(Some(maybe_truncate_diff(found, max_lines)));
+            }
+        }
+    }
+
+    // As in `get_file_diff`: an active whitespace mode makes libgit2 drop a
+    // whitespace-only delta entirely, which is indistinguishable here from a
+    // path that is not in the commit. Re-diff without the option so the file is
+    // reported as an empty diff rather than as missing.
+    if filtered.is_none() && whitespace_is_ignored(&ignore_whitespace) {
+        let mut plain_opts = git2::DiffOptions::new();
+        plain_opts.disable_pathspec_match(true);
+        plain_opts.pathspec(&normalized_file_path);
+        apply_diff_options(&mut plain_opts, &None, context_lines, None, None);
+        let mut plain_diff =
+            repo.diff_tree_to_tree(parent_tree, Some(commit_tree), Some(&mut plain_opts))?;
+        detect_renames(&mut plain_diff)?;
+        if let Some(file) = parse_diff(&plain_diff)?.into_iter().next() {
+            return Ok(Some(empty_diff_for(file)));
+        }
+    }
+
+    Ok(filtered.map(|f| maybe_truncate_diff(f, max_lines)))
 }
 
 /// A single line of blame output

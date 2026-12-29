@@ -168,6 +168,12 @@ const NETWORK_COMMANDS = new Set([
   'test_ssh_connection', 'update_issue_state', 'add_issue_comment',
   'update_pull_request', 'update_gitlab_merge_request',
   'update_bitbucket_pull_request', 'update_ado_pull_request',
+  'get_github_merge_info', 'merge_github_pull_request',
+  'get_gitlab_merge_info', 'merge_gitlab_merge_request',
+  'get_bitbucket_merge_info', 'merge_bitbucket_pull_request',
+  'get_ado_merge_info', 'merge_ado_pull_request',
+  'get_github_launchpad', 'get_gitlab_launchpad',
+  'get_bitbucket_launchpad', 'get_ado_launchpad',
   'get_repo_labels', 'check_bitbucket_connection',
   'check_bitbucket_connection_with_token',
   'get_github_pr_comments', 'add_github_pr_comment',
@@ -222,6 +228,8 @@ const LOCAL_COMMANDS = new Set([
   // Working-tree checkpoints: snapshots under refs/gitnado/, purely local.
   'create_checkpoint', 'list_checkpoints', 'get_checkpoint_files',
   'restore_checkpoint', 'delete_checkpoint',
+  // Operation timeline: reads reflogs, stashes and checkpoints of the open repo.
+  'get_timeline_page', 'release_timeline_pages', 'get_timeline_preview', 'get_timeline_file_diff',
   // Agent hooks bridge: writes .claude/settings.local.json and a git-dir script.
   'get_agent_hooks_status', 'install_agent_hooks', 'uninstall_agent_hooks',
   'get_agent_attribution',

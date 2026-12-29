@@ -13,7 +13,7 @@ const AZURE_DEVOPS_API_VERSION: &str = "7.1";
 
 /// Helper to resolve token from parameter
 /// Returns an error if no token is provided
-fn resolve_ado_token(token: Option<String>) -> Result<String> {
+pub(crate) fn resolve_ado_token(token: Option<String>) -> Result<String> {
     match token {
         Some(t) if !t.is_empty() => Ok(t),
         _ => Err(GitnadoError::OperationFailed(
@@ -71,6 +71,10 @@ pub struct AdoPullRequest {
     pub url: String,
     pub repository_id: String,
     pub head_sha: Option<String>,
+    #[serde(default)]
+    pub is_cross_repository: bool,
+    #[serde(default)]
+    pub merged_at: Option<String>,
 }
 
 /// Create pull request input
@@ -150,7 +154,7 @@ pub struct AdoOrganization {
 // Helper Functions
 // ============================================================================
 
-fn get_auth_header(token: &str) -> String {
+pub(crate) fn get_auth_header(token: &str) -> String {
     // OAuth tokens (from Entra ID) use Bearer auth
     // PATs use Basic auth with empty username
     if token.starts_with("ey") {
@@ -482,6 +486,8 @@ pub async fn get_ado_pull_request(
         ),
         repository_id: pr.repository.id,
         head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
+        is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -549,6 +555,7 @@ fn parse_ado_url(url: &str) -> Option<(String, String, String)> {
 
 /// List pull requests for a repository
 #[command]
+#[allow(clippy::too_many_arguments)]
 pub async fn list_ado_pull_requests(
     organization: String,
     project: String,
@@ -557,6 +564,7 @@ pub async fn list_ado_pull_requests(
     top: Option<u32>,
     skip: Option<u32>,
     token: Option<String>,
+    source_branch: Option<String>,
 ) -> Result<Vec<AdoPullRequest>> {
     let token = resolve_ado_token(token)?;
 
@@ -570,8 +578,14 @@ pub async fn list_ado_pull_requests(
     );
 
     let client = api_client()?;
-    let response = client
-        .get(&url)
+    let mut request = client.get(&url);
+    if let Some(branch) = source_branch.as_deref().filter(|b| !b.is_empty()) {
+        request = request.query(&[(
+            "searchCriteria.sourceRefName",
+            format!("refs/heads/{}", branch),
+        )]);
+    }
+    let response = request
         .header("Authorization", get_auth_header(&token))
         .header("Content-Type", "application/json")
         .send()
@@ -606,6 +620,10 @@ pub async fn list_ado_pull_requests(
         repository: ApiRepository,
         #[serde(rename = "lastMergeSourceCommit", default)]
         last_merge_source_commit: Option<ApiCommitRef>,
+        #[serde(rename = "forkSource", default)]
+        fork_source: Option<serde_json::Value>,
+        #[serde(rename = "closedDate", default)]
+        closed_date: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -658,6 +676,8 @@ pub async fn list_ado_pull_requests(
             ),
             repository_id: pr.repository.id,
             head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
+            is_cross_repository: pr.fork_source.is_some(),
+            merged_at: pr.closed_date,
         })
         .collect())
 }
@@ -782,6 +802,8 @@ pub async fn create_ado_pull_request(
         ),
         repository_id: pr.repository.id,
         head_sha: pr.last_merge_source_commit.and_then(|c| c.commit_id),
+        is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -1582,6 +1604,7 @@ pub async fn list_ado_organizations(token: Option<String>) -> Result<Vec<AdoOrga
     // Step 1: Resolve the member id via the org-less profile endpoint.
     let profile_url =
         "https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1";
+    provider_http::ensure_url_allowed(profile_url)?;
     debug!("Requesting: {}", profile_url);
 
     let profile_response = client
@@ -2610,6 +2633,8 @@ mod tests {
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/123".to_string(),
             repository_id: "repo-id".to_string(),
             head_sha: Some("deadbeef".to_string()),
+            is_cross_repository: false,
+            merged_at: None,
         };
 
         let json = serde_json::to_string(&pr).unwrap();

@@ -1133,6 +1133,34 @@
   <source>Inferred features, not ancestry</source>
   <target>Fonctionnalités déduites, pas de filiation</target>
 </trans-unit>
+<trans-unit id="s1123b29a30a05bc7">
+  <source>Launchpad</source>
+  <target>Launchpad</target>
+</trans-unit>
+<trans-unit id="saba9905704726757">
+  <source>Open Launchpad on Startup</source>
+  <target>Ouvrir Launchpad au démarrage</target>
+</trans-unit>
+<trans-unit id="s891c1506965bf35f">
+  <source>Automatically open the Launchpad tab when Gitnado starts</source>
+  <target>Ouvrir automatiquement l’onglet Launchpad au démarrage de Gitnado</target>
+</trans-unit>
+<trans-unit id="sc6059e535e39a38c">
+  <source>Launchpad: Direct Review Requests Only</source>
+  <target>Launchpad : demandes de revue directes uniquement</target>
+</trans-unit>
+<trans-unit id="sf88b05cd6924daba">
+  <source>Exclude Azure DevOps pull requests assigned only to a team or group you belong to</source>
+  <target>Exclure les pull requests Azure DevOps assignées uniquement à une équipe ou un groupe dont vous faites partie</target>
+</trans-unit>
+<trans-unit id="se1f7954a649ab1d7">
+  <source>Launchpad: Open Repositories Only</source>
+  <target>Launchpad : dépôts ouverts uniquement</target>
+</trans-unit>
+<trans-unit id="s58f25fd02e0d9670">
+  <source>Only show Launchpad items belonging to currently open repository tabs</source>
+  <target>Afficher uniquement les éléments Launchpad appartenant aux onglets de dépôt actuellement ouverts</target>
+</trans-unit>
 </body>
 </file>
 </xliff>

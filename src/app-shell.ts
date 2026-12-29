@@ -100,6 +100,7 @@ import './components/dialogs/gn-start-agent-dialog.ts';
 import './components/dialogs/gn-change-feed-dialog.ts';
 import './components/dialogs/gn-agent-sessions-dialog.ts';
 import './components/dialogs/gn-checkpoints-dialog.ts';
+import './components/dialogs/gn-timeline-dialog.ts';
 import './components/dialogs/gn-commit-composer-dialog.ts';
 import './components/dialogs/gn-describe-dialog.ts';
 import './components/dialogs/gn-compare-branches-dialog.ts';
@@ -127,6 +128,7 @@ import './components/dialogs/gn-azure-devops-dialog.ts';
 import './components/dialogs/gn-profile-manager-dialog.ts';
 import './components/dialogs/gn-migration-dialog.ts';
 import './components/dialogs/gn-workspace-manager-dialog.ts';
+import './components/dialogs/gn-launchpad-dialog.ts';
 import './components/dialogs/gn-scan-repositories-dialog.ts';
 import './components/dialogs/gn-init-dialog.ts';
 import './components/dialogs/gn-hooks-dialog.ts';
@@ -399,11 +401,12 @@ export class AppShell extends LitElement {
         position: relative;
       }
 
-      .center-panel[hidden], .settings-pane[hidden] {
+      .center-panel[hidden], .settings-pane[hidden], .launchpad-pane[hidden] {
         display: none;
       }
 
-      .settings-pane {
+      .settings-pane,
+      .launchpad-pane {
         overflow: hidden;
         background: var(--color-bg-primary);
       }
@@ -1022,6 +1025,7 @@ export class AppShell extends LitElement {
    */
   @state() private dialogVersion = 0;
   @state() private settingsActive = false;
+  @state() private launchpadActive = false;
   private get showJiraDialog(): boolean {
     return dialogs.isOpen('jira');
   }
@@ -1276,7 +1280,13 @@ export class AppShell extends LitElement {
     }
     const target = step.target;
     if (step.note) showToast(step.note, 'info');
-    await this.runRefExclusive(repoPath, () => this.checkoutBranchFromPalette(repoPath, target));
+    await this.runRefExclusive(repoPath, async () => {
+      const moved = await this.checkoutBranchFromPalette(repoPath, target);
+      // Take the graph's selection along, unless another tab is in front now
+      if (moved && this.activeRepository?.repository.path === repoPath) {
+        this.graphCanvas?.revealStackBranch(target);
+      }
+    });
   }
 
   /**
@@ -1315,13 +1325,22 @@ export class AppShell extends LitElement {
 
   private cycleRepositoryTab(offset: number): void {
     const state = repositoryStore.getState();
-    const count = state.openRepositories.length;
-    const total = count + (dialogs.isOpen('settings') ? 1 : 0);
-    if (total < 2) return;
-    const current = this.settingsActive ? count : state.activeIndex;
-    const next = (current + offset + total) % total;
-    if (next === count) this.openSettings();
-    else {
+    const tabs: Array<number | 'launchpad' | 'settings'> = state.openRepositories.map((_, i) => i);
+    if (dialogs.isOpen('launchpad')) tabs.push('launchpad');
+    if (dialogs.isOpen('settings')) tabs.push('settings');
+    if (tabs.length < 2) return;
+    const currentKey: number | 'launchpad' | 'settings' = this.settingsActive
+      ? 'settings'
+      : this.launchpadActive
+        ? 'launchpad'
+        : state.activeIndex;
+    const currentIdx = Math.max(0, tabs.indexOf(currentKey));
+    const next = tabs[(currentIdx + offset + tabs.length) % tabs.length];
+    if (next === 'settings') {
+      this.openSettings();
+    } else if (next === 'launchpad') {
+      this.openLaunchpad();
+    } else {
       this.activateRepositoryCenterPane();
       state.setActiveIndex(next);
     }
@@ -1827,8 +1846,24 @@ export class AppShell extends LitElement {
     // rather than inherited from whatever the previous shell left open.
     dialogs.reset();
     this.unsubscribeDialogs = dialogStore.subscribe((state, previous) => {
-      if (state.openDialogs.settings && !previous.openDialogs.settings) this.settingsActive = true;
-      if (!state.openDialogs.settings) this.activateRepositoryCenterPane();
+      if (state.openDialogs.settings && !previous.openDialogs.settings) {
+        this.settingsActive = true;
+        this.launchpadActive = false;
+      }
+      if (state.openDialogs.launchpad && !previous.openDialogs.launchpad) {
+        this.launchpadActive = true;
+        if (this.settingsActive) {
+          this.settingsActive = false;
+          this.previousFocusBeforeSettings = null;
+        }
+      }
+      if (!state.openDialogs.settings && this.settingsActive) {
+        this.settingsActive = false;
+        this.previousFocusBeforeSettings = null;
+      }
+      if (!state.openDialogs.launchpad && this.launchpadActive) {
+        this.launchpadActive = false;
+      }
       this.dialogVersion++;
     });
 
@@ -1841,7 +1876,11 @@ export class AppShell extends LitElement {
       const repoChanged = this.activeRepository?.repository.path !== newActiveRepo?.repository.path;
       const repoWasClosed = state.openRepositories.length < previous.openRepositories.length;
       this.activeRepository = newActiveRepo;
-      if (repoChanged && newActiveRepo && !repoWasClosed) this.activateRepositoryCenterPane();
+      // Restoring last session's tabs is not a choice to leave Launchpad
+      const restoringBehindLaunchpad = this.isRestoringRepositories && this.launchpadActive;
+      if (repoChanged && newActiveRepo && !repoWasClosed && !restoringBehindLaunchpad) {
+        this.activateRepositoryCenterPane();
+      }
       if (!newActiveRepo && dialogs.isOpen('settings')) this.openSettings();
 
       // The graph hasn't restored the incoming tab's view until it renders.
@@ -1965,6 +2004,12 @@ export class AppShell extends LitElement {
             dismissed: 'checkpoints closed',
             running: 'checkpoint restore',
             clearFlag: () => { dialogs.close('checkpoints'); },
+          },
+          // Read-only, like gn-describe-dialog: never anything in flight.
+          'gn-timeline-dialog': {
+            dismissed: 'operation timeline closed',
+            running: 'operation timeline',
+            clearFlag: () => { dialogs.close('timeline'); },
           },
           'gn-commit-composer-dialog': {
             dismissed: 'commit composer closed',
@@ -2235,6 +2280,11 @@ export class AppShell extends LitElement {
     // Restore previously open repositories
     this.restorePersistedRepositories();
 
+    // Optionally open Launchpad on startup
+    if (settingsStore.getState().openLaunchpadOnStartup) {
+      this.openLaunchpad();
+    }
+
     // Load workspaces
     this.loadWorkspaces();
 
@@ -2289,17 +2339,18 @@ export class AppShell extends LitElement {
     });
 
     // Register keyboard shortcuts
+    const centerPaneActive = () => !this.settingsActive && !this.launchpadActive;
     registerDefaultShortcuts({
-      historyCommand: (command) => { if (!this.settingsActive) this.handleAppMenuAction(`history-${command}`); },
-      navigateUp: () => { if (!this.settingsActive) this.graphCanvas?.navigatePrevious?.(); },
-      navigateDown: () => { if (!this.settingsActive) this.graphCanvas?.navigateNext?.(); },
-      navigateFirst: () => { if (!this.settingsActive) this.graphCanvas?.navigateFirst?.(); },
-      navigateLast: () => { if (!this.settingsActive) this.graphCanvas?.navigateLast?.(); },
-      pageUp: () => { if (!this.settingsActive) this.graphCanvas?.navigatePageUp?.(); },
-      pageDown: () => { if (!this.settingsActive) this.graphCanvas?.navigatePageDown?.(); },
+      historyCommand: (command) => { if (centerPaneActive()) this.handleAppMenuAction(`history-${command}`); },
+      navigateUp: () => { if (centerPaneActive()) this.graphCanvas?.navigatePrevious?.(); },
+      navigateDown: () => { if (centerPaneActive()) this.graphCanvas?.navigateNext?.(); },
+      navigateFirst: () => { if (centerPaneActive()) this.graphCanvas?.navigateFirst?.(); },
+      navigateLast: () => { if (centerPaneActive()) this.graphCanvas?.navigateLast?.(); },
+      pageUp: () => { if (centerPaneActive()) this.graphCanvas?.navigatePageUp?.(); },
+      pageDown: () => { if (centerPaneActive()) this.graphCanvas?.navigatePageDown?.(); },
       selectCommit: () => {/* handled by graph canvas */},
-      stageAll: this.requiresRepository(() => { if (!this.settingsActive) this.handleStageAll(); }),
-      unstageAll: this.requiresRepository(() => { if (!this.settingsActive) this.handleUnstageAll(); }),
+      stageAll: this.requiresRepository(() => { if (centerPaneActive()) this.handleStageAll(); }),
+      unstageAll: this.requiresRepository(() => { if (centerPaneActive()) this.handleUnstageAll(); }),
       commit: () => {/* handled by commit panel */},
       refresh: () => this.handleRefresh(),
       search: () => this.handleToggleSearch(),
@@ -2613,6 +2664,9 @@ export class AppShell extends LitElement {
       this.settingsActive = false;
       this.previousFocusBeforeSettings = null;
     }
+    if (this.launchpadActive) {
+      this.launchpadActive = false;
+    }
   }
 
   /** Show or hide the output panel. Opening it switches off the Settings tab. */
@@ -2695,6 +2749,8 @@ export class AppShell extends LitElement {
       this.refContextMenu = { ...this.refContextMenu, visible: false };
     } else if (this.settingsActive) {
       this.handleCloseSettings();
+    } else if (this.launchpadActive) {
+      this.handleCloseLaunchpad();
     } else if (dialogs.isOpen('diff')) {
       this.handleCloseDiff();
     } else if (dialogs.isOpen('blame')) {
@@ -3833,6 +3889,7 @@ export class AppShell extends LitElement {
     if (!this.settingsActive) {
       this.previousFocusBeforeSettings = dismissedPalette ? null : this.getDeepActiveElement();
     }
+    this.launchpadActive = false;
     this.settingsActive = true;
     dialogs.open('settings');
     void this.updateComplete.then(() => {
@@ -5003,6 +5060,9 @@ export class AppShell extends LitElement {
 
   private handleBranchSelected(e: CustomEvent<{ branch: Branch }>): void {
     const branch = e.detail.branch;
+    if (!branch.isRemote && this.graphCanvas?.hasStackBranch(branch.shorthand)) {
+      if (this.graphCanvas.revealStackBranch(branch.shorthand)) return;
+    }
     if (branch.targetOid) {
       this.revealCommitInGraph(branch.targetOid);
     }
@@ -5310,6 +5370,41 @@ export class AppShell extends LitElement {
     `;
   }
 
+  private handleOpenLaunchpad = (): void => {
+    this.openLaunchpad();
+  };
+
+  openLaunchpad(): void {
+    if (dialogs.isOpen('commandPalette')) {
+      this.commandPaletteRequestId++;
+      dialogs.close('commandPalette');
+    }
+    if (this.settingsActive) {
+      this.settingsActive = false;
+      this.previousFocusBeforeSettings = null;
+    }
+    this.launchpadActive = true;
+    dialogs.open('launchpad');
+  }
+
+  private handleCloseLaunchpad(): void {
+    this.launchpadActive = false;
+    dialogs.close('launchpad');
+  }
+
+  private renderLaunchpadPane() {
+    return html`
+      <main id=${this.launchpadActive ? 'main-content' : nothing}
+        class="center-panel launchpad-pane" ?hidden=${!this.launchpadActive} tabindex="-1">
+        <gn-launchpad-dialog
+          ?open=${dialogs.isOpen('launchpad')}
+          @close=${this.handleCloseLaunchpad}
+          @open-profile-manager=${() => { dialogs.open('profileManager'); }}
+        ></gn-launchpad-dialog>
+      </main>
+    `;
+  }
+
   private handleBlameCommitClick(e: CustomEvent<{ oid: string }>): void {
     dialogs.close('blame');
     this.revealCommitInGraph(e.detail.oid);
@@ -5555,6 +5650,10 @@ export class AppShell extends LitElement {
       closeRepositoryTab: () => {
         if (this.settingsActive) {
           this.handleCloseSettings();
+          return;
+        }
+        if (this.launchpadActive) {
+          this.handleCloseLaunchpad();
           return;
         }
         this.requiresRepository(() => {
@@ -6195,15 +6294,15 @@ export class AppShell extends LitElement {
     if (!repoPath || this.activeRepository?.repository.path !== repoPath) {
       return Promise.resolve();
     }
-    return this.runRefExclusive(repoPath, () =>
-      this.checkoutBranchFromPalette(repoPath, e.detail.branch)
-    );
+    return this.runRefExclusive(repoPath, async () => {
+      await this.checkoutBranchFromPalette(repoPath, e.detail.branch);
+    });
   }
 
   private async checkoutBranchFromPalette(
     repoPath: string,
     branch: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const result = await gitService.checkoutWithAutoStash(repoPath, branch);
 
     if (result.success && result.data?.success) {
@@ -6211,9 +6310,11 @@ export class AppShell extends LitElement {
       // Pinned: the checkout ran on repoPath, which may be backgrounded by
       // the time it completes — refresh by path, not via the active tab.
       this.refreshConflictDialogRepo(repoPath);
+      return true;
     } else {
       log.error('Failed to checkout branch:', result.data?.message || result.error);
       showErrorWithSuggestion(result.data?.message || result.error?.message || '', 'Failed to checkout branch');
+      return false;
     }
   }
 
@@ -6286,7 +6387,7 @@ export class AppShell extends LitElement {
    * silently doing nothing. ALL reveal-in-graph flows must go through this.
    */
   revealCommitInGraph(oid: string): void {
-    if (this.settingsActive) {
+    if (this.settingsActive || this.launchpadActive) {
       this.activateRepositoryCenterPane();
       void this.updateComplete.then(() => this.performRevealCommitInGraph(oid));
       return;
@@ -6296,7 +6397,7 @@ export class AppShell extends LitElement {
 
   /**
    * Jump the commit graph to HEAD, waiting for the center pane to unhide when
-   * invoked while the Settings tab is active so viewport scrolling succeeds.
+   * invoked while the Settings or Launchpad tab is active so viewport scrolling succeeds.
    */
   jumpToHeadInGraph(): void {
     const run = (): void => {
@@ -6312,7 +6413,7 @@ export class AppShell extends LitElement {
         showToast('HEAD commit is not loaded in the graph', 'info', 4000);
       }
     };
-    if (this.settingsActive) {
+    if (this.settingsActive || this.launchpadActive) {
       this.activateRepositoryCenterPane();
       void this.updateComplete.then(run);
       return;
@@ -6453,8 +6554,13 @@ export class AppShell extends LitElement {
         .settingsOpen=${dialogs.isOpen('settings')}
         .settingsActive=${this.settingsActive}
         .settingsLabel=${msg('Settings')}
+        .launchpadOpen=${dialogs.isOpen('launchpad')}
+        .launchpadActive=${this.launchpadActive}
+        .launchpadLabel=${msg('Launchpad')}
         @open-settings=${this.handleOpenSettings}
         @close-settings=${this.handleCloseSettings}
+        @open-launchpad=${this.handleOpenLaunchpad}
+        @close-launchpad=${this.handleCloseLaunchpad}
         @select-repository=${() => { this.activateRepositoryCenterPane(); }}
         @open-shortcuts=${() => { dialogs.open('shortcuts'); }}
         @open-command-palette=${() => {
@@ -6524,7 +6630,7 @@ export class AppShell extends LitElement {
                 @mousedown=${(e: MouseEvent) => this.handleResizeStart(e, 'left')}
               ></div>
 
-              <main id=${this.settingsActive ? nothing : 'main-content'} class="center-panel" ?hidden=${this.settingsActive} tabindex="-1">
+              <main id=${this.settingsActive || this.launchpadActive ? nothing : 'main-content'} class="center-panel" ?hidden=${this.settingsActive || this.launchpadActive} tabindex="-1">
                 ${this.activeRepository.repository.state !== 'clean' || this.hasConflictedFiles
                   ? html`
                       <div class="operation-banner ${this.activeRepository.repository.state}">
@@ -6614,6 +6720,7 @@ export class AppShell extends LitElement {
                     @copy-sha=${this.handleCopySha}
                     @graph-notice=${this.handleGraphNotice}
                     @graph-commits-changed=${this.handleGraphCommitsChanged}
+                    @stack-navigate=${(e: CustomEvent<{ direction: 'up' | 'down' }>) => this.navigateStack(e.detail.direction)}
                     @history-mode-changed=${() => this.syncAppMenuState(this.hasOpenRepository(), true)}
                   ></gn-graph-canvas>
                 </div>
@@ -6702,6 +6809,7 @@ export class AppShell extends LitElement {
           : nothing}
 
         ${dialogs.isOpen('settings') ? this.renderSettingsPane() : nothing}
+        ${dialogs.isOpen('launchpad') ? this.renderLaunchpadPane() : nothing}
 
         ${this.activeRepository && this.rightPanelVisible ? html`
           <div
@@ -6733,7 +6841,7 @@ export class AppShell extends LitElement {
           </aside>
         ` : nothing}
 
-        ${!this.activeRepository && !(this.settingsActive && dialogs.isOpen('settings'))
+        ${!this.activeRepository && !(this.settingsActive && dialogs.isOpen('settings')) && !(this.launchpadActive && dialogs.isOpen('launchpad'))
           ? html`<gn-welcome
             .dragActive=${this.fileDragActive}
             @open-workspace-manager=${() => { dialogs.open('workspaceManager'); }}
@@ -7112,6 +7220,12 @@ export class AppShell extends LitElement {
             }
           }}
         ></gn-checkpoints-dialog>
+
+        <gn-timeline-dialog
+          ?open=${dialogs.isOpen('timeline')}
+          .repositoryPath=${this.activeRepository.repository.path}
+          @close=${() => { dialogs.close('timeline'); }}
+        ></gn-timeline-dialog>
 
         <gn-commit-composer-dialog
           ?open=${dialogs.isOpen('commitComposer')}

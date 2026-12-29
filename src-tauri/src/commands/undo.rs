@@ -103,7 +103,7 @@ pub struct UndoHistory {
 }
 
 /// Parse a reflog message into an action type and human-readable description
-fn parse_reflog_action(message: &str) -> (String, String) {
+pub(crate) fn parse_reflog_action(message: &str) -> (String, String) {
     // Reflog messages follow the format "action: details"
     // e.g. "commit: Add new feature"
     //      "checkout: moving from main to feature"

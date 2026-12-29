@@ -21,7 +21,10 @@ import type {
   DetectedBitbucketRepo,
   DetectedGitHubRepo,
   DetectedGitLabRepo,
+  ExpectedPullRequest,
   ProviderUserStatus,
+  PullRequestMergeInfo,
+  PullRequestMergeResult,
 } from './git.service.ts';
 import type { CommandResult } from '../types/api.types.ts';
 import * as credentialService from './credential.service.ts';
@@ -70,8 +73,12 @@ export interface SidebarPullRequest {
   draft: boolean;
   /** Optional head commit SHA when provided by the hosting API. */
   headSha?: string;
+  /** True when the source branch lives in a fork rather than the target repo. */
+  isCrossRepository?: boolean;
   /** Optional normalized PR state ('open' | 'closed' | 'merged'). */
   state?: 'open' | 'closed' | 'merged';
+  /** ISO-8601 timestamp when a merged PR landed, when provided by the API. */
+  mergedAt?: string;
   /**
    * Short merge/review status, ONLY where the provider's existing list command
    * already returns one (GitHub's `mergeable`, GitLab's `mergeStatus`). Null
@@ -332,6 +339,18 @@ export async function listOpenPullRequests(
   pageSize: number = SIDEBAR_PAGE_SIZE,
   paginateAll: boolean = false,
 ): Promise<CommandResult<SidebarPullRequest[]>> {
+  const result = await listOpenPullRequestsWithCoverage(target, token, pageSize, paginateAll);
+  if (!result.success) return { success: false, error: result.error };
+  return { success: true, data: result.data?.items ?? [] };
+}
+
+export async function listOpenPullRequestsWithCoverage(
+  target: PullRequestProviderTarget,
+  token: string | null,
+  pageSize: number = SIDEBAR_PAGE_SIZE,
+  paginateAll: boolean = false,
+  sourceBranch?: string,
+): Promise<CommandResult<MergedPullRequestPageResult>> {
   switch (target.provider) {
     case 'github': {
       const repo = target.github!;
@@ -342,6 +361,7 @@ export async function listOpenPullRequests(
         pageSize,
         1,
         token,
+        sourceBranch,
       );
       if (!result.success) return { success: false, error: result.error };
       const allPrs = [...(result.data ?? [])];
@@ -356,6 +376,7 @@ export async function listOpenPullRequests(
           pageSize,
           page,
           token,
+          sourceBranch,
         );
         if (!next.success) return { success: false, error: next.error };
         const items = next.data ?? [];
@@ -364,19 +385,24 @@ export async function listOpenPullRequests(
       }
       return {
         success: true,
-        data: allPrs.map((pr) => ({
-          key: `github-${pr.number}`,
-          number: pr.number,
-          title: pr.title,
-          author: pr.user?.name || pr.user?.login || '',
-          url: pr.htmlUrl,
-          sourceBranch: pr.headRef,
-          targetBranch: pr.baseRef,
-          draft: pr.draft,
-          // `mergeable` is null until GitHub finishes computing it; only an
-          // explicit false is a real conflict signal.
-          status: pr.mergeable === false ? 'Conflicts' : null,
-        })),
+        data: {
+          items: allPrs.map((pr) => ({
+            key: `github-${pr.number}`,
+            number: pr.number,
+            title: pr.title,
+            author: pr.user?.name || pr.user?.login || '',
+            url: pr.htmlUrl,
+            sourceBranch: pr.headRef,
+            targetBranch: pr.baseRef,
+            draft: pr.draft,
+            headSha: pr.headSha,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            // `mergeable` is null until GitHub finishes computing it; only an
+            // explicit false is a real conflict signal.
+            status: pr.mergeable === false ? 'Conflicts' : null,
+          })),
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'azure-devops': {
@@ -388,6 +414,8 @@ export async function listOpenPullRequests(
         'active',
         pageSize,
         token,
+        undefined,
+        sourceBranch,
       );
       if (!result.success) return { success: false, error: result.error };
       const allPrs = [...(result.data ?? [])];
@@ -403,6 +431,7 @@ export async function listOpenPullRequests(
           pageSize,
           token,
           (page - 1) * pageSize,
+          sourceBranch,
         );
         if (!next.success) return { success: false, error: next.error };
         const items = next.data ?? [];
@@ -411,18 +440,22 @@ export async function listOpenPullRequests(
       }
       return {
         success: true,
-        data: allPrs.map((pr) => ({
-          key: `ado-${pr.pullRequestId}`,
-          number: pr.pullRequestId,
-          title: pr.title,
-          author: pr.createdBy?.displayName || '',
-          url: pr.url,
-          sourceBranch: shortRef(pr.sourceRefName),
-          targetBranch: shortRef(pr.targetRefName),
-          draft: pr.isDraft,
-          headSha: pr.headSha ?? undefined,
-          status: null,
-        })),
+        data: {
+          items: allPrs.map((pr) => ({
+            key: `ado-${pr.pullRequestId}`,
+            number: pr.pullRequestId,
+            title: pr.title,
+            author: pr.createdBy?.displayName || '',
+            url: pr.url,
+            sourceBranch: shortRef(pr.sourceRefName),
+            targetBranch: shortRef(pr.targetRefName),
+            draft: pr.isDraft,
+            headSha: pr.headSha ?? undefined,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            status: null,
+          })),
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'gitlab': {
@@ -433,6 +466,8 @@ export async function listOpenPullRequests(
         'opened',
         pageSize,
         token,
+        undefined,
+        sourceBranch,
       );
       if (!result.success) return { success: false, error: result.error };
       const allMrs = [...(result.data ?? [])];
@@ -447,6 +482,7 @@ export async function listOpenPullRequests(
           pageSize,
           token,
           page,
+          sourceBranch,
         );
         if (!next.success) return { success: false, error: next.error };
         const items = next.data ?? [];
@@ -455,18 +491,22 @@ export async function listOpenPullRequests(
       }
       return {
         success: true,
-        data: allMrs.map((mr) => ({
-          key: `gitlab-${mr.iid}`,
-          number: mr.iid,
-          title: mr.title,
-          author: mr.author?.name || mr.author?.username || '',
-          url: mr.webUrl,
-          sourceBranch: mr.sourceBranch,
-          targetBranch: mr.targetBranch,
-          draft: mr.draft,
-          headSha: mr.headSha ?? undefined,
-          status: mr.mergeStatus === 'cannot_be_merged' ? 'Conflicts' : null,
-        })),
+        data: {
+          items: allMrs.map((mr) => ({
+            key: `gitlab-${mr.iid}`,
+            number: mr.iid,
+            title: mr.title,
+            author: mr.author?.name || mr.author?.username || '',
+            url: mr.webUrl,
+            sourceBranch: mr.sourceBranch,
+            targetBranch: mr.targetBranch,
+            draft: mr.draft,
+            headSha: mr.headSha ?? undefined,
+            isCrossRepository: mr.isCrossRepository ?? false,
+            status: mr.mergeStatus === 'cannot_be_merged' ? 'Conflicts' : null,
+          })),
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'bitbucket': {
@@ -478,6 +518,8 @@ export async function listOpenPullRequests(
         'OPEN',
         effectivePageSize,
         token,
+        undefined,
+        sourceBranch,
       );
       if (!result.success) return { success: false, error: result.error };
       const allPrs = [...(result.data ?? [])];
@@ -492,6 +534,7 @@ export async function listOpenPullRequests(
           effectivePageSize,
           token,
           page,
+          sourceBranch,
         );
         if (!next.success) return { success: false, error: next.error };
         const items = next.data ?? [];
@@ -500,21 +543,31 @@ export async function listOpenPullRequests(
       }
       return {
         success: true,
-        data: allPrs.map((pr) => ({
-          key: `bitbucket-${pr.id}`,
-          number: pr.id,
-          title: pr.title,
-          author: pr.author?.displayName || pr.author?.username || '',
-          url: pr.url,
-          sourceBranch: pr.sourceBranch,
-          targetBranch: pr.destinationBranch,
-          draft: false,
-          headSha: pr.headSha ?? undefined,
-          status: null,
-        })),
+        data: {
+          items: allPrs.map((pr) => ({
+            key: `bitbucket-${pr.id}`,
+            number: pr.id,
+            title: pr.title,
+            author: pr.author?.displayName || pr.author?.username || '',
+            url: pr.url,
+            sourceBranch: pr.sourceBranch,
+            targetBranch: pr.destinationBranch,
+            draft: false,
+            headSha: pr.headSha ?? undefined,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            status: null,
+          })),
+          truncated: paginateAll && lastBatchSize === effectivePageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
   }
+}
+
+export interface MergedPullRequestPageResult {
+  items: SidebarPullRequest[];
+  /** True when the lookup hit the pagination cap while pages were still full. */
+  truncated: boolean;
 }
 
 /**
@@ -525,115 +578,214 @@ export async function listRecentMergedPullRequests(
   token: string | null,
   pageSize: number = 20,
 ): Promise<CommandResult<SidebarPullRequest[]>> {
+  const result = await listMergedPullRequestsWithCoverage(target, token, pageSize, false);
+  if (!result.success) return { success: false, error: result.error };
+  return { success: true, data: result.data?.items ?? [] };
+}
+
+/**
+ * Fetch merged/closed pull requests with optional multi-page traversal and an
+ * early-stop predicate. Reports `truncated: true` when the page cap is reached
+ * while the last page was still full, so callers can fail closed instead of
+ * treating absence as proof a branch did not land.
+ */
+export async function listMergedPullRequestsWithCoverage(
+  target: PullRequestProviderTarget,
+  token: string | null,
+  pageSize: number = 50,
+  paginateAll: boolean = true,
+  stopWhen?: (items: SidebarPullRequest[]) => boolean,
+  sourceBranch?: string,
+): Promise<CommandResult<MergedPullRequestPageResult>> {
   switch (target.provider) {
     case 'github': {
       const repo = target.github!;
-      const result = await gitService.listPullRequests(
-        repo.owner,
-        repo.repo,
-        'closed',
-        pageSize,
-        1,
-        token,
-      );
-      if (!result.success) return { success: false, error: result.error };
+      const allItems: SidebarPullRequest[] = [];
+      let page = 1;
+      let lastBatchSize = 0;
+      while (true) {
+        const result = await gitService.listPullRequests(
+          repo.owner,
+          repo.repo,
+          'closed',
+          pageSize,
+          page,
+          token,
+          sourceBranch,
+        );
+        if (!result.success) return { success: false, error: result.error };
+        const raw = result.data ?? [];
+        lastBatchSize = raw.length;
+        allItems.push(
+          ...raw.map((pr) => ({
+            key: `github-${pr.number}`,
+            number: pr.number,
+            title: pr.title,
+            author: pr.user?.name || pr.user?.login || '',
+            url: pr.htmlUrl,
+            sourceBranch: pr.headRef,
+            targetBranch: pr.baseRef,
+            draft: pr.draft,
+            headSha: pr.headSha,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            state: (pr.mergedAt ? 'merged' : 'closed') as 'merged' | 'closed',
+            mergedAt: pr.mergedAt ?? undefined,
+            status: null,
+          })),
+        );
+        if (stopWhen?.(allItems)) return { success: true, data: { items: allItems, truncated: false } };
+        if (!paginateAll || lastBatchSize < pageSize || page >= MAX_PAGINATION_PAGES) break;
+        page += 1;
+      }
       return {
         success: true,
-        data: (result.data ?? []).map((pr) => ({
-          key: `github-${pr.number}`,
-          number: pr.number,
-          title: pr.title,
-          author: pr.user?.name || pr.user?.login || '',
-          url: pr.htmlUrl,
-          sourceBranch: pr.headRef,
-          targetBranch: pr.baseRef,
-          draft: pr.draft,
-          headSha: pr.headSha,
-          state: pr.mergedAt ? 'merged' : 'closed',
-          status: null,
-        })),
+        data: {
+          items: allItems,
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'azure-devops': {
       const repo = target.ado!;
-      const result = await gitService.listAdoPullRequests(
-        repo.organization,
-        repo.project,
-        repo.repository,
-        'completed',
-        pageSize,
-        token,
-      );
-      if (!result.success) return { success: false, error: result.error };
+      const allItems: SidebarPullRequest[] = [];
+      let page = 1;
+      let lastBatchSize = 0;
+      while (true) {
+        const result = await gitService.listAdoPullRequests(
+          repo.organization,
+          repo.project,
+          repo.repository,
+          'completed',
+          pageSize,
+          token,
+          page === 1 ? undefined : (page - 1) * pageSize,
+          sourceBranch,
+        );
+        if (!result.success) return { success: false, error: result.error };
+        const raw = result.data ?? [];
+        lastBatchSize = raw.length;
+        allItems.push(
+          ...raw.map((pr) => ({
+            key: `ado-${pr.pullRequestId}`,
+            number: pr.pullRequestId,
+            title: pr.title,
+            author: pr.createdBy?.displayName || '',
+            url: pr.url,
+            sourceBranch: shortRef(pr.sourceRefName),
+            targetBranch: shortRef(pr.targetRefName),
+            draft: pr.isDraft,
+            headSha: pr.headSha ?? undefined,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            state: 'merged' as const,
+            mergedAt: pr.mergedAt ?? undefined,
+            status: null,
+          })),
+        );
+        if (stopWhen?.(allItems)) return { success: true, data: { items: allItems, truncated: false } };
+        if (!paginateAll || lastBatchSize < pageSize || page >= MAX_PAGINATION_PAGES) break;
+        page += 1;
+      }
       return {
         success: true,
-        data: (result.data ?? []).map((pr) => ({
-          key: `ado-${pr.pullRequestId}`,
-          number: pr.pullRequestId,
-          title: pr.title,
-          author: pr.createdBy?.displayName || '',
-          url: pr.url,
-          sourceBranch: shortRef(pr.sourceRefName),
-          targetBranch: shortRef(pr.targetRefName),
-          draft: pr.isDraft,
-          headSha: pr.headSha ?? undefined,
-          state: 'merged',
-          status: null,
-        })),
+        data: {
+          items: allItems,
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'gitlab': {
       const repo = target.gitlab!;
-      const result = await gitService.listGitLabMergeRequests(
-        repo.instanceUrl,
-        repo.projectPath,
-        'merged',
-        pageSize,
-        token,
-      );
-      if (!result.success) return { success: false, error: result.error };
+      const allItems: SidebarPullRequest[] = [];
+      let page = 1;
+      let lastBatchSize = 0;
+      while (true) {
+        const result = await gitService.listGitLabMergeRequests(
+          repo.instanceUrl,
+          repo.projectPath,
+          'merged',
+          pageSize,
+          token,
+          page === 1 ? undefined : page,
+          sourceBranch,
+        );
+        if (!result.success) return { success: false, error: result.error };
+        const raw = result.data ?? [];
+        lastBatchSize = raw.length;
+        allItems.push(
+          ...raw.map((mr) => ({
+            key: `gitlab-${mr.iid}`,
+            number: mr.iid,
+            title: mr.title,
+            author: mr.author?.name || mr.author?.username || '',
+            url: mr.webUrl,
+            sourceBranch: mr.sourceBranch,
+            targetBranch: mr.targetBranch,
+            draft: mr.draft,
+            headSha: mr.headSha ?? undefined,
+            isCrossRepository: mr.isCrossRepository ?? false,
+            state: 'merged' as const,
+            mergedAt: mr.mergedAt ?? undefined,
+            status: null,
+          })),
+        );
+        if (stopWhen?.(allItems)) return { success: true, data: { items: allItems, truncated: false } };
+        if (!paginateAll || lastBatchSize < pageSize || page >= MAX_PAGINATION_PAGES) break;
+        page += 1;
+      }
       return {
         success: true,
-        data: (result.data ?? []).map((mr) => ({
-          key: `gitlab-${mr.iid}`,
-          number: mr.iid,
-          title: mr.title,
-          author: mr.author?.name || mr.author?.username || '',
-          url: mr.webUrl,
-          sourceBranch: mr.sourceBranch,
-          targetBranch: mr.targetBranch,
-          draft: mr.draft,
-          headSha: mr.headSha ?? undefined,
-          state: 'merged',
-          status: null,
-        })),
+        data: {
+          items: allItems,
+          truncated: paginateAll && lastBatchSize === pageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
     case 'bitbucket': {
       const repo = target.bitbucket!;
-      const result = await gitService.listBitbucketPullRequests(
-        repo.workspace,
-        repo.repoSlug,
-        'MERGED',
-        Math.min(pageSize, BITBUCKET_MAX_PAGELEN),
-        token,
-      );
-      if (!result.success) return { success: false, error: result.error };
+      const effectivePageSize = Math.min(pageSize, BITBUCKET_MAX_PAGELEN);
+      const allItems: SidebarPullRequest[] = [];
+      let page = 1;
+      let lastBatchSize = 0;
+      while (true) {
+        const result = await gitService.listBitbucketPullRequests(
+          repo.workspace,
+          repo.repoSlug,
+          'MERGED',
+          effectivePageSize,
+          token,
+          page === 1 ? undefined : page,
+          sourceBranch,
+        );
+        if (!result.success) return { success: false, error: result.error };
+        const raw = result.data ?? [];
+        lastBatchSize = raw.length;
+        allItems.push(
+          ...raw.map((pr) => ({
+            key: `bitbucket-${pr.id}`,
+            number: pr.id,
+            title: pr.title,
+            author: pr.author?.displayName || pr.author?.username || '',
+            url: pr.url,
+            sourceBranch: pr.sourceBranch,
+            targetBranch: pr.destinationBranch,
+            draft: false,
+            headSha: pr.headSha ?? undefined,
+            isCrossRepository: pr.isCrossRepository ?? false,
+            state: (pr.state && pr.state.toUpperCase() !== 'MERGED' ? 'closed' : 'merged') as 'merged' | 'closed',
+            mergedAt: pr.mergedAt ?? undefined,
+            status: null,
+          })),
+        );
+        if (stopWhen?.(allItems)) return { success: true, data: { items: allItems, truncated: false } };
+        if (!paginateAll || lastBatchSize < effectivePageSize || page >= MAX_PAGINATION_PAGES) break;
+        page += 1;
+      }
       return {
         success: true,
-        data: (result.data ?? []).map((pr) => ({
-          key: `bitbucket-${pr.id}`,
-          number: pr.id,
-          title: pr.title,
-          author: pr.author?.displayName || pr.author?.username || '',
-          url: pr.url,
-          sourceBranch: pr.sourceBranch,
-          targetBranch: pr.destinationBranch,
-          draft: false,
-          headSha: pr.headSha ?? undefined,
-          state: 'merged',
-          status: null,
-        })),
+        data: {
+          items: allItems,
+          truncated: paginateAll && lastBatchSize === effectivePageSize && page >= MAX_PAGINATION_PAGES,
+        },
       };
     }
   }
@@ -781,5 +933,43 @@ export async function updatePullRequestFor(
       return gitService.updateBitbucketPullRequest(target.bitbucket!.workspace, target.bitbucket!.repoSlug, pr.number, { title: pr.title, description: change.body, destinationBranch: change.base }, token);
     case 'azure-devops':
       return gitService.updateAdoPullRequest(target.ado!.organization, target.ado!.project, target.ado!.repository, pr.number, { description: change.body, targetRefName: change.base }, token);
+  }
+}
+
+/** What merging a request would involve. Reads only. */
+export async function getMergeInfoFor(
+  target: PullRequestProviderTarget,
+  token: string | null,
+  number: number,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  switch (target.provider) {
+    case 'github':
+      return gitService.getGitHubMergeInfo(target.github!.owner, target.github!.repo, number, token);
+    case 'gitlab':
+      return gitService.getGitLabMergeInfo(target.gitlab!.instanceUrl, target.gitlab!.projectPath, number, token);
+    case 'bitbucket':
+      return gitService.getBitbucketMergeInfo(target.bitbucket!.workspace, target.bitbucket!.repoSlug, number, token);
+    case 'azure-devops':
+      return gitService.getAdoMergeInfo(target.ado!.organization, target.ado!.project, target.ado!.repository, number, token);
+  }
+}
+
+/** Merge a request, provided it is still what `expected` says was confirmed. */
+export async function mergePullRequestFor(
+  target: PullRequestProviderTarget,
+  token: string | null,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  switch (target.provider) {
+    case 'github':
+      return gitService.mergeGitHubPullRequest(target.github!.owner, target.github!.repo, number, expected, method, token);
+    case 'gitlab':
+      return gitService.mergeGitLabMergeRequest(target.gitlab!.instanceUrl, target.gitlab!.projectPath, number, expected, method, token);
+    case 'bitbucket':
+      return gitService.mergeBitbucketPullRequest(target.bitbucket!.workspace, target.bitbucket!.repoSlug, number, expected, method, token);
+    case 'azure-devops':
+      return gitService.mergeAdoPullRequest(target.ado!.organization, target.ado!.project, target.ado!.repository, number, expected, method, token);
   }
 }

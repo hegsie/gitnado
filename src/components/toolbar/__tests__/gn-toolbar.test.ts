@@ -956,6 +956,67 @@ describe('gn-toolbar repository tabs', () => {
     });
   });
 
+  describe('launchpad tab', () => {
+    it('renders the Launchpad tab, hides no-repos placeholder, and highlights active button and tab', async () => {
+      const el = await createToolbar();
+      expect(el.shadowRoot!.querySelector('.no-repos')).to.exist;
+
+      let opened = 0;
+      el.addEventListener('open-launchpad', () => { opened++; });
+      const launchpadBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.menu-btn[aria-label="Launchpad"]')!;
+      expect(launchpadBtn).to.exist;
+      launchpadBtn.click();
+      expect(opened).to.equal(1);
+
+      el.launchpadOpen = true;
+      el.launchpadActive = true;
+      await el.updateComplete;
+
+      expect(el.shadowRoot!.querySelector('.no-repos')).to.not.exist;
+      const launchpadTab = el.shadowRoot!.querySelector<HTMLButtonElement>('.tab.active');
+      expect(launchpadTab).to.exist;
+      expect(launchpadTab!.getAttribute('aria-selected')).to.equal('true');
+      expect(launchpadTab!.textContent?.trim()).to.equal('Launchpad');
+      expect(launchpadBtn.classList.contains('active')).to.be.true;
+
+      el.launchpadActive = false;
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.tab[aria-selected="false"]')).to.exist;
+      expect(launchpadBtn.classList.contains('active')).to.be.false;
+    });
+
+    it('un-highlights repo tabs when Launchpad is active and dispatches close-launchpad on click, middle-click, and keyboard', async () => {
+      repositoryStore.getState().addRepository(mockRepo('/repo/one', 'one'));
+      const el = await createToolbar();
+      el.launchpadOpen = true;
+      el.launchpadActive = true;
+      await el.updateComplete;
+
+      let closed = 0;
+      el.addEventListener('close-launchpad', () => { closed++; });
+
+      const repoTab = el.shadowRoot!.querySelector<HTMLButtonElement>('.tab[aria-label="one"]')!;
+      expect(repoTab.classList.contains('active')).to.be.false;
+
+      const launchpadTab = el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.tab')[1];
+      launchpadTab.dispatchEvent(new MouseEvent('auxclick', { button: 0, bubbles: true }));
+      expect(closed).to.equal(0);
+
+      launchpadTab.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }));
+      expect(closed).to.equal(1);
+
+      const closeBtn = launchpadTab.querySelector<HTMLElement>('.tab-close[aria-label="Close Launchpad tab"]')!;
+      closeBtn.click();
+      expect(closed).to.equal(2);
+
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      expect(closed).to.equal(3);
+
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      expect(closed).to.equal(4);
+    });
+  });
+
   describe('event surface', () => {
     // app-shell used to carry an `@repository-refresh` binding on <gn-toolbar>
     // that could never fire: neither the toolbar nor the clone/init dialogs it

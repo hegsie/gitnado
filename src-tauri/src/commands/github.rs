@@ -73,6 +73,8 @@ pub struct PullRequestSummary {
     pub head_ref: String,
     pub head_sha: String,
     pub base_ref: String,
+    #[serde(default)]
+    pub is_cross_repository: bool,
     pub draft: bool,
     pub mergeable: Option<bool>,
     pub merged_at: Option<String>,
@@ -236,7 +238,7 @@ pub struct DetectedGitHubRepo {
 /// Minted per call rather than stored at connect time — installation tokens
 /// expire after an hour, so a stored one would leave the integration dead again
 /// shortly after it started working.
-async fn resolve_github_token(token: Option<String>) -> Result<String> {
+pub(crate) async fn resolve_github_token(token: Option<String>) -> Result<String> {
     Ok(resolve_github_token_with_source(token).await?.0)
 }
 
@@ -678,6 +680,7 @@ pub async fn list_pull_requests(
     per_page: Option<u32>,
     page: Option<u32>,
     token: Option<String>,
+    source_branch: Option<String>,
 ) -> Result<Vec<PullRequestSummary>> {
     let token = resolve_github_token(token).await?;
 
@@ -685,13 +688,17 @@ pub async fn list_pull_requests(
     let per_page = per_page.unwrap_or(30);
 
     let client = api_client()?;
-    let response = client
+    let mut request = client
         .get(format!(
             "{}/repos/{}/{}/pulls",
             GITHUB_API_BASE, owner, repo
         ))
         .query(&[("state", state.as_str())])
-        .query(&pagination_query(per_page, page))
+        .query(&pagination_query(per_page, page));
+    if let Some(branch) = source_branch.as_deref().filter(|b| !b.is_empty()) {
+        request = request.query(&[("head", format!("{}:{}", owner, branch))]);
+    }
+    let response = request
         .header("Authorization", format!("Bearer {}", token))
         .header("User-Agent", "Gitnado-Git-Client")
         .header("Accept", "application/vnd.github+json")
@@ -738,10 +745,16 @@ pub async fn list_pull_requests(
     }
 
     #[derive(Deserialize)]
+    struct ApiRepo {
+        full_name: Option<String>,
+    }
+
+    #[derive(Deserialize)]
     struct ApiRef {
         #[serde(rename = "ref")]
         ref_name: String,
         sha: String,
+        repo: Option<ApiRepo>,
     }
 
     let prs: Vec<ApiPR> = response
@@ -751,29 +764,39 @@ pub async fn list_pull_requests(
 
     Ok(prs
         .into_iter()
-        .map(|pr| PullRequestSummary {
-            number: pr.number,
-            title: pr.title,
-            state: pr.state,
-            user: GitHubUser {
-                login: pr.user.login,
-                id: pr.user.id,
-                avatar_url: pr.user.avatar_url,
-                name: pr.user.name,
-                email: pr.user.email,
-            },
-            created_at: pr.created_at,
-            updated_at: pr.updated_at,
-            merged_at: pr.merged_at,
-            head_ref: pr.head.ref_name,
-            head_sha: pr.head.sha,
-            base_ref: pr.base.ref_name,
-            draft: pr.draft.unwrap_or(false),
-            mergeable: pr.mergeable,
-            html_url: pr.html_url,
-            additions: pr.additions,
-            deletions: pr.deletions,
-            changed_files: pr.changed_files,
+        .map(|pr| {
+            let head_repo = pr.head.repo.as_ref().and_then(|r| r.full_name.as_deref());
+            let base_repo = pr.base.repo.as_ref().and_then(|r| r.full_name.as_deref());
+            let is_cross_repository = match (head_repo, base_repo) {
+                (Some(h), Some(b)) => !h.eq_ignore_ascii_case(b),
+                // Unverified repository identity cannot select a stack request.
+                _ => true,
+            };
+            PullRequestSummary {
+                number: pr.number,
+                title: pr.title,
+                state: pr.state,
+                user: GitHubUser {
+                    login: pr.user.login,
+                    id: pr.user.id,
+                    avatar_url: pr.user.avatar_url,
+                    name: pr.user.name,
+                    email: pr.user.email,
+                },
+                created_at: pr.created_at,
+                updated_at: pr.updated_at,
+                merged_at: pr.merged_at,
+                head_ref: pr.head.ref_name,
+                head_sha: pr.head.sha,
+                base_ref: pr.base.ref_name,
+                is_cross_repository,
+                draft: pr.draft.unwrap_or(false),
+                mergeable: pr.mergeable,
+                html_url: pr.html_url,
+                additions: pr.additions,
+                deletions: pr.deletions,
+                changed_files: pr.changed_files,
+            }
         })
         .collect())
 }
@@ -1038,6 +1061,7 @@ pub async fn create_pull_request(
         head_ref: pr.head.ref_name,
         head_sha: pr.head.sha,
         base_ref: pr.base.ref_name,
+        is_cross_repository: false,
         draft: pr.draft.unwrap_or(false),
         mergeable: None,
         html_url: pr.html_url,

@@ -58,6 +58,7 @@ export interface PaletteCommandHost {
   handleCreateStash(): Promise<void>;
   handleToggleSearch(): void;
   openSettings(): void;
+  openLaunchpad(): void;
   jumpToHeadInGraph(): void;
   handleRunGc(aggressive?: boolean): Promise<void>;
   handleRunFsck(): Promise<void>;
@@ -835,6 +836,13 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       action: shell.requiresRepository(() => { dialogs.open('checkpoints'); }),
     },
     {
+      id: 'timeline',
+      label: 'Operation Timeline (undo, reflog, stashes, checkpoints)',
+      category: 'action',
+      icon: 'refresh',
+      action: shell.requiresRepository(() => { dialogs.open('timeline'); }),
+    },
+    {
       id: 'create-checkpoint',
       label: 'Create checkpoint',
       category: 'action',
@@ -866,6 +874,13 @@ export function buildPaletteCommands(shell: PaletteCommandHost): PaletteCommand[
       category: 'action',
       icon: 'branch',
       action: shell.requiresRepository(() => { shell.compareBranchesDialog?.open(); }),
+    },
+    {
+      id: 'launchpad',
+      label: 'Launchpad (reviews and failing checks)',
+      category: 'action',
+      icon: 'activity',
+      action: () => shell.openLaunchpad(),
     },
     {
       id: 'workspaces',

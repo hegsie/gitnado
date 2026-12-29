@@ -55,6 +55,8 @@ export const DIALOG_REGISTRY = {
   shortcuts: { repoScoped: false },
   commandPalette: { repoScoped: false },
   workspaceManager: { repoScoped: false },
+  /** Covers every connected account, whichever repository is open. */
+  launchpad: { repoScoped: false },
   ssh: { repoScoped: false },
   profileManager: { repoScoped: false },
   /** Fires from checkUnifiedProfilesMigration on startup, before any repo. */
@@ -96,6 +98,7 @@ export const DIALOG_REGISTRY = {
   changeFeed: { repoScoped: true },
   agentSessions: { repoScoped: true },
   checkpoints: { repoScoped: true },
+  timeline: { repoScoped: true },
   commitComposer: { repoScoped: true },
   search: { repoScoped: true },
   remotes: { repoScoped: true },

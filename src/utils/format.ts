@@ -23,7 +23,8 @@ export function formatRelativeTime(timestamp: number): string {
   if (days < 7) return `${days}d ago`;
   if (weeks < 4) return `${weeks}w ago`;
   if (months < 12) return `${months}mo ago`;
-  return `${years}y ago`;
+  // Twelve 30-day months are up a few days before a year is
+  return `${Math.max(years, 1)}y ago`;
 }
 
 /**

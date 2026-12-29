@@ -105,6 +105,10 @@ export interface SettingsState {
   fetchOnFocus: boolean; // Fetch when window regains focus
   confirmBeforeDiscard: boolean;
   openLastRepository: boolean;
+  openLaunchpadOnStartup: boolean;
+  launchpadDirectReviewsOnly: boolean;
+  launchpadOpenReposOnly: boolean;
+  launchpadSelectedScopes: string[];
   autoStashOnCheckout: boolean; // Automatically stash/pop when switching branches
   alwaysSignOff: boolean; // Start every new commit message with Sign off enabled
 
@@ -156,6 +160,10 @@ export interface SettingsState {
   setFetchOnFocus: (enabled: boolean) => void;
   setConfirmBeforeDiscard: (confirm: boolean) => void;
   setOpenLastRepository: (open: boolean) => void;
+  setOpenLaunchpadOnStartup: (open: boolean) => void;
+  setLaunchpadDirectReviewsOnly: (directOnly: boolean) => void;
+  setLaunchpadOpenReposOnly: (openReposOnly: boolean) => void;
+  setLaunchpadSelectedScopes: (scopes: string[]) => void;
   setAutoStashOnCheckout: (enabled: boolean) => void;
   setAlwaysSignOff: (enabled: boolean) => void;
   setStaleBranchDays: (days: number) => void;
@@ -200,6 +208,10 @@ const defaultSettings = {
   fetchOnFocus: false,
   confirmBeforeDiscard: true,
   openLastRepository: true,
+  openLaunchpadOnStartup: false,
+  launchpadDirectReviewsOnly: true,
+  launchpadOpenReposOnly: false,
+  launchpadSelectedScopes: [] as string[],
   // Defaults ON: until the setting was wired up it was never read and every
   // checkout auto-stashed, so `false` here would silently change behaviour for
   // every existing user — turning a seamless branch switch into a refusal.
@@ -390,6 +402,15 @@ export const settingsStore = createStore<SettingsState>()(
       setConfirmBeforeDiscard: (confirmBeforeDiscard) => set({ confirmBeforeDiscard }),
 
       setOpenLastRepository: (openLastRepository) => set({ openLastRepository }),
+
+      setOpenLaunchpadOnStartup: (openLaunchpadOnStartup) => set({ openLaunchpadOnStartup }),
+
+      setLaunchpadDirectReviewsOnly: (launchpadDirectReviewsOnly) =>
+        set({ launchpadDirectReviewsOnly }),
+
+      setLaunchpadOpenReposOnly: (launchpadOpenReposOnly) => set({ launchpadOpenReposOnly }),
+
+      setLaunchpadSelectedScopes: (launchpadSelectedScopes) => set({ launchpadSelectedScopes }),
 
       setAutoStashOnCheckout: (autoStashOnCheckout) => set({ autoStashOnCheckout }),
 

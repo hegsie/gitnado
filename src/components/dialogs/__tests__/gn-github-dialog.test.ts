@@ -2449,4 +2449,161 @@ describe('gn-github-dialog', () => {
       expect(el.shadowRoot!.querySelectorAll('.repo-name').length).to.equal(0);
     });
   });
+
+  describe('re-authentication identity guard and login hint', () => {
+    const workAccount: IntegrationAccount = {
+      ...createEmptyIntegrationAccount('github'),
+      id: 'gh-work-1',
+      name: 'GitHub (benhegartysefe)',
+      isDefault: true,
+      cachedUser: {
+        username: 'benhegartysefe',
+        displayName: 'Ben Hegarty',
+        email: null,
+        avatarUrl: null,
+      },
+    };
+
+    beforeEach(() => {
+      const base = mockInvoke;
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'get_unified_profiles_config') {
+          return {
+            version: 3,
+            profiles: [],
+            accounts: [workAccount],
+            repositoryAssignments: {},
+          };
+        }
+        return base(command, args);
+      };
+      unifiedProfileStore.getState().setAccounts([workAccount]);
+      connectionResponse = mockDisconnectedStatus;
+    });
+
+    it('passes loginHint on OAuth reconnect and omits it when adding a new account', async () => {
+      const el = await fixture<GnGitHubDialog>(html`
+        <gn-github-dialog .open=${true}></gn-github-dialog>
+      `);
+      await waitForLoad(el);
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const dialog = el as any;
+      invokeHistory.length = 0;
+
+      // Reconnecting existing account sends loginHint
+      const previousInvoke = mockInvoke;
+      mockInvoke = async (command: string, args?: unknown) => {
+        if (command === 'oauth_get_authorize_url') {
+          throw new Error('stop-before-browser');
+        }
+        return previousInvoke(command, args);
+      };
+
+      await dialog.handleStartOAuth();
+      const reconnectCall = invokeHistory.find((h) => h.command === 'oauth_get_authorize_url');
+      expect(reconnectCall?.args).to.deep.include({
+        provider: 'github',
+        loginHint: 'benhegartysefe',
+      });
+
+      // Adding a new account omits loginHint
+      invokeHistory.length = 0;
+      dialog.isAddingAccount = true;
+      await dialog.handleStartOAuth();
+      const addCall = invokeHistory.find((h) => h.command === 'oauth_get_authorize_url');
+      expect(addCall).to.not.be.undefined;
+      expect((addCall!.args as Record<string, unknown>).loginHint).to.be.undefined;
+    });
+
+    it('blocks OAuth reconnect from overwriting an account with a different GitHub user', async () => {
+      keyringStore.set('github_token_gh-work-1', 'original-work-token');
+
+      const el = await fixture<GnGitHubDialog>(html`
+        <gn-github-dialog .open=${true}></gn-github-dialog>
+      `);
+      await waitForLoad(el);
+
+      connectionResponse = {
+        connected: true,
+        user: { ...mockGitHubUser, login: 'hegsie', name: 'Ben' },
+        scopes: ['repo'],
+      };
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const dialog = el as any;
+      dialog.oauthTargetAccountId = workAccount.id;
+      dialog.oauthTargetWasAddingAccount = false;
+      uiStore.getState().toasts.length = 0;
+
+      await dialog.handleOAuthComplete(
+        new CustomEvent('oauth-complete', {
+          detail: { provider: 'github', tokens: { accessToken: 'hegsie-oauth-token' } },
+        }),
+      );
+
+      expect(keyringStore.get('github_token_gh-work-1')).to.equal('original-work-token');
+      expect(unifiedProfileStore.getState().accounts[0].cachedUser?.username).to.equal('benhegartysefe');
+      expect(dialog.error).to.contain('@hegsie').and.contain('@benhegartysefe');
+      expect(uiStore.getState().toasts.some((t) => t.type === 'error' && /@hegsie/.test(t.message))).to.be.true;
+    });
+
+    it('blocks PAT save from overwriting an account with a different GitHub user', async () => {
+      keyringStore.set('github_token_gh-work-1', 'original-work-token');
+
+      const el = await fixture<GnGitHubDialog>(html`
+        <gn-github-dialog .open=${true}></gn-github-dialog>
+      `);
+      await waitForLoad(el);
+
+      connectionResponse = {
+        connected: true,
+        user: { ...mockGitHubUser, login: 'hegsie', name: 'Ben' },
+        scopes: ['repo'],
+      };
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const dialog = el as any;
+      dialog.tokenInput = 'ghp_hegsie_token';
+      uiStore.getState().toasts.length = 0;
+
+      await dialog.handleSaveToken();
+
+      expect(keyringStore.get('github_token_gh-work-1')).to.equal('original-work-token');
+      expect(unifiedProfileStore.getState().accounts[0].cachedUser?.username).to.equal('benhegartysefe');
+      expect(dialog.error).to.contain('@hegsie').and.contain('@benhegartysefe');
+    });
+
+    it('creates a new account on OAuth completion when targetWasAddingAccount is true even if a targetAccountId was set', async () => {
+      keyringStore.set('github_token_gh-work-1', 'original-work-token');
+
+      const el = await fixture<GnGitHubDialog>(html`
+        <gn-github-dialog .open=${true}></gn-github-dialog>
+      `);
+      await waitForLoad(el);
+
+      connectionResponse = {
+        connected: true,
+        user: { ...mockGitHubUser, login: 'hegsie', name: 'Ben' },
+        scopes: ['repo'],
+      };
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const dialog = el as any;
+      dialog.oauthTargetAccountId = workAccount.id;
+      dialog.oauthTargetWasAddingAccount = true;
+      dialog.isAddingAccount = true;
+
+      await dialog.handleOAuthComplete(
+        new CustomEvent('oauth-complete', {
+          detail: { provider: 'github', tokens: { accessToken: 'hegsie-new-token' } },
+        }),
+      );
+
+      expect(keyringStore.get('github_token_gh-work-1')).to.equal('original-work-token');
+      const saveCall = invokeHistory.find((h) => h.command === 'save_global_account');
+      expect(saveCall, 'must create a new global account instead of overwriting').to.not.be.undefined;
+      expect((saveCall!.args as { account: IntegrationAccount }).account.name).to.equal('GitHub (hegsie)');
+    });
+  });
 });

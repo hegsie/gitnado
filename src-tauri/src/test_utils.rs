@@ -587,6 +587,102 @@ fn test_port_block() -> (u16, u16) {
     (lo, hi)
 }
 
+/// A tiny HTTP server for provider tests: answers canned JSON by route and
+/// records what it was asked.
+///
+/// A route is `"METHOD /path"`, matched against the start of the request line.
+/// The LONGEST match wins, so a listing and an item below it can both be
+/// routed. A route given several answers serves them in order and then repeats
+/// the last, which is how a test makes a request change between two reads.
+pub struct MockHttp {
+    pub url: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+}
+
+type MockRoute = (&'static str, Vec<(u16, serde_json::Value)>);
+
+impl MockHttp {
+    pub fn start(routes: Vec<MockRoute>) -> Self {
+        Self::start_with(move |_| routes)
+    }
+
+    pub fn start_with(build: impl FnOnce(&str) -> Vec<MockRoute>) -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", reserve_test_port())).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let routes = build(&url);
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requests.clone();
+        // Detached: it blocks in `accept` until the test process ends.
+        std::thread::spawn(move || {
+            let mut served = vec![0usize; routes.len()];
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; length];
+                let _ = reader.read_exact(&mut body);
+                let request = line.trim_end().trim_end_matches(" HTTP/1.1").to_string();
+                log.lock().unwrap().push((
+                    request.clone(),
+                    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+                ));
+                let hit = routes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (route, _))| request.starts_with(route))
+                    .max_by_key(|(_, (route, _))| route.len());
+                let (status, payload) = match hit {
+                    Some((i, (_, answers))) => {
+                        let n = served[i].min(answers.len() - 1);
+                        served[i] += 1;
+                        answers[n].clone()
+                    }
+                    None => (404, serde_json::json!({ "message": "no such route" })),
+                };
+                // Status 0 drops the connection without an answer.
+                if status == 0 {
+                    continue;
+                }
+                let payload = payload.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+            }
+        });
+        Self { url, requests }
+    }
+
+    /// Every request so far whose `"METHOD /path"` starts with `route`, as
+    /// (request line, JSON body).
+    pub fn requests(&self, route: &str) -> Vec<(String, serde_json::Value)> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(line, _)| line.starts_with(route))
+            .cloned()
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

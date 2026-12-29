@@ -299,7 +299,8 @@ async function handleDeepLink(url: string): Promise<void> {
 export async function startOAuth(
   provider: OAuthProvider,
   clientId: string,
-  instanceUrl?: string
+  instanceUrl?: string,
+  loginHint?: string
 ): Promise<void> {
   // Before anything else, and in particular before the browser is opened: an
   // authorisation the user cannot then complete is worse than a refusal, since
@@ -318,6 +319,7 @@ export async function startOAuth(
       provider,
       clientId,
       instanceUrl,
+      ...(loginHint ? { loginHint } : {}),
     });
     if (!cmdResult.success || !cmdResult.data) {
       throw new Error(cmdResult.error?.message ?? 'Failed to get authorize URL');

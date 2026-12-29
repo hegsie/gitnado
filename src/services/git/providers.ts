@@ -74,6 +74,7 @@ export interface PullRequestSummary {
   headRef: string;
   headSha: string;
   baseRef: string;
+  isCrossRepository?: boolean;
   draft: boolean;
   mergeable: boolean | null;
   htmlUrl: string;
@@ -253,6 +254,7 @@ export async function listPullRequests(
   perPage?: number,
   page?: number,
   token?: string | null,
+  sourceBranch?: string,
 ): Promise<CommandResult<PullRequestSummary[]>> {
   return invokeProviderCommand<PullRequestSummary[]>("list_pull_requests", {
     owner,
@@ -261,6 +263,7 @@ export async function listPullRequests(
     perPage,
     page,
     token,
+    ...(sourceBranch !== undefined ? { sourceBranch } : {}),
   });
 }
 
@@ -800,6 +803,8 @@ export interface AdoPullRequest {
   url: string;
   repositoryId: string;
   headSha?: string | null;
+  isCrossRepository?: boolean;
+  mergedAt?: string | null;
 }
 
 export interface CreateAdoPullRequestInput {
@@ -943,6 +948,7 @@ export async function listAdoPullRequests(
   top?: number,
   token?: string | null,
   skip?: number,
+  sourceBranch?: string,
 ): Promise<CommandResult<AdoPullRequest[]>> {
   return invokeProviderCommand<AdoPullRequest[]>("list_ado_pull_requests", {
     organization,
@@ -952,6 +958,7 @@ export async function listAdoPullRequests(
     top,
     ...(skip !== undefined ? { skip } : {}),
     token,
+    ...(sourceBranch !== undefined ? { sourceBranch } : {}),
   });
 }
 
@@ -1009,6 +1016,179 @@ export async function updateAdoPullRequest(
     repository,
     pullRequestId,
     input,
+    token,
+  });
+}
+
+// ============================================================================
+// Merging a pull / merge request (every provider)
+// ============================================================================
+
+/** One way of merging, by the id the provider's API uses. */
+export interface PullRequestMergeMethod {
+  id: string;
+  label: string;
+}
+
+/** What the user has to see before confirming a merge. */
+export interface PullRequestMergeInfo {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "merged" | "closed";
+  sourceBranch: string;
+  targetBranch: string;
+  headSha: string;
+  baseSha?: string | null;
+  /** The methods this repository allows, the default first. */
+  methods: PullRequestMergeMethod[];
+  /** Why it cannot be merged now. */
+  blockers: string[];
+  /** Worth knowing, but the provider does not refuse a merge over it. */
+  warnings: string[];
+}
+
+/** What was confirmed; the backend refuses to merge anything else. */
+export interface ExpectedPullRequest {
+  headSha: string;
+  baseSha?: string | null;
+  sourceBranch: string;
+  targetBranch: string;
+}
+
+export interface PullRequestMergeResult {
+  status: "merged" | "alreadyMerged" | "stale" | "blocked" | "unconfirmed";
+  messages: string[];
+}
+
+export async function getGitHubMergeInfo(
+  owner: string,
+  repo: string,
+  number: number,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  return invokeProviderCommand<PullRequestMergeInfo>("get_github_merge_info", {
+    owner,
+    repo,
+    number,
+    token,
+  });
+}
+
+export async function mergeGitHubPullRequest(
+  owner: string,
+  repo: string,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  return invokeProviderCommand<PullRequestMergeResult>("merge_github_pull_request", {
+    owner,
+    repo,
+    number,
+    expected,
+    method,
+    token,
+  });
+}
+
+export async function getGitLabMergeInfo(
+  instanceUrl: string,
+  projectPath: string,
+  number: number,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  return invokeProviderCommand<PullRequestMergeInfo>("get_gitlab_merge_info", {
+    instanceUrl,
+    projectPath,
+    number,
+    token,
+  });
+}
+
+export async function mergeGitLabMergeRequest(
+  instanceUrl: string,
+  projectPath: string,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  return invokeProviderCommand<PullRequestMergeResult>("merge_gitlab_merge_request", {
+    instanceUrl,
+    projectPath,
+    number,
+    expected,
+    method,
+    token,
+  });
+}
+
+export async function getBitbucketMergeInfo(
+  workspace: string,
+  repoSlug: string,
+  number: number,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  return invokeProviderCommand<PullRequestMergeInfo>("get_bitbucket_merge_info", {
+    workspace,
+    repoSlug,
+    number,
+    token,
+  });
+}
+
+export async function mergeBitbucketPullRequest(
+  workspace: string,
+  repoSlug: string,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  return invokeProviderCommand<PullRequestMergeResult>("merge_bitbucket_pull_request", {
+    workspace,
+    repoSlug,
+    number,
+    expected,
+    method,
+    token,
+  });
+}
+
+export async function getAdoMergeInfo(
+  organization: string,
+  project: string,
+  repository: string,
+  number: number,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeInfo>> {
+  return invokeProviderCommand<PullRequestMergeInfo>("get_ado_merge_info", {
+    organization,
+    project,
+    repository,
+    number,
+    token,
+  });
+}
+
+export async function mergeAdoPullRequest(
+  organization: string,
+  project: string,
+  repository: string,
+  number: number,
+  expected: ExpectedPullRequest,
+  method: string,
+  token?: string | null,
+): Promise<CommandResult<PullRequestMergeResult>> {
+  return invokeProviderCommand<PullRequestMergeResult>("merge_ado_pull_request", {
+    organization,
+    project,
+    repository,
+    number,
+    expected,
+    method,
     token,
   });
 }
@@ -1160,6 +1340,8 @@ export interface GitLabMergeRequest {
   webUrl: string;
   mergeStatus: string;
   headSha?: string | null;
+  isCrossRepository?: boolean;
+  mergedAt?: string | null;
 }
 
 export interface CreateMergeRequestInput {
@@ -1303,6 +1485,7 @@ export async function listGitLabMergeRequests(
   perPage?: number,
   token?: string | null,
   page?: number,
+  sourceBranch?: string,
 ): Promise<CommandResult<GitLabMergeRequest[]>> {
   return invokeProviderCommand<GitLabMergeRequest[]>("list_gitlab_merge_requests", {
     instanceUrl,
@@ -1311,6 +1494,7 @@ export async function listGitLabMergeRequests(
     perPage,
     ...(page !== undefined ? { page } : {}),
     token,
+    ...(sourceBranch !== undefined ? { sourceBranch } : {}),
   });
 }
 
@@ -1493,6 +1677,8 @@ export interface BitbucketPullRequest {
   destinationBranch: string;
   url: string;
   headSha?: string | null;
+  isCrossRepository?: boolean;
+  mergedAt?: string | null;
 }
 
 export interface CreateBitbucketPullRequestInput {
@@ -1625,6 +1811,7 @@ export async function listBitbucketPullRequests(
   pagelen?: number,
   token?: string | null,
   page?: number,
+  sourceBranch?: string,
 ): Promise<CommandResult<BitbucketPullRequest[]>> {
   return invokeProviderCommand<BitbucketPullRequest[]>("list_bitbucket_pull_requests", {
     workspace,
@@ -1633,6 +1820,7 @@ export async function listBitbucketPullRequests(
     pagelen,
     ...(page !== undefined ? { page } : {}),
     token,
+    ...(sourceBranch !== undefined ? { sourceBranch } : {}),
   });
 }
 

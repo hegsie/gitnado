@@ -29,6 +29,8 @@ export interface CommitsState {
 
   // Selection
   selection: GraphSelection;
+  /** The stack branch the selected commit belongs to, if any */
+  selectedStackBranch: string | null;
 
   // Multi-tab & generation actions
   setActiveRepo: (repoPath: string | null) => void;
@@ -43,6 +45,7 @@ export interface CommitsState {
   setHasMore: (hasMore: boolean, repoPath?: string) => void;
   setGraphLayout: (layout: GraphLayout | null, repoPath?: string) => void;
   selectCommit: (oid: string | null) => void;
+  selectStackBranch: (branch: string | null) => void;
   hoverCommit: (oid: string | null) => void;
   setRangeSelection: (start: string | null, end: string | null) => void;
   getCommit: (oid: string, repoPath?: string) => Commit | undefined;
@@ -114,6 +117,7 @@ const initialState = {
   hasMore: true,
   graphLayout: null as GraphLayout | null,
   selection: initialSelection,
+  selectedStackBranch: null as string | null,
 };
 
 export const commitsStore = createStore<CommitsState>((set, get) => ({
@@ -151,6 +155,7 @@ export const commitsStore = createStore<CommitsState>((set, get) => ({
         hasMore: nextSlice.hasMore,
         graphLayout: nextSlice.graphLayout,
         selection: nextSlice.selection,
+        selectedStackBranch: null,
         generation: nextSlice.generation,
       };
     }),
@@ -336,6 +341,10 @@ export const commitsStore = createStore<CommitsState>((set, get) => ({
         : state.commitsByRepo;
       return { selection, commitsByRepo };
     }),
+
+  selectStackBranch: (branch) => {
+    if (get().selectedStackBranch !== branch) set({ selectedStackBranch: branch });
+  },
 
   hoverCommit: (oid) =>
     set((state) => {

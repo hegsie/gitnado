@@ -102,6 +102,10 @@ pub struct BitbucketPullRequest {
     pub destination_branch: String,
     pub url: String,
     pub head_sha: Option<String>,
+    #[serde(default)]
+    pub is_cross_repository: bool,
+    #[serde(default)]
+    pub merged_at: Option<String>,
 }
 
 /// Create pull request input
@@ -195,7 +199,7 @@ fn build_token_auth_header(token: &str) -> String {
 }
 
 /// Get auth header - prefer OAuth token if provided, otherwise use username/password
-fn get_auth_header_with_token(
+pub(crate) fn get_auth_header_with_token(
     token: Option<&str>,
     username: Option<&str>,
     app_password: Option<&str>,
@@ -443,6 +447,7 @@ pub async fn list_bitbucket_pull_requests(
     token: Option<String>,
     username: Option<String>,
     app_password: Option<String>,
+    source_branch: Option<String>,
 ) -> Result<Vec<BitbucketPullRequest>> {
     let auth_header = get_auth_header_with_token(
         token.as_deref(),
@@ -470,8 +475,21 @@ pub async fn list_bitbucket_pull_requests(
     );
 
     let client = api_client()?;
-    let response = client
-        .get(&url)
+    let mut request = client.get(&url);
+    if let Some(branch) = source_branch.as_deref().filter(|b| !b.is_empty()) {
+        // Bitbucket Cloud ignores the `state` query param whenever `q` is
+        // present, so include the requested state inside `q`.
+        let escaped_branch = branch.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped_state = state_param.replace('\\', "\\\\").replace('"', "\\\"");
+        request = request.query(&[(
+            "q",
+            format!(
+                "source.branch.name=\"{}\" AND state=\"{}\"",
+                escaped_branch, escaped_state
+            ),
+        )]);
+    }
+    let response = request
         .header("Authorization", auth_header)
         .send()
         .await
@@ -522,6 +540,13 @@ pub async fn list_bitbucket_pull_requests(
         branch: ApiBranchName,
         #[serde(default)]
         commit: Option<ApiCommit>,
+        #[serde(default)]
+        repository: Option<ApiRepoRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct ApiRepoRef {
+        full_name: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -546,22 +571,41 @@ pub async fn list_bitbucket_pull_requests(
     Ok(data
         .values
         .into_iter()
-        .map(|pr| BitbucketPullRequest {
-            id: pr.id,
-            title: pr.title,
-            description: pr.description,
-            state: pr.state,
-            author: BitbucketUser {
-                uuid: pr.author.uuid,
-                username: pr.author.username.unwrap_or_default(),
-                display_name: pr.author.display_name,
-                avatar_url: pr.author.links.avatar.map(|a| a.href),
-            },
-            created_on: pr.created_on,
-            source_branch: pr.source.branch.name,
-            destination_branch: pr.destination.branch.name,
-            url: pr.links.html.href,
-            head_sha: pr.source.commit.and_then(|c| c.hash),
+        .map(|pr| {
+            let src_repo = pr
+                .source
+                .repository
+                .as_ref()
+                .and_then(|r| r.full_name.as_deref());
+            let dst_repo = pr
+                .destination
+                .repository
+                .as_ref()
+                .and_then(|r| r.full_name.as_deref());
+            let is_cross_repository = match (src_repo, dst_repo) {
+                (Some(s), Some(d)) => !s.eq_ignore_ascii_case(d),
+                // Unverified repository identity cannot select a stack request.
+                _ => true,
+            };
+            BitbucketPullRequest {
+                id: pr.id,
+                title: pr.title,
+                description: pr.description,
+                state: pr.state,
+                author: BitbucketUser {
+                    uuid: pr.author.uuid,
+                    username: pr.author.username.unwrap_or_default(),
+                    display_name: pr.author.display_name,
+                    avatar_url: pr.author.links.avatar.map(|a| a.href),
+                },
+                created_on: pr.created_on,
+                source_branch: pr.source.branch.name,
+                destination_branch: pr.destination.branch.name,
+                url: pr.links.html.href,
+                head_sha: pr.source.commit.and_then(|c| c.hash),
+                is_cross_repository,
+                merged_at: None,
+            }
         })
         .collect())
 }
@@ -671,6 +715,8 @@ pub async fn get_bitbucket_pull_request(
         destination_branch: pr.destination.branch.name,
         url: pr.links.html.href,
         head_sha: pr.source.commit.and_then(|c| c.hash),
+        is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -1047,6 +1093,8 @@ pub async fn create_bitbucket_pull_request(
         destination_branch: pr.destination.branch.name,
         url: pr.links.html.href,
         head_sha: pr.source.commit.and_then(|c| c.hash),
+        is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -2281,6 +2329,8 @@ mod tests {
             destination_branch: "main".to_string(),
             url: "https://bitbucket.org/workspace/repo/pull-requests/123".to_string(),
             head_sha: Some("a1b2c3d4e5f6".to_string()),
+            is_cross_repository: false,
+            merged_at: None,
         };
 
         assert_eq!(pr.id, 123);
@@ -2307,6 +2357,8 @@ mod tests {
             destination_branch: "main".to_string(),
             url: "https://bitbucket.org/workspace/repo/pull-requests/456".to_string(),
             head_sha: None,
+            is_cross_repository: false,
+            merged_at: None,
         };
 
         assert!(pr.description.is_none());

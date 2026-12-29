@@ -222,9 +222,9 @@ Gitnado's advantage stays the same: everything above runs **locally, with no acc
 
 #### 4.3 Stacked Branches & Stacked PRs
 
-- **First-class stacks:** declare a branch as stacked on another, see the stack as a single lane in the graph and branch list, and navigate up and down the stack. _(Declaring stacks, the branch-list Stacks section with restack status, and palette navigation are shipped; the single graph lane is still to do.)_
+- ✅ **First-class stacks:** declare a branch as stacked on another, see the stack as a single lane in the graph and branch list, and navigate up and down the stack. _(Each declared stack holds one lane and color in Classic, with a line above every branch tip that is dashed where a restack is due. The stack bar above every history view selects branches and moves up and down.)_
 - ✅ **Restack:** one-click restack of the entire stack after the base moves, using Ghost Rebase to predict conflicts before running it. Also handles a lower branch being squash-merged.
-- **Stacked PRs:** create and update one PR/MR per stack level on GitHub, GitLab, Bitbucket and Azure DevOps with correct base branches and an auto-maintained stack table in each description. Merge from the bottom and retarget the rest automatically. _(Create/update per level with correct bases and the stack table, and retargeting after the bottom merges, are shipped on all four providers via **Sync PRs**; merging from inside Gitnado is still to do.)_
+- ✅ **Stacked PRs:** create and update one PR/MR per stack level on GitHub, GitLab, Bitbucket and Azure DevOps with correct base branches and an auto-maintained stack table in each description. Merge from the bottom and retarget the rest automatically. _(**Sync PRs** creates, retargets and refreshes; **Merge Bottom…** confirms and merges the lowest request, then runs the same sync for the rest.)_
 - ✅ **Better merged detection:** detect squash-merged and rebase-merged branches (patch-id / tree comparison) for branch cleanup and stack pruning.
 
 #### 4.4 AI History Editing
@@ -239,7 +239,8 @@ Gitnado's advantage stays the same: everything above runs **locally, with no acc
 
 - ✅ **Local AI PR review:** run a full review of any PR/MR branch (yours or a teammate's) using a local or BYO model (`review_branch_diff`, `<gn-ai-review-panel>`). Show findings and optionally post them as review comments through the existing provider integrations.
 - ✅ **Review comment resolution:** turn a PR review comment into a suggested unified diff patch (`suggest_comment_resolution_patch`, `apply_comment_resolution_patch`) and apply the fix to the working tree.
-- **Unified Launchpad:** a single inbox of PRs to review, PRs with failing CI, assigned issues and mentions across GitHub, GitLab, Bitbucket, Azure DevOps and Jira, with snooze and pin. Fetched directly from providers, with no Gitnado cloud involved.
+- ✅ **Unified Launchpad (reviews and checks):** a single inbox of PRs to review and your own PRs with failing CI across every connected GitHub, GitLab, Bitbucket and Azure DevOps account. Fetched directly from providers, with no Gitnado cloud involved. _(Open **Launchpad** from the command palette, with or without a repository open.)_
+- **Unified Launchpad (issues and triage):** add assigned issues, Jira and mentions, with snooze and pin.
 - ✅ **CI awareness ("Explain this CI failure"):** summarize failing check and pipeline logs with AI and offer an actionable root cause + fix (`explain_ci_failure`, `<gn-ai-review-panel>`).
 - **Shareable patches without a cloud:** share a working-tree change as a signed patch file, bundle or provider gist/snippet, as an offline-friendly alternative to cloud patch services.
 
@@ -247,7 +248,8 @@ Gitnado's advantage stays the same: everything above runs **locally, with no acc
 
 - ✅ **Embedded PTY terminal:** a full in-app terminal panel (per repo and per worktree), required for agent sessions. Replaces "open external terminal" as the default.
 - **Parallel work without context switches:** a worktree-first UX (create, switch and clean up worktrees from the branch list) and, as an exploration, GitButler-style parallel branches applied to one working tree.
-- **Operation timeline:** unify undo/redo, reflog, agent checkpoints and stash into one browsable timeline with diff previews (in the spirit of jj's operation log).
+- ✅ **Operation timeline (browse and preview):** undo/redo history, the reflogs of branches and other worktrees, stashes and agent checkpoints in one newest-first list, with the files and diffs of every entry (in the spirit of jj's operation log). _(Open **Operation Timeline** from the command palette. It is read-only and works offline.)_
+- **Operation timeline (restore):** recover a state from the timeline, with explicit confirmation and stale-state checks.
 - **SSH commit signing and signature verification badges** across the graph, alongside the existing GPG support.
 - **Repository insights (local-only):** commit and PR cycle-time, churn hotspots, ownership and bus-factor maps computed from local history. No telemetry.
 - **Dedicated CUDA/Vulkan release builds** in the CI matrix.

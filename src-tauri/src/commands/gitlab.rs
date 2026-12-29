@@ -14,7 +14,7 @@ const GITLAB_API_VERSION: &str = "v4";
 
 /// Helper to resolve token from parameter
 /// Returns an error if no token is provided
-fn resolve_token(token: Option<String>) -> Result<String> {
+pub(crate) fn resolve_token(token: Option<String>) -> Result<String> {
     match token {
         Some(t) if !t.is_empty() => Ok(t),
         _ => Err(GitnadoError::OperationFailed(
@@ -142,6 +142,10 @@ pub struct GitLabMergeRequest {
     pub web_url: String,
     pub merge_status: String,
     pub head_sha: Option<String>,
+    #[serde(default)]
+    pub is_cross_repository: bool,
+    #[serde(default)]
+    pub merged_at: Option<String>,
 }
 
 /// Create merge request input
@@ -443,19 +447,26 @@ pub async fn list_gitlab_merge_requests(
     per_page: Option<u32>,
     page: Option<u32>,
     token: Option<String>,
+    source_branch: Option<String>,
 ) -> Result<Vec<GitLabMergeRequest>> {
     let token = resolve_token(token)?;
 
     let encoded_path = url_encode(&project_path);
+    let source_branch_param = source_branch
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .map(|b| format!("&source_branch={}", url_encode(b)))
+        .unwrap_or_default();
     let url = format!(
-        "{}?{}{}{}",
+        "{}?{}{}{}{}",
         build_api_url(
             &instance_url,
             &format!("projects/{}/merge_requests", encoded_path)
         ),
         per_page_query_param(per_page, LIST_DEFAULT_PER_PAGE),
         state_query_param(state.as_deref()),
-        page_query_param(page)
+        page_query_param(page),
+        source_branch_param
     );
 
     let response = gitlab_get(&url, &token).await?;
@@ -484,6 +495,12 @@ pub async fn list_gitlab_merge_requests(
         merge_status: String,
         #[serde(default)]
         sha: Option<String>,
+        #[serde(default)]
+        source_project_id: Option<u64>,
+        #[serde(default)]
+        target_project_id: Option<u64>,
+        #[serde(default)]
+        merged_at: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -501,25 +518,34 @@ pub async fn list_gitlab_merge_requests(
 
     Ok(mrs
         .into_iter()
-        .map(|mr| GitLabMergeRequest {
-            iid: mr.iid,
-            title: mr.title,
-            description: mr.description,
-            state: mr.state,
-            author: GitLabUser {
-                id: mr.author.id,
-                username: mr.author.username,
-                name: mr.author.name,
-                avatar_url: mr.author.avatar_url,
-                web_url: mr.author.web_url,
-            },
-            created_at: mr.created_at,
-            source_branch: mr.source_branch,
-            target_branch: mr.target_branch,
-            draft: mr.draft,
-            web_url: mr.web_url,
-            merge_status: mr.merge_status,
-            head_sha: mr.sha,
+        .map(|mr| {
+            let is_cross_repository = match (mr.source_project_id, mr.target_project_id) {
+                (Some(src), Some(dst)) => src != dst,
+                // Unverified repository identity cannot select a stack request.
+                _ => true,
+            };
+            GitLabMergeRequest {
+                iid: mr.iid,
+                title: mr.title,
+                description: mr.description,
+                state: mr.state,
+                author: GitLabUser {
+                    id: mr.author.id,
+                    username: mr.author.username,
+                    name: mr.author.name,
+                    avatar_url: mr.author.avatar_url,
+                    web_url: mr.author.web_url,
+                },
+                created_at: mr.created_at,
+                source_branch: mr.source_branch,
+                target_branch: mr.target_branch,
+                draft: mr.draft,
+                web_url: mr.web_url,
+                merge_status: mr.merge_status,
+                head_sha: mr.sha,
+                is_cross_repository,
+                merged_at: mr.merged_at,
+            }
         })
         .collect())
 }
@@ -600,6 +626,8 @@ pub async fn get_gitlab_merge_request(
         web_url: mr.web_url,
         merge_status: mr.merge_status,
         head_sha: mr.sha,
+        is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -700,6 +728,8 @@ pub async fn create_gitlab_merge_request(
         web_url: mr.web_url,
         merge_status: mr.merge_status,
         head_sha: mr.sha,
+        is_cross_repository: false,
+        merged_at: None,
     })
 }
 
@@ -1818,6 +1848,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         assert!(result.is_err());
@@ -1975,6 +2006,8 @@ mod tests {
             web_url: "https://gitlab.com/user/repo/-/merge_requests/42".to_string(),
             merge_status: "can_be_merged".to_string(),
             head_sha: Some("deadbeef".to_string()),
+            is_cross_repository: false,
+            merged_at: None,
         };
 
         assert_eq!(mr.iid, 42);

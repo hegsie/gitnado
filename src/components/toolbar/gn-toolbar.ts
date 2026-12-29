@@ -463,6 +463,9 @@ export class GnToolbar extends LitElement {
   @property({ type: Boolean }) settingsOpen = false;
   @property({ type: Boolean }) settingsActive = false;
   @property() settingsLabel = 'Settings';
+  @property({ type: Boolean }) launchpadOpen = false;
+  @property({ type: Boolean }) launchpadActive = false;
+  @property() launchpadLabel = 'Launchpad';
 
   @query('gn-clone-dialog') private cloneDialog!: GnCloneDialog;
   @query('gn-init-dialog') private initDialog!: GnInitDialog;
@@ -631,6 +634,33 @@ export class GnToolbar extends LitElement {
       e.preventDefault();
       e.stopPropagation();
       this.dispatchEvent(new CustomEvent('close-settings'));
+    }
+  }
+
+  private handleOpenLaunchpad(): void {
+    this.dispatchEvent(new CustomEvent('open-launchpad', {
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
+  private handleLaunchpadTabAuxClick(e: MouseEvent): void {
+    if (e.button === 1) {
+      e.preventDefault();
+      this.dispatchEvent(new CustomEvent('close-launchpad'));
+    }
+  }
+
+  private handleLaunchpadTabClose(e: Event): void {
+    e.stopPropagation();
+    this.dispatchEvent(new CustomEvent('close-launchpad'));
+  }
+
+  private handleLaunchpadTabCloseKeydown(e: KeyboardEvent): void {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.dispatchEvent(new CustomEvent('close-launchpad'));
     }
   }
 
@@ -1113,14 +1143,19 @@ export class GnToolbar extends LitElement {
   protected updated(changedProperties: Map<string, unknown>): void {
     super.updated(changedProperties);
     this.syncMenuEscapeListener();
-    if (changedProperties.has('openRepositories') || changedProperties.has('settingsOpen')) {
+    if (
+      changedProperties.has('openRepositories') ||
+      changedProperties.has('settingsOpen') ||
+      changedProperties.has('launchpadOpen')
+    ) {
       this.updateComplete.then(() => this.updateScrollButtons());
     }
     // Keep the active tab visible when activated from anywhere (keyboard
     // shortcut, command palette, dropdown) — not just direct clicks.
     if (
       (changedProperties.has('activeIndex') && this.activeIndex >= 0) ||
-      changedProperties.has('settingsActive')
+      changedProperties.has('settingsActive') ||
+      changedProperties.has('launchpadActive')
     ) {
       this.updateComplete.then(() => {
         this.tabsContainer
@@ -1379,14 +1414,14 @@ export class GnToolbar extends LitElement {
           </svg>
         </button>
         <div class="tabs" role="tablist" @scroll=${this.handleTabsScroll}>
-          ${this.openRepositories.length === 0 && !this.settingsOpen
+          ${this.openRepositories.length === 0 && !this.settingsOpen && !this.launchpadOpen
             ? html`<span class="no-repos">No repositories open</span>`
             : this.openRepositories.map(
                 (repo, index) => html`
                   <button
-                    class="tab ${index === this.activeIndex && !this.settingsActive ? 'active' : ''}"
+                    class="tab ${index === this.activeIndex && !this.settingsActive && !this.launchpadActive ? 'active' : ''}"
                     role="tab"
-                    aria-selected=${index === this.activeIndex && !this.settingsActive ? 'true' : 'false'}
+                    aria-selected=${index === this.activeIndex && !this.settingsActive && !this.launchpadActive ? 'true' : 'false'}
                     aria-label="${repo.repository.name}"
                     title="${repo.repository.path}"
                     @click=${() => this.handleTabClick(index)}
@@ -1415,6 +1450,34 @@ export class GnToolbar extends LitElement {
                   </button>
                 `
               )}
+          ${this.launchpadOpen ? html`
+            <button
+              class="tab ${this.launchpadActive ? 'active' : ''}"
+              role="tab"
+              aria-selected=${this.launchpadActive ? 'true' : 'false'}
+              @click=${this.handleOpenLaunchpad}
+              @auxclick=${this.handleLaunchpadTabAuxClick}
+            >
+              <svg class="provider-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
+                <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
+              </svg>
+              <span class="tab-name">${this.launchpadLabel}</span>
+              <span
+                class="tab-close"
+                role="button"
+                tabindex="0"
+                aria-label="Close Launchpad tab"
+                @click=${this.handleLaunchpadTabClose}
+                @keydown=${this.handleLaunchpadTabCloseKeydown}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </span>
+            </button>
+          ` : nothing}
           ${this.settingsOpen ? html`
             <button
               class="tab ${this.settingsActive ? 'active' : ''}"
@@ -1518,6 +1581,17 @@ export class GnToolbar extends LitElement {
             <path d="M12 12h.01"></path>
             <path d="M16 12h.01"></path>
             <path d="M7 16h10"></path>
+          </svg>
+        </button>
+        <button
+          class="menu-btn ${this.launchpadActive ? 'active' : ''}"
+          title="Launchpad (reviews and failing checks)"
+          aria-label="Launchpad"
+          @click=${this.handleOpenLaunchpad}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
+            <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
           </svg>
         </button>
         <button
