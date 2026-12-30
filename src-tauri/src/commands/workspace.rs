@@ -47,6 +47,7 @@ fn run_workspace_grep(
     limit: usize,
 ) -> std::result::Result<Vec<(String, u32, String)>, String> {
     let mut cmd = Command::new("git");
+    crate::utils::hide_console_window(&mut cmd);
     // `--no-color` because the records are parsed byte-for-byte: a user with
     // `color.grep` (or `color.ui`) set to `always` gets SGR escapes around the
     // path and the line number even into a pipe, and every match would then be

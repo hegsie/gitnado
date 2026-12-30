@@ -1161,6 +1161,62 @@
   <source>Only show Launchpad items belonging to currently open repository tabs</source>
   <target>Afficher uniquement les éléments Launchpad appartenant aux onglets de dépôt actuellement ouverts</target>
 </trans-unit>
+<trans-unit id="s6ab09f153598c09b">
+  <source>Language, theme, font size, and layout density</source>
+  <target>Langue, thème, taille de police et densité d’affichage</target>
+</trans-unit>
+<trans-unit id="sbd38fa65d7a96019">
+  <source>Commit graph colors, avatars, and commit size indicators</source>
+  <target>Couleurs du graphe de commits, avatars et indicateurs de taille</target>
+</trans-unit>
+<trans-unit id="se4d1401d755cb161">
+  <source>Git identities and connected hosting accounts</source>
+  <target>Identités Git et comptes d’hébergement connectés</target>
+</trans-unit>
+<trans-unit id="s247cb32882f7227b">
+  <source>Default branch name and clone folder</source>
+  <target>Nom de branche par défaut et dossier de clonage</target>
+</trans-unit>
+<trans-unit id="sfca2ab2cc6d8b644">
+  <source>Context lines, word wrap, and whitespace handling</source>
+  <target>Lignes de contexte, retour à la ligne et gestion des espaces</target>
+</trans-unit>
+<trans-unit id="s870f682141200d07">
+  <source>External diff and merge tools</source>
+  <target>Outils externes de diff et de fusion</target>
+</trans-unit>
+<trans-unit id="sd67f8e58ef7a2d2e">
+  <source>Auto-fetch interval and remote sync behavior</source>
+  <target>Intervalle de récupération automatique et synchronisation distante</target>
+</trans-unit>
+<trans-unit id="sda5c79c89cba20c1">
+  <source>Push protections and safety limits for AI agents</source>
+  <target>Protections de push et limites de sécurité pour les agents IA</target>
+</trans-unit>
+<trans-unit id="s8264677f3b72df47">
+  <source>Offline mode and remote host allowlist</source>
+  <target>Mode hors ligne et liste d’hôtes distants autorisés</target>
+</trans-unit>
+<trans-unit id="s8296e246aee3c9ac">
+  <source>Confirmations, stale branches, and startup options</source>
+  <target>Confirmations, branches obsolètes et options de démarrage</target>
+</trans-unit>
+<trans-unit id="sac216d4febea1a9c">
+  <source>Cloud AI providers, models, and commit generation</source>
+  <target>Fournisseurs d’IA cloud, modèles et génération de commits</target>
+</trans-unit>
+<trans-unit id="s7c20d9f13a8d1b55">
+  <source>Offline on-device models and hardware acceleration</source>
+  <target>Modèles locaux hors ligne et accélération matérielle</target>
+</trans-unit>
+<trans-unit id="s186556ca35f0343d">
+  <source>Model Context Protocol server and client integrations</source>
+  <target>Serveur Model Context Protocol et intégrations clientes</target>
+</trans-unit>
+<trans-unit id="s7a23c311699b808c">
+  <source>App version and software updates</source>
+  <target>Version de l’application et mises à jour logicielles</target>
+</trans-unit>
 </body>
 </file>
 </xliff>

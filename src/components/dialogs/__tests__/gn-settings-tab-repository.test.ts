@@ -464,6 +464,60 @@ describe('settings center-pane behavior and audit fixes', () => {
     expect(visibleNavButtons()[0].classList.contains('active')).to.be.true;
   });
 
+  it('renders icon-only section nav with explanatory tooltips and scrolls only .settings-main', async () => {
+    const el = await fixture<GnSettingsDialog>(html`<gn-settings-dialog></gn-settings-dialog>`);
+    await el.updateComplete;
+
+    const nav = el.shadowRoot!.querySelector<HTMLElement>('.settings-nav')!;
+    const navButtons = Array.from(nav.querySelectorAll<HTMLButtonElement>('.nav-item'));
+    expect(navButtons).to.have.lengthOf(14);
+    for (const btn of navButtons) {
+      expect(btn.querySelector('svg')).to.exist;
+      expect(btn.getAttribute('aria-label')).to.be.a('string').and.not.be.empty;
+      expect(btn.getAttribute('title')).to.include(`${btn.getAttribute('aria-label')} — `);
+    }
+
+    const main = el.shadowRoot!.querySelector<HTMLElement>('.settings-main')!;
+    const scrollCalls: Array<ScrollToOptions | undefined> = [];
+    const origScrollTo = main.scrollTo.bind(main);
+    main.scrollTo = ((options?: ScrollToOptions) => {
+      scrollCalls.push(options);
+    }) as typeof main.scrollTo;
+
+    const aboutBtn = navButtons.find((b) => b.dataset.sectionId === 'about')!;
+    aboutBtn.click();
+    await el.updateComplete;
+    expect(scrollCalls).to.have.lengthOf(1);
+    expect(scrollCalls[0]?.behavior).to.equal('smooth');
+    expect(scrollCalls[0]?.top).to.be.at.least(0);
+
+    // Navigating to a nonexistent section safely returns without scrolling
+    (el as unknown as { handleNavigateSection: (id: string) => void }).handleNavigateSection('does-not-exist');
+    expect(scrollCalls).to.have.lengthOf(1);
+    main.scrollTo = origScrollTo;
+  });
+
+  it('syncs availableUpdateVersion from host into About section and nav badge without overriding manual state', async () => {
+    const el = await fixture<GnSettingsDialog>(html`<gn-settings-dialog></gn-settings-dialog>`);
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.nav-item[data-section-id="about"] .nav-item-badge')).to.equal(null);
+
+    el.availableUpdateVersion = '1.4.0';
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.nav-item[data-section-id="about"] .nav-item-badge')).to.exist;
+    const btn = el.shadowRoot!.querySelector<HTMLButtonElement>('.check-update-btn')!;
+    expect(btn.textContent?.trim()).to.equal('Install & Restart');
+    expect(el.shadowRoot!.querySelector('#about')!.textContent).to.include('v1.4.0');
+
+    // Subsequent prop update does not overwrite non-idle state
+    (el as unknown as { updateStatus: string }).updateStatus = 'up-to-date';
+    el.availableUpdateVersion = '1.5.0';
+    await el.updateComplete;
+    expect((el as unknown as { updateStatus: string }).updateStatus).to.equal('up-to-date');
+  });
+
   it('normalizes stored custom merge/diff tools to __custom__ on load and inherited unset fallback', async () => {
     customToolMode = true;
     repositoryStore.getState().addRepository(repo('/custom-repo'));

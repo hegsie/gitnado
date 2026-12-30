@@ -264,7 +264,7 @@ pub async fn run_custom_action(path: String, action_id: String) -> Result<Action
             full_command.push(' ');
             full_command.push_str(&arguments_str);
         }
-        Command::new("cmd")
+        crate::utils::create_hidden_command("cmd")
             .args(["/C", &full_command])
             .current_dir(&working_dir)
             .output()

@@ -749,7 +749,7 @@ pub async fn preview_rebase(
     let temp_path = temp_dir.path().to_string_lossy().to_string();
 
     // Add a detached worktree at HEAD
-    let add_output = std::process::Command::new("git")
+    let add_output = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
         .arg("-C")
         .arg(&path)
         .arg("worktree")
@@ -769,7 +769,7 @@ pub async fn preview_rebase(
 
     // Run rebase in the temp worktree. `--` prevents the user-supplied ref
     // from being parsed as a flag.
-    let rebase_output = std::process::Command::new("git")
+    let rebase_output = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
         .arg("-C")
         .arg(&temp_path)
         .arg("rebase")
@@ -796,7 +796,7 @@ pub async fn preview_rebase(
         // every conflicting one, the exact opposite of what it exists to say.
         // They are also translated, so an English-only scan would have found
         // nothing on a localized git even with the right stream.
-        let unmerged = std::process::Command::new("git")
+        let unmerged = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
             .arg("-C")
             .arg(&temp_path)
             .args(["diff", "--name-only", "--diff-filter=U", "-z"])
@@ -820,7 +820,7 @@ pub async fn preview_rebase(
         }
 
         // Abort the failed rebase in the worktree
-        let _ = std::process::Command::new("git")
+        let _ = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
             .arg("-C")
             .arg(&temp_path)
             .arg("rebase")
@@ -829,7 +829,7 @@ pub async fn preview_rebase(
     }
 
     // Count total commits that would be rebased
-    let log_output = std::process::Command::new("git")
+    let log_output = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
         .arg("-C")
         .arg(&path)
         .arg("log")
@@ -843,7 +843,7 @@ pub async fn preview_rebase(
         .unwrap_or(0);
 
     // Clean up: remove the temp worktree
-    let _ = std::process::Command::new("git")
+    let _ = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
         .arg("-C")
         .arg(&path)
         .arg("worktree")

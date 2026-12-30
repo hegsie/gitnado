@@ -115,6 +115,7 @@ pub async fn filter_commits(
         let max_results = max_results.unwrap_or(500).clamp(1, 10_000);
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         cmd.arg("-C")
             .arg(&path)
             .arg("log")
@@ -200,6 +201,7 @@ pub async fn get_branch_diff_commits(
         crate::utils::reject_flag_like(&compare_branch, "Compare branch")?;
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         cmd.arg("-C")
             .arg(&path)
             .arg("log")
@@ -228,6 +230,7 @@ pub async fn get_file_log(
         let should_follow = follow.unwrap_or(true);
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         cmd.arg("-C")
             .arg(&path)
             .arg("log")

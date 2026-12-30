@@ -249,7 +249,7 @@ export class AppShell extends LitElement {
         flex-direction: column;
         height: 100%;
         width: 100%;
-        overflow: hidden;
+        overflow: clip;
         background: var(--color-bg-primary);
         color: var(--color-text-primary);
       }
@@ -364,7 +364,7 @@ export class AppShell extends LitElement {
         flex: 1;
         min-height: 0;
         min-width: 0;
-        overflow: hidden;
+        overflow: clip;
       }
 
       .main-content > gn-welcome {
@@ -396,7 +396,7 @@ export class AppShell extends LitElement {
         flex: 1;
         display: flex;
         flex-direction: column;
-        overflow: hidden;
+        overflow: clip;
         min-width: 400px;
         position: relative;
       }
@@ -407,7 +407,7 @@ export class AppShell extends LitElement {
 
       .settings-pane,
       .launchpad-pane {
-        overflow: hidden;
+        overflow: clip;
         background: var(--color-bg-primary);
       }
 
@@ -926,6 +926,7 @@ export class AppShell extends LitElement {
    *  the welcome screen or an open repository — can show its drop
    *  affordance. The drop is accepted in both states. */
   @state() private fileDragActive = false;
+  @state() private availableUpdateVersion: string | null = null;
 
   // Right panel tab tracking
   @state() private activeRightPanelTab: string | undefined;
@@ -2499,12 +2500,29 @@ export class AppShell extends LitElement {
   }
 
   private async setupUpdateListeners(): Promise<void> {
-    // Update available - show notification
+    // Update available - show actionable notification and sync into Settings > About
     const unlistenAvailable = await updateService.onUpdateAvailable((event) => {
+      if (event.latestVersion) {
+        this.availableUpdateVersion = event.latestVersion;
+      }
       showToast(
         `Update available: v${event.latestVersion}`,
         'info',
-        10000
+        15000,
+        {
+          label: 'Install & Restart',
+          callback: () => {
+            void updateService.downloadAndInstallUpdate().then((result) => {
+              if (!result.success) {
+                showToast(
+                  result.error?.message || 'Failed to install update. Try again later.',
+                  'error',
+                  8000,
+                );
+              }
+            });
+          },
+        },
       );
     });
     this.updateUnlisteners.push(unlistenAvailable);
@@ -5363,6 +5381,7 @@ export class AppShell extends LitElement {
         class="center-panel settings-pane" ?hidden=${!this.settingsActive} tabindex="-1">
         <gn-settings-dialog
           .active=${this.settingsActive}
+          .availableUpdateVersion=${this.availableUpdateVersion}
           @close=${this.handleCloseSettings}
           @open-profile-manager=${() => { dialogs.open('profileManager'); }}
         ></gn-settings-dialog>

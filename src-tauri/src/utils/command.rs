@@ -580,20 +580,35 @@ impl DerefMut for GitCommand {
     }
 }
 
+/// Windows process creation flag (`CREATE_NO_WINDOW`) that suppresses
+/// spawning a visible console window when a GUI app runs a child process.
+#[cfg(target_os = "windows")]
+pub const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+/// Configures a [`Command`] so it does not flash a console window on Windows.
+pub fn hide_console_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Creates a [`Command`] that suppresses console windows on Windows without
+/// attaching [`GitCommand`] Output-panel logging.
+pub fn create_hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    hide_console_window(&mut cmd);
+    cmd
+}
+
 /// Creates a Command with platform-specific settings to hide console windows.
 ///
 /// On Windows, this sets the CREATE_NO_WINDOW flag to prevent CMD popups.
 /// On other platforms, it returns a standard Command.
 pub fn create_command(program: &str) -> GitCommand {
-    let mut cmd = Command::new(program);
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW = 0x08000000
-        // This prevents the console window from appearing
-        cmd.creation_flags(0x08000000);
-    }
+    let mut cmd = create_hidden_command(program);
 
     // Prevent git credential popup dialogs
     if program == "git" {
@@ -2382,5 +2397,31 @@ mod tests {
             .collect();
         assert!(!keys.iter().any(|k| k == "GIT_CONFIG_COUNT"));
         assert!(!keys.iter().any(|k| k == "GITNADO_GIT_TOKEN"));
+    }
+
+    #[test]
+    fn test_create_hidden_command_executes_successfully() {
+        let output = create_hidden_command("git")
+            .arg("--version")
+            .output()
+            .expect("git --version should succeed");
+        assert!(output.status.success());
+    }
+
+    #[test]
+    fn test_every_bare_git_command_site_hides_console_window() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for site in bare_git_command_sites() {
+            let content = std::fs::read_to_string(src.join(&site.file)).expect("source file");
+            let lines: Vec<&str> = content.lines().collect();
+            let idx = site.line.saturating_sub(1);
+            let window = lines[idx..lines.len().min(idx + 3)].join("\n");
+            assert!(
+                window.contains("hide_console_window"),
+                "{}:{} spawns a bare git Command without hide_console_window",
+                site.file,
+                site.line
+            );
+        }
     }
 }

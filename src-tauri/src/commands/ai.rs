@@ -431,7 +431,7 @@ pub async fn find_reflog_entry(
 ) -> Result<ReflogMatch> {
     // Get reflog entries
     let reflog_text = crate::utils::blocking_git(move || {
-        let output = std::process::Command::new("git")
+        let output = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
             .arg("-C")
             .arg(&repo_path)
             .arg("reflog")
@@ -509,7 +509,7 @@ fn get_commits_between_refs(
     // rev range as a path. The leading-`-` rejection is the right defense.
     crate::utils::reject_flag_like(base_ref, "Base ref")?;
     crate::utils::reject_flag_like(compare_ref, "Compare ref")?;
-    let output = std::process::Command::new("git")
+    let output = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
         .arg("-C")
         .arg(repo_path)
         .arg("log")
@@ -773,7 +773,7 @@ pub async fn suggest_recompose(
 fn get_diff_stats(repo_path: &str, base_ref: &str, compare_ref: &str) -> Result<String> {
     crate::utils::reject_flag_like(base_ref, "Base ref")?;
     crate::utils::reject_flag_like(compare_ref, "Compare ref")?;
-    let output = std::process::Command::new("git")
+    let output = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
         .arg("-C")
         .arg(repo_path)
         .arg("diff")

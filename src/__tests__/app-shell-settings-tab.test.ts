@@ -16,7 +16,7 @@ let cbId = 0;
 import { expect, fixture, html } from '@open-wc/testing';
 import type { AppShell } from '../app-shell.ts';
 import '../app-shell.ts';
-import { dialogs, repositoryStore } from '../stores/index.ts';
+import { dialogs, repositoryStore, uiStore } from '../stores/index.ts';
 import type { Repository } from '../types/git.types.ts';
 
 function mockRepo(path: string, name: string): Repository {
@@ -69,6 +69,85 @@ describe('app-shell settings tab integration', () => {
     await el.updateComplete;
     expect(dialogs.isOpen('settings')).to.be.false;
     expect((el as any).settingsActive).to.be.false;
+  });
+
+  it('shows actionable Install & Restart toast on update-available and syncs version into Settings', async () => {
+    const callbacks = new Map<number, (event: { payload: unknown }) => void>();
+    const listeners = new Map<string, number>();
+    let installShouldFail: false | string | 'empty' = false;
+    let installCalls = 0;
+
+    const internals = (globalThis as Record<string, any>).__TAURI_INTERNALS__;
+    const origInvoke = internals.invoke;
+    const origTransform = internals.transformCallback;
+    internals.transformCallback = (fn: (event: { payload: unknown }) => void) => {
+      const id = ++cbId;
+      callbacks.set(id, fn);
+      return id;
+    };
+    internals.invoke = (command: string, args?: Record<string, unknown>) => {
+      if (command === 'plugin:event|listen') {
+        listeners.set(args?.event as string, args?.handler as number);
+        return Promise.resolve(args?.handler as number);
+      }
+      if (command === 'download_and_install_update') {
+        installCalls++;
+        if (installShouldFail === 'empty') {
+          return Promise.reject({ code: 'UPDATE_ERROR', message: '' });
+        }
+        if (installShouldFail) {
+          return Promise.reject(new Error(installShouldFail));
+        }
+        return Promise.resolve(null);
+      }
+      return origInvoke(command, args);
+    };
+
+    try {
+      uiStore.setState({ toasts: [] });
+      const el = await fixture<AppShell>(html`<gn-app-shell></gn-app-shell>`);
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 0));
+
+      const handlerId = listeners.get('update-available');
+      expect(handlerId).to.be.a('number');
+      const emit = callbacks.get(handlerId!)!;
+
+      // Event with latestVersion sets availableUpdateVersion and shows Install & Restart toast
+      emit({ payload: { updateAvailable: true, currentVersion: '1.3.1', latestVersion: '1.4.0' } });
+      await el.updateComplete;
+
+      expect((el as any).availableUpdateVersion).to.equal('1.4.0');
+      const toast = uiStore.getState().toasts.find((t) => t.message.includes('v1.4.0'));
+      expect(toast).to.exist;
+      expect(toast?.action?.label).to.equal('Install & Restart');
+
+      // Clicking Install & Restart invokes download_and_install_update (success branch)
+      toast!.action!.callback();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(installCalls).to.equal(1);
+
+      // Error branch with message shows error toast
+      installShouldFail = 'MSI launch failed';
+      toast!.action!.callback();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(uiStore.getState().toasts.some((t) => t.type === 'error' && t.message.includes('MSI launch failed'))).to.be.true;
+
+      // Error branch with empty message uses fallback
+      installShouldFail = 'empty';
+      toast!.action!.callback();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(uiStore.getState().toasts.some((t) => t.type === 'error' && t.message.includes('Failed to install update'))).to.be.true;
+
+      // Event without latestVersion does not clobber availableUpdateVersion
+      emit({ payload: { updateAvailable: true, currentVersion: '1.3.1' } });
+      await el.updateComplete;
+      expect((el as any).availableUpdateVersion).to.equal('1.4.0');
+    } finally {
+      internals.invoke = origInvoke;
+      internals.transformCallback = origTransform;
+      uiStore.setState({ toasts: [] });
+    }
   });
 
   it('switches between repo tabs and settings tab, cycles with Ctrl+Tab, and closes active tab on Close Tab menu action', async () => {
