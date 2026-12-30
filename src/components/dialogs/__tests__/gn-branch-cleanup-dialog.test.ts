@@ -1689,7 +1689,7 @@ describe('gn-branch-cleanup-dialog (fixture)', () => {
         }
         if (command === 'detect_ado_repo') {
           return {
-            organization: 'sefe',
+            organization: 'acme',
             project: 'proj',
             repository: 'repo',
             remoteName: 'origin',
@@ -1717,7 +1717,7 @@ describe('gn-branch-cleanup-dialog (fixture)', () => {
               targetRefName: 'refs/heads/main',
               mergeStatus: null,
               isDraft: false,
-              url: `https://dev.azure.com/sefe/proj/_git/repo/pullrequest/${1000 + idx}`,
+              url: `https://dev.azure.com/acme/proj/_git/repo/pullrequest/${1000 + idx}`,
               repositoryName: 'repo',
             }));
           }
@@ -1738,7 +1738,7 @@ describe('gn-branch-cleanup-dialog (fixture)', () => {
               targetRefName: 'refs/heads/main',
               mergeStatus: null,
               isDraft: false,
-              url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/42',
+              url: 'https://dev.azure.com/acme/proj/_git/repo/pullrequest/42',
               repositoryName: 'repo',
             },
           ];
@@ -1811,7 +1811,7 @@ describe('gn-branch-cleanup-dialog (fixture)', () => {
         }
         if (command === 'detect_ado_repo') {
           return {
-            organization: 'sefe',
+            organization: 'acme',
             project: 'proj',
             repository: 'repo',
             remoteName: 'origin',

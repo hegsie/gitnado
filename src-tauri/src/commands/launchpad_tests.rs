@@ -1033,8 +1033,8 @@ async fn azure_project_filter_skips_unselected_projects() {
                 200,
                 json!({
                     "value": [
-                        { "id": "p1", "name": "Deployment Orchestrator" },
-                        { "id": "p2", "name": "ETRMs" }
+                        { "id": "p1", "name": "Web Platform" },
+                        { "id": "p2", "name": "Tools" }
                     ]
                 }),
             )],
@@ -1048,11 +1048,11 @@ async fn azure_project_filter_skips_unselected_projects() {
             vec![(200, json!({ "value": [] }))],
         ),
     ]);
-    let wanted = vec!["deployment orchestrator".to_string()];
+    let wanted = vec!["web platform".to_string()];
     let filtered = api("Azure DevOps", &server)
         .azure_with_options("org", true, Some(&wanted))
         .await
         .unwrap();
-    // p2 (ETRMs) has no mock route; passing proves it was never requested
+    // p2 (Tools) has no mock route; passing proves it was never requested
     assert_eq!(numbers(&filtered), [42]);
 }
