@@ -2454,11 +2454,11 @@ describe('gn-github-dialog', () => {
     const workAccount: IntegrationAccount = {
       ...createEmptyIntegrationAccount('github'),
       id: 'gh-work-1',
-      name: 'GitHub (benhegartysefe)',
+      name: 'GitHub (octocat-work)',
       isDefault: true,
       cachedUser: {
-        username: 'benhegartysefe',
-        displayName: 'Ben Hegarty',
+        username: 'octocat-work',
+        displayName: 'Octocat Work',
         email: null,
         avatarUrl: null,
       },
@@ -2504,7 +2504,7 @@ describe('gn-github-dialog', () => {
       const reconnectCall = invokeHistory.find((h) => h.command === 'oauth_get_authorize_url');
       expect(reconnectCall?.args).to.deep.include({
         provider: 'github',
-        loginHint: 'benhegartysefe',
+        loginHint: 'octocat-work',
       });
 
       // Adding a new account omits loginHint
@@ -2543,8 +2543,8 @@ describe('gn-github-dialog', () => {
       );
 
       expect(keyringStore.get('github_token_gh-work-1')).to.equal('original-work-token');
-      expect(unifiedProfileStore.getState().accounts[0].cachedUser?.username).to.equal('benhegartysefe');
-      expect(dialog.error).to.contain('@hegsie').and.contain('@benhegartysefe');
+      expect(unifiedProfileStore.getState().accounts[0].cachedUser?.username).to.equal('octocat-work');
+      expect(dialog.error).to.contain('@hegsie').and.contain('@octocat-work');
       expect(uiStore.getState().toasts.some((t) => t.type === 'error' && /@hegsie/.test(t.message))).to.be.true;
     });
 
@@ -2570,8 +2570,8 @@ describe('gn-github-dialog', () => {
       await dialog.handleSaveToken();
 
       expect(keyringStore.get('github_token_gh-work-1')).to.equal('original-work-token');
-      expect(unifiedProfileStore.getState().accounts[0].cachedUser?.username).to.equal('benhegartysefe');
-      expect(dialog.error).to.contain('@hegsie').and.contain('@benhegartysefe');
+      expect(unifiedProfileStore.getState().accounts[0].cachedUser?.username).to.equal('octocat-work');
+      expect(dialog.error).to.contain('@hegsie').and.contain('@octocat-work');
     });
 
     it('creates a new account on OAuth completion when targetWasAddingAccount is true even if a targetAccountId was set', async () => {

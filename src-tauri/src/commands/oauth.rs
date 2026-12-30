@@ -952,17 +952,17 @@ mod tests {
             "github".to_string(),
             None,
             "test-client-id".to_string(),
-            Some("benhegartysefe".to_string()),
+            Some("octocat-work".to_string()),
         )
         .await
         .unwrap();
-        assert!(gh.authorize_url.contains("&login=benhegartysefe"));
+        assert!(gh.authorize_url.contains("&login=octocat-work"));
 
         let gl = oauth_get_authorize_url(
             "gitlab".to_string(),
             None,
             "test-client-id".to_string(),
-            Some("benhegartysefe".to_string()),
+            Some("octocat-work".to_string()),
         )
         .await
         .unwrap();

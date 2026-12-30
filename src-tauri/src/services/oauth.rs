@@ -699,8 +699,8 @@ mod tests {
         let config = OAuthConfig::github("client", 8080);
         let pkce = PKCEChallenge::new();
 
-        let with_hint = config.build_authorize_url_with_login(&pkce, "s", Some("benhegartysefe"));
-        assert!(with_hint.contains("&login=benhegartysefe"));
+        let with_hint = config.build_authorize_url_with_login(&pkce, "s", Some("octocat-work"));
+        assert!(with_hint.contains("&login=octocat-work"));
 
         let blank_hint = config.build_authorize_url_with_login(&pkce, "s", Some("   "));
         assert!(!blank_hint.contains("&login="));
