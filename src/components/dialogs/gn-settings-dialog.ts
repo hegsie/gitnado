@@ -1,4 +1,4 @@
-import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { localized, msg, str } from '@lit/localize';
 import {
@@ -118,7 +118,7 @@ export class GnSettingsDialog extends LitElement {
         box-sizing: border-box;
         width: 100%;
         height: 100%;
-        overflow: hidden;
+        overflow: clip;
         container-type: inline-size;
       }
 
@@ -169,31 +169,41 @@ export class GnSettingsDialog extends LitElement {
         display: flex;
         flex: 1;
         min-height: 0;
-        overflow: hidden;
+        overflow: clip;
       }
 
       .settings-nav {
-        width: 210px;
+        width: 52px;
         flex-shrink: 0;
         overflow-y: auto;
-        padding: 16px 12px;
+        padding: 12px 6px;
         border-right: 1px solid var(--border-color);
         display: flex;
         flex-direction: column;
-        gap: 2px;
+        align-items: center;
+        gap: 4px;
       }
 
       .nav-item {
-        display: block;
-        width: 100%;
-        text-align: left;
-        padding: 7px 10px;
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        padding: 0;
         border: none;
-        border-radius: 4px;
+        border-radius: 6px;
         background: transparent;
         color: var(--text-secondary);
-        font-size: 13px;
         cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .nav-item svg {
+        width: 18px;
+        height: 18px;
+        flex-shrink: 0;
       }
 
       .nav-item:hover {
@@ -203,8 +213,17 @@ export class GnSettingsDialog extends LitElement {
 
       .nav-item.active {
         background: var(--color-bg-tertiary, var(--button-background));
-        color: var(--text-primary);
-        font-weight: 600;
+        color: var(--accent-color, var(--text-primary));
+      }
+
+      .nav-item-badge {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent-color, var(--color-primary));
       }
 
       .settings-main {
@@ -222,16 +241,12 @@ export class GnSettingsDialog extends LitElement {
         .settings-nav {
           width: 100%;
           flex-direction: row;
+          justify-content: flex-start;
           overflow-x: auto;
           overflow-y: hidden;
           border-right: none;
           border-bottom: 1px solid var(--border-color);
-          padding: 8px 12px;
-        }
-
-        .nav-item {
-          width: auto;
-          white-space: nowrap;
+          padding: 6px 12px;
         }
 
         .settings-main {
@@ -700,6 +715,7 @@ export class GnSettingsDialog extends LitElement {
 
   // Integrated center-pane navigation and search state
   @property({ type: Boolean }) active = false;
+  @property({ type: String }) availableUpdateVersion: string | null = null;
   @state() private searchQuery = '';
   @state() private activeSection = 'appearance';
   private wasSearchFiltering = false;
@@ -749,6 +765,17 @@ export class GnSettingsDialog extends LitElement {
     this.stopLocalLoadingPoll();
   }
 
+  protected willUpdate(changedProperties: PropertyValues): void {
+    if (
+      changedProperties.has('availableUpdateVersion') &&
+      this.availableUpdateVersion &&
+      this.updateStatus === 'idle'
+    ) {
+      this.updateStatus = 'available';
+      this.latestVersion = this.availableUpdateVersion;
+    }
+  }
+
   protected updated(changedProperties: PropertyValues): void {
     // A <select>'s `.value` binding commits before the <option>s rendered inside
     // it in the same Lit update, so a value whose option only appears in that
@@ -782,22 +809,97 @@ export class GnSettingsDialog extends LitElement {
     this.shadowRoot?.querySelector<HTMLInputElement>('#settings-search-input')?.focus();
   }
 
-  private getSectionNavItems(): Array<{ id: string; label: string }> {
+  private getSectionNavItems(): Array<{
+    id: string;
+    label: string;
+    description: string;
+    icon: TemplateResult;
+  }> {
     return [
-      { id: 'appearance', label: msg('Appearance') },
-      { id: 'graph', label: msg('Graph') },
-      { id: 'profiles', label: msg('Profiles & Accounts') },
-      { id: 'git-defaults', label: msg('Git Defaults') },
-      { id: 'diff', label: msg('Diff') },
-      { id: 'external-tools', label: msg('External Tools') },
-      { id: 'network-sync', label: msg('Network & Sync') },
-      { id: 'agent-guardrails', label: msg('Agent Guardrails') },
-      { id: 'security', label: msg('Security') },
-      { id: 'behavior', label: msg('Behavior') },
-      { id: 'ai-features', label: msg('AI Features') },
-      { id: 'local-ai', label: msg('Local AI Engine') },
-      { id: 'mcp-server', label: msg('MCP Server') },
-      { id: 'about', label: msg('About') },
+      {
+        id: 'appearance',
+        label: msg('Appearance'),
+        description: msg('Language, theme, font size, and layout density'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path></svg>`,
+      },
+      {
+        id: 'graph',
+        label: msg('Graph'),
+        description: msg('Commit graph colors, avatars, and commit size indicators'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M6 9v6"></path><path d="M18 15V9a3 3 0 0 0-3-3H9"></path></svg>`,
+      },
+      {
+        id: 'profiles',
+        label: msg('Profiles & Accounts'),
+        description: msg('Git identities and connected hosting accounts'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>`,
+      },
+      {
+        id: 'git-defaults',
+        label: msg('Git Defaults'),
+        description: msg('Default branch name and clone folder'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>`,
+      },
+      {
+        id: 'diff',
+        label: msg('Diff'),
+        description: msg('Context lines, word wrap, and whitespace handling'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v14"></path><path d="M5 10h14"></path><path d="M5 21h14"></path></svg>`,
+      },
+      {
+        id: 'external-tools',
+        label: msg('External Tools'),
+        description: msg('External diff and merge tools'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>`,
+      },
+      {
+        id: 'network-sync',
+        label: msg('Network & Sync'),
+        description: msg('Auto-fetch interval and remote sync behavior'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path><path d="M16 16h5v5"></path></svg>`,
+      },
+      {
+        id: 'agent-guardrails',
+        label: msg('Agent Guardrails'),
+        description: msg('Push protections and safety limits for AI agents'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`,
+      },
+      {
+        id: 'security',
+        label: msg('Security'),
+        description: msg('Offline mode and remote host allowlist'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>`,
+      },
+      {
+        id: 'behavior',
+        label: msg('Behavior'),
+        description: msg('Confirmations, stale branches, and startup options'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>`,
+      },
+      {
+        id: 'ai-features',
+        label: msg('AI Features'),
+        description: msg('Cloud AI providers, models, and commit generation'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path></svg>`,
+      },
+      {
+        id: 'local-ai',
+        label: msg('Local AI Engine'),
+        description: msg('Offline on-device models and hardware acceleration'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M15 2v2"></path><path d="M15 20v2"></path><path d="M2 15h2"></path><path d="M2 9h2"></path><path d="M20 15h2"></path><path d="M20 9h2"></path><path d="M9 2v2"></path><path d="M9 20v2"></path></svg>`,
+      },
+      {
+        id: 'mcp-server',
+        label: msg('MCP Server'),
+        description: msg('Model Context Protocol server and client integrations'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"></path><path d="M9 8V2"></path><path d="M15 8V2"></path><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path></svg>`,
+      },
+      {
+        id: 'about',
+        label: msg('About'),
+        description: msg('App version and software updates'),
+        icon: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>`,
+      },
     ];
   }
 
@@ -821,8 +923,14 @@ export class GnSettingsDialog extends LitElement {
 
   private handleNavigateSection(sectionId: string): void {
     this.activeSection = sectionId;
+    const main = this.shadowRoot?.querySelector<HTMLElement>('.settings-main');
     const target = this.shadowRoot?.querySelector<HTMLElement>(`#${sectionId}`);
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!main || !target) return;
+    const mainRect = main.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const paddingTop = parseFloat(getComputedStyle(main).paddingTop) || 0;
+    const nextTop = Math.max(0, main.scrollTop + (targetRect.top - mainRect.top) - paddingTop);
+    main.scrollTo({ top: nextTop, behavior: 'smooth' });
   }
 
   private syncActiveSectionFromScroll(container: HTMLElement): void {
@@ -2362,10 +2470,16 @@ export class GnSettingsDialog extends LitElement {
                 type="button"
                 data-section-id=${item.id}
                 class="nav-item ${this.activeSection === item.id ? 'active' : ''}"
+                aria-label=${item.label}
                 aria-current=${this.activeSection === item.id ? 'location' : nothing}
+                title="${item.label} — ${item.description}"
                 @click=${() => this.handleNavigateSection(item.id)}
               >
-                ${item.label}
+                ${item.icon}
+                <span class="visually-hidden">${item.label}</span>
+                ${item.id === 'about' && this.updateStatus === 'available'
+                  ? html`<span class="nav-item-badge" aria-hidden="true"></span>`
+                  : nothing}
               </button>
             `
           )}

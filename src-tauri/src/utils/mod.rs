@@ -12,10 +12,12 @@ pub use blocking::blocking_git;
 pub use cli_safety::reject_flag_like;
 #[cfg(test)]
 pub(crate) use command::test_sink;
+#[cfg(target_os = "windows")]
+pub use command::CREATE_NO_WINDOW;
 pub(crate) use command::{append_token_credential_helper, credential_url_key};
 pub use command::{
-    apply_token_credential_helper, create_command, redact_secrets, set_git_command_log_sink,
-    GitCommand, GitCommandLog,
+    apply_token_credential_helper, create_command, create_hidden_command, hide_console_window,
+    redact_secrets, set_git_command_log_sink, GitCommand, GitCommandLog,
 };
 pub use editor_command::{
     copy_file_editor_command, todo_action_editor_command, update_refs_editor_command,

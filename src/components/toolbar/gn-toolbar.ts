@@ -60,6 +60,7 @@ export class GnToolbar extends LitElement {
       :host {
         display: flex;
         align-items: center;
+        flex-shrink: 0;
         height: var(--toolbar-height, 44px);
         background: var(--color-bg-secondary);
         border-bottom: 1px solid var(--color-border);

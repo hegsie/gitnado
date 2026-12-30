@@ -123,6 +123,7 @@ pub async fn search_in_files(
         let max_results = max_results.unwrap_or(1000);
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         // `--no-color` and `--no-column` because the output is parsed field by
         // field: `color.grep` (or `color.ui`) set to `always` wraps the path and
         // the line number in SGR escapes even into a pipe, so the line-number
@@ -233,6 +234,7 @@ pub async fn search_in_diff(
         let is_staged = staged.unwrap_or(false);
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         cmd.arg("-C").arg(&path).arg("diff").arg("--unified=0");
 
         if is_staged {
@@ -355,6 +357,7 @@ pub async fn search_in_commits(
         let max_commits = max_commits.unwrap_or(100);
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         cmd.arg("-C")
             .arg(&path)
             .arg("log")
@@ -429,6 +432,7 @@ pub async fn search_in_commit_messages(
         let max_commits = max_commits.unwrap_or(100);
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         cmd.arg("-C")
             .arg(&path)
             .arg("log")
@@ -520,6 +524,7 @@ pub async fn search_commits_by_content(
         let case_insensitive = ignore_case.unwrap_or(false);
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         cmd.arg("-C")
             .arg(&path)
             .arg("log")
@@ -628,6 +633,7 @@ pub async fn search_commits_by_file(
         let max_count = max_count.unwrap_or(100);
 
         let mut cmd = Command::new("git");
+        crate::utils::hide_console_window(&mut cmd);
         cmd.arg("-C")
             .arg(&path)
             .arg("log")

@@ -477,7 +477,7 @@ pub(crate) fn build_windows_gpu_info(
 #[cfg(target_os = "windows")]
 fn detect_gpu_windows(total_ram_bytes: u64) -> Option<GpuInfo> {
     // Primary: PowerShell Get-CimInstance (wmic is deprecated/removed in modern Windows 11)
-    if let Ok(output) = std::process::Command::new("powershell")
+    if let Ok(output) = crate::utils::create_hidden_command("powershell")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -495,7 +495,7 @@ fn detect_gpu_windows(total_ram_bytes: u64) -> Option<GpuInfo> {
     }
 
     // Fallback: legacy wmic
-    let output = std::process::Command::new("wmic")
+    let output = crate::utils::create_hidden_command("wmic")
         .args([
             "path",
             "win32_VideoController",
@@ -528,7 +528,7 @@ fn detect_gpu_windows(total_ram_bytes: u64) -> Option<GpuInfo> {
 
 #[cfg(target_os = "windows")]
 fn detect_npu_windows() -> Option<NpuInfo> {
-    let output = std::process::Command::new("powershell")
+    let output = crate::utils::create_hidden_command("powershell")
         .args([
             "-NoProfile",
             "-NonInteractive",

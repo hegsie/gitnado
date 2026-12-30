@@ -2852,7 +2852,7 @@ pub struct CredentialManagerStatus {
 #[command]
 pub async fn detect_credential_manager(path: String) -> Result<CredentialManagerStatus> {
     // Check for GCM by running `git credential-manager --version`
-    let gcm_result = std::process::Command::new("git")
+    let gcm_result = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
         .arg("credential-manager")
         .arg("--version")
         .output();
@@ -2866,7 +2866,7 @@ pub async fn detect_credential_manager(path: String) -> Result<CredentialManager
     };
 
     // Check configured credential helper in git config
-    let helper_result = std::process::Command::new("git")
+    let helper_result = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
         .arg("-C")
         .arg(&path)
         .arg("config")
@@ -2888,7 +2888,7 @@ pub async fn detect_credential_manager(path: String) -> Result<CredentialManager
 
     // Also check global config if local didn't find anything
     let configured_helper = configured_helper.or_else(|| {
-        std::process::Command::new("git")
+        crate::utils::hide_console_window(&mut std::process::Command::new("git"))
             .arg("config")
             .arg("--global")
             .arg("--get")

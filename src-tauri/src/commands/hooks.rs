@@ -214,7 +214,7 @@ pub fn run_hook(
         return Ok(not_run);
     }
 
-    let mut cmd = std::process::Command::new(&hook_path);
+    let mut cmd = crate::utils::create_hidden_command(&hook_path);
     cmd.current_dir(&workdir);
     cmd.args(args);
     cmd.stdout(Stdio::piped());

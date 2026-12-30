@@ -1056,7 +1056,7 @@ pub async fn get_clone_filter_info(path: String) -> Result<CloneFilterInfo> {
 pub async fn list_tracked_files(path: String) -> Result<Vec<String>> {
     let path_clone = path.clone();
     crate::utils::blocking_git(move || {
-        let output = std::process::Command::new("git")
+        let output = crate::utils::hide_console_window(&mut std::process::Command::new("git"))
             .arg("-C")
             .arg(&path_clone)
             .arg("ls-files")

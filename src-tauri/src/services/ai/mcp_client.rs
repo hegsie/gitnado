@@ -447,7 +447,10 @@ async fn stdio_session(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    let mut child = tokio::process::Command::new(command)
+    let mut cmd = tokio::process::Command::new(command);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(crate::utils::CREATE_NO_WINDOW);
+    let mut child = cmd
         .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
