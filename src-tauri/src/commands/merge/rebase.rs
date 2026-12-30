@@ -1082,8 +1082,7 @@ mod update_refs_tests {
     #[tokio::test]
     async fn interactive_rebase_updates_dependent_branches() {
         use super::execute_interactive_rebase_with_executable;
-        use crate::test_utils::TestRepo;
-        use std::os::unix::fs::PermissionsExt;
+        use crate::test_utils::{write_executable, TestRepo};
 
         let repo = TestRepo::with_initial_commit();
         let base = repo.current_branch();
@@ -1101,12 +1100,10 @@ mod update_refs_tests {
 
         let directory = tempfile::tempdir().unwrap();
         let editor = directory.path().join("editor");
-        std::fs::write(
+        write_executable(
             &editor,
             "#!/bin/sh\n! grep -Eq '^(label|reset|fixup) ' \"$4\" && cp -- \"$3\" \"$4\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let todo =
             format!("pick {first} first\nupdate-ref refs/heads/dependent\npick {second} second\n");
         let outcome = execute_interactive_rebase_with_executable(

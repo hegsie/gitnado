@@ -48,8 +48,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      # A fetch from GitHub sometimes stalls for minutes without an error. Fail it
+      # after 20 silent seconds instead, so that checkout's own retry takes over.
+      - &checkout
+        name: Checkout repository
         uses: actions/checkout@v7
+        env: &fetch-env
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '20'
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -107,8 +113,7 @@ jobs:
     runs-on: ${{ matrix.platform }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - *checkout
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -234,6 +239,7 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        env: *fetch-env
         with:
           sparse-checkout: |
             .github/scripts
