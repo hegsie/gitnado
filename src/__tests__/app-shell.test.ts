@@ -199,7 +199,7 @@ describe('App Shell - requiresRepository', () => {
       expect(hostMatch![0]).to.include('position: relative');
       expect(hostMatch![0]).to.include('height: 100%');
       expect(hostMatch![0]).to.include('width: 100%');
-      expect(hostMatch![0]).to.include('overflow: hidden');
+      expect(hostMatch![0]).to.include('overflow: clip');
       expect(hostMatch![0]).to.not.include('100vw');
       expect(hostMatch![0]).to.not.include('100vh');
 
@@ -207,7 +207,7 @@ describe('App Shell - requiresRepository', () => {
       expect(mainMatch).to.not.be.null;
       expect(mainMatch![0]).to.include('min-height: 0');
       expect(mainMatch![0]).to.include('min-width: 0');
-      expect(mainMatch![0]).to.include('overflow: hidden');
+      expect(mainMatch![0]).to.include('overflow: clip');
 
       const statusMatch = cssText.match(/\.status-bar\s*\{[^}]*\}/);
       expect(statusMatch).to.not.be.null;
