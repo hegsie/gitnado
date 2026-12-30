@@ -71,6 +71,9 @@ jobs:
     if: needs.native.outputs.backend != 'false'
     name: Lint Backend
     runs-on: ubuntu-22.04
+    env:
+      # Clippy needs no debug info, and it was half of this job's cache.
+      CARGO_PROFILE_DEV_DEBUG: '0'
 
     steps:
       - *checkout
@@ -88,13 +91,14 @@ jobs:
         run: echo "CMAKE_VERSION=$(cmake --version | head -n1)" >> "$GITHUB_ENV"
 
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           # Restore on PRs, but reserve the cache budget for reusable main builds.
           save-if: ${{ github.ref == 'refs/heads/main' }}
           prefix-key: ubuntu-22.04
-          env-vars: ImageOS CMAKE_VERSION
+          env-vars: ImageOS CMAKE_VERSION CARGO_PROFILE_DEV_DEBUG
 
       # tauri::generate_context! only needs dist/ to exist, and no backend test
       # reads it. build.yml compiles the app against the real frontend.
@@ -110,6 +114,15 @@ jobs:
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
+
+      # rust-cache starts from the previous cache after a dependency change and
+      # saves all of it again, so old crate versions would pile up for good.
+      - name: Drop unused crates before saving the cache
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --message-format=json -- -D warnings | node ../.github/scripts/prune-rust-target.mjs target
 
   test-backend:
     needs: native
@@ -131,6 +144,7 @@ jobs:
         run: echo "CMAKE_VERSION=$(cmake --version | head -n1)" >> "$GITHUB_ENV"
 
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -143,6 +157,13 @@ jobs:
       - name: Run tests
         working-directory: src-tauri
         run: cargo test
+
+      - name: Drop unused crates before saving the cache
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        working-directory: src-tauri
+        run: cargo test --no-run --message-format=json | node ../.github/scripts/prune-rust-target.mjs target
 
   # macOS has its own credential-handling path (Cargo.toml shells out to the
   # `security` CLI instead of the `keyring` crate to avoid keychain ACL
@@ -168,6 +189,7 @@ jobs:
         run: echo "CMAKE_VERSION=$(cmake --version | head -n1)" >> "$GITHUB_ENV"
 
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -180,6 +202,13 @@ jobs:
       - name: Run tests
         working-directory: src-tauri
         run: cargo test
+
+      - name: Drop unused crates before saving the cache
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        working-directory: src-tauri
+        run: cargo test --no-run --message-format=json | node ../.github/scripts/prune-rust-target.mjs target
 
   # The rebase flows reach git through GIT_SEQUENCE_EDITOR/GIT_EDITOR, which
   # Git for Windows evaluates with its own bundled POSIX shell and its own path
@@ -203,6 +232,7 @@ jobs:
         run: echo "CMAKE_VERSION=$(cmake --version | head -n1)" >> "$GITHUB_ENV"
 
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -221,6 +251,13 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: cargo test
+
+      - name: Drop unused crates before saving the cache
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        working-directory: src-tauri
+        run: cargo test --no-run --message-format=json | node ../.github/scripts/prune-rust-target.mjs target
 
   test-frontend:
     needs: native
