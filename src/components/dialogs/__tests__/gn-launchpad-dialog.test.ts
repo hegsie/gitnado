@@ -248,7 +248,7 @@ describe('gn-launchpad-dialog', () => {
         ...review,
         url: 'https://github.com/octo/app/pull/2',
         number: 2,
-        title: 'Migrate worker installer',
+        title: 'Speed up the worker',
         reviewRequested: false,
         authoredByMe: true,
       },
@@ -259,7 +259,7 @@ describe('gn-launchpad-dialog', () => {
 
     $(el, '.filter[data-filter="mine"]')!.click();
     await el.updateComplete;
-    expect(titles(el)).to.deep.equal(['Migrate worker installer']);
+    expect(titles(el)).to.deep.equal(['Speed up the worker']);
 
     $(el, '.filter[data-filter="all"]')!.click();
     await el.updateComplete;
@@ -267,7 +267,7 @@ describe('gn-launchpad-dialog', () => {
     input.value = 'worker';
     input.dispatchEvent(new Event('input'));
     await el.updateComplete;
-    expect(titles(el)).to.deep.equal(['Migrate worker installer']);
+    expect(titles(el)).to.deep.equal(['Speed up the worker']);
   });
 
   it('renders chained PRs inside a connected stack group', async () => {
@@ -275,21 +275,21 @@ describe('gn-launchpad-dialog', () => {
     handlers.get_github_launchpad = ready(
       {
         ...review,
-        url: 'https://github.com/sefe/dorc/pull/900',
-        repository: 'sefe/dorc',
+        url: 'https://github.com/acme/shop/pull/900',
+        repository: 'acme/shop',
         number: 900,
-        title: 'S-008: MSI installer wiring',
-        headRef: 'feat/423-s008',
-        baseRef: 'feat/423-s006',
+        title: 'Add the checkout page',
+        headRef: 'feat/checkout',
+        baseRef: 'feat/cart',
         updatedAt: '2026-01-03T00:00:00Z',
       },
       {
         ...review,
-        url: 'https://github.com/sefe/dorc/pull/899',
-        repository: 'sefe/dorc',
+        url: 'https://github.com/acme/shop/pull/899',
+        repository: 'acme/shop',
         number: 899,
-        title: 'S-006: Move password reset',
-        headRef: 'feat/423-s006',
+        title: 'Add the cart page',
+        headRef: 'feat/cart',
         baseRef: 'main',
         updatedAt: '2026-01-02T00:00:00Z',
       },
@@ -300,7 +300,7 @@ describe('gn-launchpad-dialog', () => {
     const group = el.shadowRoot!.querySelector('.stack-group') as HTMLElement;
     expect(getComputedStyle(group).flexShrink).to.equal('0');
     expect(group.getBoundingClientRect().height).to.be.greaterThan(40);
-    expect(text(el, '.stack-header')).to.include('Stack').and.include('sefe/dorc').and.include('2 PRs');
-    expect(titles(el)).to.deep.equal(['S-006: Move password reset', 'S-008: MSI installer wiring']);
+    expect(text(el, '.stack-header')).to.include('Stack').and.include('acme/shop').and.include('2 PRs');
+    expect(titles(el)).to.deep.equal(['Add the cart page', 'Add the checkout page']);
   });
 });

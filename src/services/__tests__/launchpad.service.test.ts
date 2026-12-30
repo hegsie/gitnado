@@ -229,16 +229,16 @@ describe('launchpad.service', () => {
   });
 
   it('extracts project/owner scopes and matches open repositories across providers', () => {
-    expect(launchpadScopeOf({ repository: 'Trading Core/client' })).to.equal('Trading Core');
+    expect(launchpadScopeOf({ repository: 'Data Core/client' })).to.equal('Data Core');
     expect(launchpadScopeOf({ repository: 'hegsie/gitnado' })).to.equal('hegsie');
     expect(launchpadScopeOf({ repository: 'org/sub/service' })).to.equal('org/sub');
     expect(launchpadScopeOf({ repository: 'solo' })).to.equal('solo');
 
     const openRepos = [
       {
-        repository: { name: 'dorc' },
+        repository: { name: 'shop' },
         remotes: [
-          { url: 'https://dev.azure.com/sefe/Deployment%20Orchestrator/_git/dorc' },
+          { url: 'https://dev.azure.com/acme/Web%20Platform/_git/shop' },
         ],
       },
       {
@@ -246,25 +246,25 @@ describe('launchpad.service', () => {
         remotes: [{ url: 'git@github.com:hegsie/gitnado.git' }],
       },
     ];
-    expect(matchesOpenRepository({ repository: 'Deployment Orchestrator/dorc' }, openRepos)).to.equal(true);
+    expect(matchesOpenRepository({ repository: 'Web Platform/shop' }, openRepos)).to.equal(true);
     expect(matchesOpenRepository({ repository: 'hegsie/gitnado' }, openRepos)).to.equal(true);
-    expect(matchesOpenRepository({ repository: 'ETRMs/UploadersDownloaders' }, openRepos)).to.equal(false);
+    expect(matchesOpenRepository({ repository: 'Tools/importer' }, openRepos)).to.equal(false);
   });
 
   it('forwards directReviewsOnly and projects to Azure DevOps launchpad calls when specified', async () => {
     handlers.get_ado_launchpad = () => ({ items: [], warnings: [] });
-    await loadLaunchpadSource(source('ado', { type: 'azure-devops', organization: 'sefe' }), {
+    await loadLaunchpadSource(source('ado', { type: 'azure-devops', organization: 'acme' }), {
       directReviewsOnly: false,
-      projects: ['Deployment Orchestrator', 'Trading Core'],
+      projects: ['Web Platform', 'Data Core'],
     });
     expect(launchpadCalls()).to.deep.equal([
       {
         command: 'get_ado_launchpad',
         args: {
-          organization: 'sefe',
+          organization: 'acme',
           token: 'token:azure-devops_token_ado',
           directReviewsOnly: false,
-          projects: ['Deployment Orchestrator', 'Trading Core'],
+          projects: ['Web Platform', 'Data Core'],
         },
       },
     ]);
@@ -275,26 +275,26 @@ describe('launchpad.service', () => {
       {
         source: source('gh'),
         items: [
-          item('https://github.com/sefe/dorc/pull/900', {
-            repository: 'sefe/dorc',
+          item('https://github.com/acme/shop/pull/900', {
+            repository: 'acme/shop',
             updatedAt: '2026-01-03T00:00:00Z',
-            headRef: 'feat/s008',
-            baseRef: 'feat/s006',
+            headRef: 'feat/step-3',
+            baseRef: 'feat/step-2',
           }),
-          item('https://github.com/sefe/dorc/pull/899', {
-            repository: 'sefe/dorc',
+          item('https://github.com/acme/shop/pull/899', {
+            repository: 'acme/shop',
             updatedAt: '2026-01-02T00:00:00Z',
-            headRef: 'feat/s006',
-            baseRef: 'feat/s005',
+            headRef: 'feat/step-2',
+            baseRef: 'feat/step-1',
           }),
-          item('https://github.com/sefe/dorc/pull/898', {
-            repository: 'sefe/dorc',
+          item('https://github.com/acme/shop/pull/898', {
+            repository: 'acme/shop',
             updatedAt: '2026-01-01T00:00:00Z',
-            headRef: 'feat/s005',
+            headRef: 'feat/step-1',
             baseRef: 'main',
           }),
-          item('https://github.com/sefe/dorc/pull/1038', {
-            repository: 'sefe/dorc',
+          item('https://github.com/acme/shop/pull/1038', {
+            repository: 'acme/shop',
             updatedAt: '2026-01-04T00:00:00Z',
             headRef: 'chore/sdk',
             baseRef: 'main',
@@ -309,9 +309,9 @@ describe('launchpad.service', () => {
     if (entries[1].kind === 'stack') {
       expect(entries[1].base).to.equal('main');
       expect(entries[1].items.map((i) => i.headRef)).to.deep.equal([
-        'feat/s005',
-        'feat/s006',
-        'feat/s008',
+        'feat/step-1',
+        'feat/step-2',
+        'feat/step-3',
       ]);
     }
   });

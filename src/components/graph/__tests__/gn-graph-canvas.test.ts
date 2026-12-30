@@ -1766,7 +1766,7 @@ describe('gn-graph-canvas', () => {
           case 'detect_github_repo':
             return null;
           case 'detect_ado_repo':
-            return { organization: 'sefe', project: 'proj', repository: 'repo', remoteName: 'origin' };
+            return { organization: 'acme', project: 'proj', repository: 'repo', remoteName: 'origin' };
           case 'get_keyring_token':
             return 'ado-token';
           case 'list_ado_pull_requests':
@@ -1777,7 +1777,7 @@ describe('gn-graph-canvas', () => {
                 sourceRefName: 'refs/heads/feature',
                 targetRefName: 'refs/heads/main',
                 isDraft: false,
-                url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/88',
+                url: 'https://dev.azure.com/acme/proj/_git/repo/pullrequest/88',
                 createdBy: { displayName: 'Dev' },
               },
             ];
@@ -1810,7 +1810,7 @@ describe('gn-graph-canvas', () => {
           case 'detect_github_repo':
             return null;
           case 'detect_ado_repo':
-            return { organization: 'sefe', project: 'proj', repository: 'repo', remoteName: 'origin' };
+            return { organization: 'acme', project: 'proj', repository: 'repo', remoteName: 'origin' };
           case 'get_keyring_token':
             return 'ado-token';
           case 'list_ado_pull_requests':
@@ -1822,7 +1822,7 @@ describe('gn-graph-canvas', () => {
                   sourceRefName: 'refs/heads/main',
                   targetRefName: 'refs/heads/main',
                   isDraft: false,
-                  url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/91',
+                  url: 'https://dev.azure.com/acme/proj/_git/repo/pullrequest/91',
                   createdBy: { displayName: 'Dev' },
                   headSha: commit1.oid.slice(0, 12),
                 },
@@ -1832,7 +1832,7 @@ describe('gn-graph-canvas', () => {
                   sourceRefName: 'refs/heads/main',
                   targetRefName: 'refs/heads/main',
                   isDraft: false,
-                  url: 'https://dev.azure.com/sefe/proj/_git/repo/pullrequest/92',
+                  url: 'https://dev.azure.com/acme/proj/_git/repo/pullrequest/92',
                   createdBy: { displayName: 'Dev' },
                   headSha: null,
                 },
